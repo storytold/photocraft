@@ -100,6 +100,7 @@ pub use cmd::actions_edit_cmds;
 pub use cmd::adjust_cmds;
 pub use cmd::analysis_cmds;
 pub use cmd::artboard_cmds;
+pub use cmd::asset_library_cmds;
 pub use cmd::atn_cmds;
 pub use cmd::automate_cmds;
 pub use cmd::background_cmds;
@@ -133,6 +134,7 @@ pub use cmd::history_options_cmds;
 pub use cmd::history_select_cmds;
 pub use cmd::history_source_cmds;
 pub use cmd::image_cmds;
+pub use cmd::layer_cleanup;
 pub use cmd::layer_copy_cmds;
 pub use cmd::layer_label_cmds;
 pub use cmd::layer_list_cmds;
@@ -229,6 +231,13 @@ pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
     docs: Vec<craft_tracked::Tracked<DocState>>,
+    /// An SVG opened by [`Session::start_open`] and its variants draws at this × its own size
+    /// (the Open SVG dialog's answer, #8910); `None` is its own size. The UI sets it around the
+    /// one open it answers.
+    pub svg_open_scale: Option<f32>,
+    /// The version of that SVG whose size the dialog showed: the next open refuses any other,
+    /// and takes this. The UI sets it around the one open it answers.
+    pub svg_open_source: Option<jobs::SourceFingerprint>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
     documents_generation: u64,
@@ -288,6 +297,8 @@ pub struct Session {
     filtering_all_inks: bool,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
+    /// The dialog whose OK is being run (#30820).
+    pub(crate) dialog_run: filters::DialogRun,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
@@ -522,6 +533,8 @@ mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
 mod filter_document_modes_tests;
 #[cfg(test)]
+mod filter_gallery_layer_state_tests;
+#[cfg(test)]
 mod filters_adjustment_mask_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
@@ -548,6 +561,8 @@ mod image_assets_invalid_values_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
+mod last_filter_dialog_values_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
 mod minimum_empty_layer_tests;
@@ -556,6 +571,8 @@ mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
 #[cfg(test)]
+mod motion_blur_empty_layer_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
@@ -563,6 +580,8 @@ mod new_group_open_group_tests;
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_empty_layer_tests;
 #[cfg(test)]
 mod offset_lock_transparency_tests;
 #[cfg(test)]
@@ -637,6 +656,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod blur_gallery_history_name_tests;
+#[cfg(test)]
 mod color_halftone_last_values_tests;
 #[cfg(test)]
 mod color_halftone_script_radius_tests;
@@ -652,6 +673,8 @@ mod extrude_last_values_tests;
 mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
+#[cfg(test)]
+mod mezzotint_seed_tests;
 #[cfg(test)]
 mod smart_blur_bit_depth_tests;
 #[cfg(test)]
@@ -682,4 +705,13 @@ mod vector_mask_load_empty_tests;
 mod median_lock_transparency_tests;
 
 #[cfg(test)]
+mod blur_more_transparency_tests;
+
+#[cfg(test)]
 mod wind_modes_tests;
+
+#[cfg(test)]
+mod raw_filter_selection_area_tests;
+
+#[cfg(test)]
+mod smart_sharpen_zero_tests;

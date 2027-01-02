@@ -91,6 +91,24 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option
     (request, shown)
 }
 
+// The channel view names only the first ink when all are targeted. A filter that runs on
+// every ink needs a composite preview, including when there is only one ink.
+fn preview_target(
+    app: &PhotocraftApp,
+    st: &photocraft_engine::DocState,
+    cmd: &str,
+    params: &mut serde_json::Value,
+) -> photocraft_engine::channel_cmds::ChannelTarget {
+    use photocraft_engine::channel_cmds::{ChannelTarget, is_ink_filter};
+    if !st.channel_view.all_inks || !is_ink_filter(cmd) {
+        return st.channel_view.target;
+    }
+    if st.doc.is_multichannel_inks_only() && params.get("target").is_none_or(serde_json::Value::is_null) {
+        app.session.supply_ink_filter_colours(cmd, params);
+    }
+    ChannelTarget::Composite
+}
+
 /// What [`ensure_filter_preview`] gives the canvas: the preview texture to draw, or `None` for the document itself.
 type ShownPreview = Option<(u32, u64, [u32; 2])>;
 
@@ -182,13 +200,9 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     } else {
         k
     };
-    let params = with_round_corner_layers(app, idx, &cmd, params);
-    // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
-    // a layer with pixels (#27246). The one ink of a document without another channel is that target.
-    let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
-    let every_ink = st.channel_view.all_inks
-        && photocraft_engine::channel_cmds::is_ink_filter(&cmd)
-        && (!only_ink || photocraft_engine::channel_cmds::ink_tone_filter(&cmd));
+    let mut params = with_round_corner_layers(app, idx, &cmd, params);
+    photocraft_engine::filters_ext::supply_tiles_ink_colours(&app.session, &cmd, &mut params);
+    let target = preview_target(app, st, &cmd, &mut params);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -196,7 +210,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         dialog: id,
         open: app.framework.dialogs.open_serial(id).unwrap_or(0),
         active: st.active_layer,
-        target: if every_ink { photocraft_engine::channel_cmds::ChannelTarget::Composite } else { st.channel_view.target },
+        target,
         command: cmd,
         params,
         k,

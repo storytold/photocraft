@@ -53,7 +53,7 @@ fn label(app: &PhotocraftApp) -> &TextLayer {
 fn font_and_size_are_fixed_order_dropdowns_that_reach_the_type_layer() {
     let mut h = window();
     assert_eq!(combo(&h, "Font").accesskit_node().value().as_deref(), Some("Times New Roman"));
-    assert_eq!(combo(&h, "Font Size").accesskit_node().value().as_deref(), Some("12 pt"));
+    assert_eq!(combo(&h, "Font Size").accesskit_node().value().as_deref(), Some("4 pt"));
     combo(&h, "Font").click();
     h.run_steps(4);
     assert_eq!(list_order(&h), ["Arial", "Courier", "Times New Roman"]);

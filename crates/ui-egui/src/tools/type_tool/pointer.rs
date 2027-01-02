@@ -682,7 +682,7 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], drag: Op
     };
     if let Some(drag) = drag.as_ref().filter(|_| alt_at_press && sizes_in_dialog) {
         let drawn = kurbo::Rect::from_points(drag.corners[0], drag.corners[1]);
-        crate::paragraph_text_size::open(app, [drawn.x0, drawn.y0], drawn.width(), drawn.height(), &snapshot);
+        crate::paragraph_text_size::open(app, [drawn.x0, drawn.y0], drawn.width(), drawn.height(), end, &snapshot);
         return;
     }
     let mask = app.ui.tool.is_type_mask();

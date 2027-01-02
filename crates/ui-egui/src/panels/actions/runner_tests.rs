@@ -1874,6 +1874,96 @@ fn deny_wide_blur(id: &str, params: &Value) -> photocraft_engine::Result<()> {
     }
 }
 
+/// #30820: OK in a playing action's Median dialog counts before the action's next step, also when the run is a background job:
+/// a Last Filter after it repeats those values and not the ones confirmed earlier.
+#[test]
+fn last_filter_after_a_step_dialog_repeats_what_the_dialog_confirmed() {
+    const MEDIAN: &str = "filter.noise.median";
+    // Two-pixel stripes: a small radius keeps them, a large one does not.
+    let striped = |background: bool| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 24, "height": 24, "background": "#ffffff"})).unwrap();
+        for x in (0..24).step_by(6) {
+            app.run("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 24})).unwrap();
+            app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+        app.background_jobs = background;
+        app
+    };
+    let pixels = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    let run_twice = |second: u32| {
+        let mut app = striped(false);
+        app.run(MEDIAN, json!({"radius": 1})).unwrap();
+        app.run(MEDIAN, json!({"radius": second})).unwrap();
+        pixels(&app)
+    };
+    let (repeated, earlier) = (run_twice(1), run_twice(8));
+    assert_ne!(repeated, earlier);
+    for background in [false, true] {
+        let mut app = striped(background);
+        app.session.begin_dialog_run(MEDIAN);
+        app.session.execute(MEDIAN, json!({"radius": 8})).unwrap();
+        app.session.end_dialog_run();
+        app.session.execute("edit.undo", json!({})).unwrap();
+        let mut action = new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4})), ("filter.lastFilter".into(), json!({}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        let paused = play(&mut app, &json!({"action": "Median"})).unwrap();
+        let id = paused["paused"]["dialog"].as_u64().unwrap();
+        set_field(&mut app, id, "radius", json!(1)).unwrap();
+        answer_ok(&mut app, id).unwrap();
+        assert!(pixels(&app) == repeated, "background job {background}");
+    }
+}
+
+/// #30820: OK in Record Again's editor counts like OK in the dialog, so Last Filter repeats the values it confirmed, not those the
+/// dialog confirmed before; a cancelled edit counts for nothing.
+#[test]
+fn last_filter_after_record_again_repeats_what_its_editor_confirmed() {
+    const MEDIAN: &str = "filter.noise.median";
+    // Two-pixel stripes: a small radius keeps them, a large one does not.
+    let striped = || {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 24, "height": 24, "background": "#ffffff"})).unwrap();
+        for x in (0..24).step_by(6) {
+            app.run("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 24})).unwrap();
+            app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+        app
+    };
+    let pixels = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    // Median with 1, then 8, undone: the picture Last Filter runs on, with the radius it repeats.
+    let scripted = |last: u32| {
+        let mut app = striped();
+        app.run(MEDIAN, json!({"radius": 1})).unwrap();
+        app.run(MEDIAN, json!({"radius": 8})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        app.run(MEDIAN, json!({"radius": last})).unwrap();
+        pixels(&app)
+    };
+    let (repeated, earlier) = (scripted(8), scripted(1));
+    assert_ne!(repeated, earlier);
+
+    let mut app = striped();
+    add_action(&mut app, new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4}))]));
+    let dialog = crate::filter_dialog::open(&mut app, MEDIAN).unwrap().value();
+    set_field(&mut app, dialog, "radius", json!(1)).unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    let edited = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, edited, "radius", json!(8)).unwrap();
+    answer_ok(&mut app, edited).unwrap();
+    app.session.execute("edit.undo", json!({})).unwrap();
+    let cancelled = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, cancelled, "radius", json!(2)).unwrap();
+    answer_cancel(&mut app, cancelled).unwrap();
+    app.session.execute("filter.lastFilter", json!({})).unwrap();
+    assert!(pixels(&app) == repeated);
+}
+
 /// Build a two-tone raster whose blur changes pixels, with a real action step configured to open its dialog.
 fn gated_blur_fixture(single: bool, background: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -2958,6 +3048,33 @@ fn a_paused_action_keeps_its_own_missing_shape_report() {
     // The helper returns a warning in the status bar as an error.
     let shown = answer_ok(&mut app, preset).unwrap_err();
     assert!(shown.contains("Gone"), "{shown}");
+}
+
+/// An action step that deletes the selected snapshot returns the document to the snapshot above, so it waits
+/// for an open Free Transform box as the command does. A step for a snapshot that is not selected still runs.
+#[test]
+fn a_step_deleting_the_selected_snapshot_waits_for_an_open_transform() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 40})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    let snap = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    let app_ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &app_ctx).unwrap();
+    add_action(&mut app, new_action("Held", vec![("history.deleteSnapshot".into(), json!({"snapshot": snap, "selected": true}))]));
+    add_action(&mut app, new_action("Free", vec![("history.deleteSnapshot".into(), json!({"snapshot": first}))]));
+
+    let r = play(&mut app, &json!({"action": "Held"})).unwrap();
+    assert!(r["failed"]["error"].as_str().unwrap().contains("Commit or cancel the transform first"), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 2, "nothing was deleted");
+    assert!(app.ui.transform.is_some(), "the box stays");
+
+    let r = play(&mut app, &json!({"action": "Free"})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 1);
 }
 
 /// Each preset step's notice stays in one Play's report: a later one, in the same action or a later action of the set,

@@ -12,6 +12,14 @@ use crate::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, t
 pub(crate) const FILE_IN_QUESTION: &str =
     "another document may just have been saved over this document's file; try again once both files can be read, or save it under a new name";
 
+/// Why automation got no working space from its profile file.
+enum ProfileRead {
+    /// The automation read capability is absent or denied access.
+    Denied,
+    /// The path could not be resolved or its file could not be read.
+    Failed,
+}
+
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
@@ -148,6 +156,7 @@ impl PhotocraftApp {
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let opts = photocraft_io::ImportOptions {
+            svg_scale: self.session.svg_open_scale.unwrap_or(1.0),
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
             ..photocraft_engine::jobs::import_options(self.session.prefs())
         };
@@ -226,17 +235,18 @@ impl PhotocraftApp {
 
     /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
     pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
-        self.open_automation_bytes_typed(name, bytes, approved).map_err(|error| error.to_string())
+        self.open_automation_bytes_typed(name, bytes, approved).map(|(warnings, _)| warnings).map_err(|error| error.to_string())
     }
 
-    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+    /// The import's warnings, and what was done with a document's color profile ([`Self::automation_open_policy`]).
+    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Option<Value>)> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
-            Some(r) => r.map(|()| Vec::new()).map_err(photocraft_engine::EngineError::Other),
-            None => self.import_automation_document(name, bytes, approved),
+            Some(r) => r.map(|()| (Vec::new(), None)).map_err(photocraft_engine::EngineError::Other),
+            None => self.import_automation_document(name, bytes, approved).map(|(warnings, profile)| (warnings, Some(profile))),
         };
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -244,9 +254,9 @@ impl PhotocraftApp {
         result
     }
 
-    /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
-    /// events and no Color Settings policy (which may read user-configured profile paths).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+    /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script events, and the Color
+    /// Settings policy without a question ([`Self::automation_open_policy`]).
+    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Value)> {
         use photocraft_engine::EngineError;
 
         self.sync_document_snap();
@@ -261,6 +271,7 @@ impl PhotocraftApp {
         };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         photocraft_engine::file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut doc, &mut warnings)?;
+        let profile = self.automation_open_policy(&mut doc, &mut warnings);
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
@@ -270,7 +281,74 @@ impl PhotocraftApp {
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
         self.ui.status_error = false;
         notices::io_warnings(self, &crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]), &warnings);
-        Ok(warnings)
+        Ok((warnings, profile))
+    }
+
+    /// Applies the Color Settings policy without a question and reports what was done (#30909). Automation keeps
+    /// untagged documents untagged, skips conversions that would change the document's mode, and only reads working-space
+    /// files through its read capability when the policy needs them.
+    pub(crate) fn automation_open_policy(&mut self, doc: &mut photocraft_doc::Document, warnings: &mut Vec<String>) -> Value {
+        use photocraft_engine::color_cmds::{Policy, embedded_profile, opens_linear};
+
+        let Some(embedded) = embedded_profile(doc) else {
+            return json!({"action": if doc.icc_profile.is_none() { "untagged" } else { "kept" }});
+        };
+        let color = self.session.color();
+        let policy = color.settings.policy(doc.mode);
+        let working = if let Some(path) = color.working_space_spec(doc.mode).filter(|_| color.working_reads_file(None, doc.mode)) {
+            let kept = json!({"action": "kept", "embedded": embedded.description, "policy": policy.id()});
+            // Preserve only converts input-only profiles, and the known 32-bit linear spaces always stay linear.
+            if (policy == Policy::Preserve && embedded.can_be_destination()) || opens_linear(doc, &embedded) {
+                return kept;
+            }
+            let path = path.to_owned();
+            match self.automation_read_profile(&path) {
+                // The bytes just read: opening the path again could reach another file by now.
+                Ok(bytes) => {
+                    let working = self.session.color().working_from_file(doc.mode, &bytes);
+                    if working.is_none() {
+                        let unusable = tl!("The profile file of the working space in Color Settings can't be used: the default working space was used instead");
+                        warnings.push(unusable.to_string());
+                    }
+                    working
+                }
+                Err(ProfileRead::Denied) => {
+                    warnings.push(tl!("The color policy was not applied: access to the working-space profile file in Color Settings was denied").to_string());
+                    return kept;
+                }
+                Err(ProfileRead::Failed) => {
+                    warnings.push(tl!("The color policy was not applied: the profile file of the working space in Color Settings can't be read").to_string());
+                    return kept;
+                }
+            }
+        } else {
+            Some(color.working(doc.mode))
+        };
+        let mut report = self.session.color().open_policy_with(doc, working);
+        if let Some(report) = report.as_object_mut() {
+            report.remove("ask");
+            if report.remove("conversionSkipped").is_some() {
+                let skipped = tl!("The color policy was not applied: converting to the working space would change the document's color mode");
+                warnings.push(skipped.to_string());
+            }
+            if report.remove("failed").is_some() {
+                warnings.push(tl!("The document could not be converted to the working space: it keeps its profile").to_string());
+            }
+        }
+        report
+    }
+
+    /// The profile file at `path`, which counts from the app's working folder as Color Settings takes it, when the
+    /// automation read folders hold it.
+    fn automation_read_profile(&mut self, path: &str) -> Result<Vec<u8>, ProfileRead> {
+        use photocraft_engine::{EngineError, error::AutomationErrorCode};
+        let read = self.services.automation_read.as_mut().ok_or(ProfileRead::Denied)?;
+        let absolute = std::path::absolute(path).map_err(|_| ProfileRead::Failed)?;
+        let absolute = absolute.to_str().ok_or(ProfileRead::Failed)?;
+        read(absolute).map(|file| file.bytes).map_err(|error| match error {
+            EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, .. } => ProfileRead::Denied,
+            _ => ProfileRead::Failed,
+        })
     }
 
     /// Save the active document to `path`, or to a path chosen in the save dialog (which
@@ -364,22 +442,32 @@ impl PhotocraftApp {
         let doc = st.doc.id;
         let title = (!plain_save).then(|| tl!("Save As").to_string());
         self.pick_save_as(&suggested, !(plain_save || from_save), title, move |app, path| {
-            app.with_document(doc, |app| {
-                let own = app.session.active().and_then(|st| st.path.clone());
-                // Confirming the document's own file: ask first if another app changed it (#6596).
-                if plain_save
-                    && own.as_deref() == Some(path.as_str())
-                    && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices.clone())
-                {
-                    return r;
-                }
-                let from = app.session.journal.len();
-                let r = app.save_picked(path.clone(), choices)?;
-                if plain_save && own.as_deref() == Some(path.as_str()) {
-                    app.journal_as_plain_save(&path, from);
-                }
-                Ok(r)
-            })
+            // The dialog's ICC Profile box, for a document with a profile (#26063).
+            if let Some(r) = crate::save_as_icc_ui::intercept(app, doc, &path, choices.clone(), plain_save) {
+                return r;
+            }
+            app.save_dialog_picked(doc, path, choices, plain_save)
+        })
+    }
+
+    /// The save dialog answered `path` for document `doc` (see [`Self::save_dialog_flow`]), with
+    /// its ICC Profile choice in `choices`.
+    pub(crate) fn save_dialog_picked(&mut self, doc: DocId, path: String, choices: FormatChoices, plain_save: bool) -> Result<Value, String> {
+        self.with_document(doc, |app| {
+            let own = app.session.active().and_then(|st| st.path.clone());
+            // Confirming the document's own file: ask first if another app changed it (#6596).
+            if plain_save
+                && own.as_deref() == Some(path.as_str())
+                && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices.clone())
+            {
+                return r;
+            }
+            let from = app.session.journal.len();
+            let r = app.save_picked(path.clone(), choices)?;
+            if plain_save && own.as_deref() == Some(path.as_str()) {
+                app.journal_as_plain_save(&path, from);
+            }
+            Ok(r)
         })
     }
 
@@ -387,8 +475,9 @@ impl PhotocraftApp {
     /// unless `choices` name one. A path a script names is never asked about.
     pub(crate) fn save_picked(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
         if choices.pdf.is_none() && pdf_options_ui::is_pdf_path(&path) {
-            let waiting = pdf_options_ui::Parked { spot_plates: choices.pdf_spot_plates, copy_of: None };
+            let waiting = pdf_options_ui::Parked { spot_plates: choices.pdf_spot_plates, copy_of: None, without_profile: choices.embed_profile == Some(false) };
             pdf_options_ui::park(self, path.clone(), "file.saveAs", waiting)?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_to(path, choices)
@@ -411,6 +500,7 @@ impl PhotocraftApp {
             && let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())?
         {
             settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
+            crate::services::check_pdf_x_profile(choices.embed_profile, &settings, doc.mode)?;
         }
         Ok(settings)
     }
@@ -429,16 +519,19 @@ impl PhotocraftApp {
         if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             targa_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.dds.is_none() && dds_options_ui::wants_prompt(&path) {
             let copy = self.saves_copy(&path, None)?;
             dds_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.jpeg.is_none() && jpeg_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             jpeg_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         // A TIFF asks for TIFF Options (compression, pyramid, transparency, layers); the save
@@ -446,6 +539,7 @@ impl PhotocraftApp {
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
@@ -486,22 +580,26 @@ impl PhotocraftApp {
         if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             targa_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.dds.is_none() && dds_options_ui::wants_prompt(&path) {
             let copy = self.saves_copy(&path, None)?;
             dds_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.jpeg.is_none() && jpeg_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             jpeg_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         // A TIFF asks TIFF Options over its own file too, as Save As does.
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             tiff_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_in_place(path, choices)
@@ -609,6 +707,7 @@ impl PhotocraftApp {
                         | "tiffCompression"
                         | "tiffTransparency"
                         | "tiffPyramid"
+                        | "embedProfile"
                         | "pdfStandard"
                         | "pdfOutputProfile"
                         | "pdfBleedMm"
@@ -1192,9 +1291,18 @@ impl PhotocraftApp {
         own == path && self.services.file_stamp.as_ref().is_some_and(|stamp| stamp(path) != Some(*then))
     }
 
-    /// TIFF, Targa, DDS or JPEG Options is waiting on an answer before a save is written.
+    /// TIFF, Targa, DDS, JPEG or PDF Options, or Save As's ICC Profile question, is waiting on an
+    /// answer before a save is written.
     pub(crate) fn save_options_open(&self) -> bool {
-        self.parked_save.is_some()
+        self.parked_save.is_some() || crate::save_as_icc_ui::pending(self)
+    }
+
+    /// Carries Save As's ICC Profile answer to the save just parked behind a format prompt, so
+    /// the answered save writes and records it (#26063).
+    fn park_embed_profile(&mut self, embed: Option<bool>) {
+        if let Some(parked) = self.parked_save.as_mut() {
+            parked.embed_profile = embed;
+        }
     }
 
     /// Writes a save that waited on a format prompt (Targa, DDS, JPEG or TIFF Options) once answered:
