@@ -40,6 +40,20 @@ pub(crate) fn guides_resource(doc: &Document) -> Vec<u8> {
     v
 }
 
+/// Encodes a Clipping Path Name resource (2999) with the same MacRoman encoder
+/// (`encode_resource_name`) as the saved-path resource headers, so the clipping path's name
+/// matches its saved path's name byte for byte, also in files with no PSD `pths` block to restore
+/// non-ASCII names from `?` (flat TIFF and JPEG, flattened PSD, layered TIFF).
+pub(crate) fn clipping_path_resource(name: &str, flatness: f32) -> Vec<u8> {
+    let encoded = craft_psd::resources::encode_resource_name(name);
+    let len = encoded.len().min(usize::from(u8::MAX));
+    let mut out = Vec::with_capacity(1 + len + 4);
+    out.push(len as u8);
+    out.extend_from_slice(&encoded[..len]);
+    out.extend_from_slice(&((flatness.max(0.0) * 65536.0) as u32).to_be_bytes());
+    out
+}
+
 /// Path resources: saved paths (2000+), the work path (1025) and the clipping path name (2999),
 /// the last only when the imported one doesn't already name the document's clipping path.
 pub(crate) fn path_resources(doc: &Document, warnings: &mut Vec<String>) -> Vec<ImageResource> {
@@ -56,7 +70,7 @@ pub(crate) fn path_resources(doc: &Document, warnings: &mut Vec<String>) -> Vec<
             _ => path_to_records(&p.path, w, h).to_bytes(),
         };
         let mut r = ImageResource::new(crate::vector_map::SAVED_PATHS.start() + i as u16, data);
-        r.name = legacy_name(&p.name);
+        r.name = craft_psd::resources::encode_resource_name(&p.name);
         out.push(r);
     }
     if let Some(wp) = &doc.work_path {
@@ -68,7 +82,7 @@ pub(crate) fn path_resources(doc: &Document, warnings: &mut Vec<String>) -> Vec<
         && raw_name.as_deref() != Some(c.name.as_str())
     {
         // Pascal name, then flatness as 16.16 fixed (best effort; see vector_map docs).
-        out.push(ImageResource::new(CLIPPING_PATH, craft_psd::path::clipping_path_resource(&c.name, c.flatness)));
+        out.push(ImageResource::new(CLIPPING_PATH, clipping_path_resource(&c.name, c.flatness)));
     }
     out
 }

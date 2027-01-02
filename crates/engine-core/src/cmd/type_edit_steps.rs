@@ -374,8 +374,15 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(mut target) = target else { return Err(EngineError::Other("the editing session has no step to take".into())) };
     let (back, forward) = (steps.back.len(), steps.forward.len());
     // Save As changes the file's name outside history; a step keeps it, as Undo does.
+    // The non-history artboard canvas options are preserved the same way (#30865).
     if target.name != current.name {
         Arc::make_mut(&mut target).name.clone_from(&current.name);
+    }
+    if target.artboard_auto_size_canvas != current.artboard_auto_size_canvas {
+        Arc::make_mut(&mut target).artboard_auto_size_canvas = current.artboard_auto_size_canvas;
+    }
+    if target.artboard_shrinkwrap_on_save != current.artboard_shrinkwrap_on_save {
+        Arc::make_mut(&mut target).artboard_shrinkwrap_on_save = current.artboard_shrinkwrap_on_save;
     }
     *st.doc_mut() = target;
     st.bump_revision(false);

@@ -76,12 +76,13 @@ where
         }
         match &cli.command {
             Command::Convert(a) => convert(a, out, err),
-            Command::Info(a) => info(a, out),
+            Command::Info(a) => info(a, out, err),
             Command::Run(a) if a.control.is_some() => command_file::run(a, out),
             Command::Run(a) => run_cmds(a, out, err),
             Command::Batch(a) => batch(a, out, err),
             Command::Droplet(a) => droplet(a, out, err),
             Command::Commands(a) => commands(a, out),
+            Command::Guide => out.write_all(include_str!("scripting_guide.md").as_bytes()).map_err(Into::into),
             Command::PerfReport(a) => perf_report::perf_report(a, out, err),
             Command::Mcp(a) => mcp(a, err),
             Command::Serve(a) => serve(a, err),
