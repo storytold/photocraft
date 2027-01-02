@@ -8,8 +8,9 @@ use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
 
-/// Frames a harness may take to settle: opening the list loads the rows' samples over several passes.
-const SETTLE_STEPS: u64 = 64;
+/// The most passes a harness may take to settle. The list asks for a pass after each one while job threads read the
+/// rows' sample faces, so how many it takes depends on the machine: only a list that never settles reaches this.
+const SETTLE_STEPS: u64 = 4096;
 
 fn app_with_layer() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
