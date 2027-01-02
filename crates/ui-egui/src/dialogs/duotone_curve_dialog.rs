@@ -220,16 +220,19 @@ fn graph(ui: &mut egui::Ui, curve: &mut Curve, focus: &mut Option<usize>, drag: 
     }
     if response.drag_stopped()
         && let Some((gray, outside)) = drag.take()
-        // Where the pointer let go, when the frame says: the move and the release can come in one frame.
-        && let outside = response
-            .interact_pointer_pos()
-            .or_else(|| ui.input(|i| i.pointer.latest_pos()))
-            .map_or(outside, |pos| !rect.expand(sizes.reach).contains(pos))
-        && outside
-        && !same_gray(gray, 0.0)
-        && !same_gray(gray, 100.0)
     {
-        curve.set_at(gray, None);
+        // Where the pointer let go, when the frame says: the move and the release can come in one frame.
+        let released = response.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()));
+        let outside = released.map_or(outside, |pos| !rect.expand(sizes.reach).contains(pos));
+        if outside {
+            if !same_gray(gray, 0.0) && !same_gray(gray, 100.0) {
+                curve.set_at(gray, None);
+            }
+        } else if let Some(pos) = released {
+            // `dragged()` is over on the release frame, so the height the pointer let go at is set here.
+            curve.set_at(gray, Some(ink_at(pos)));
+            *focus = GRAYS.iter().position(|g| same_gray(*g, gray));
+        }
     }
 
     let painter = ui.painter_at(whole);

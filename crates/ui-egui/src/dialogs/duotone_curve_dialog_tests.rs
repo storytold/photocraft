@@ -229,6 +229,28 @@ fn a_point_let_go_outside_in_the_release_frame_goes() {
     assert_eq!(field(&h, "50"), Value::Null, "the point left the graph");
 }
 
+/// A point let go inside the graph in the frame that carries the release takes the height of the release.
+#[test]
+fn a_point_let_go_inside_in_the_release_frame_takes_the_height_of_the_release() {
+    let (mut h, _) = harness();
+    open_curve(&mut h, 1);
+    set(&mut h, "50", json!(70.0));
+    let rect = graph_rect(&h);
+    let from = at(rect, 50.0, 70.0);
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    press(&mut h, from, true);
+    h.event(egui::Event::PointerMoved(from + egui::vec2(3.0, 0.0)));
+    h.run_steps(1);
+    // Move and release in one frame, at another height.
+    let to = at(rect, 50.0, 20.0);
+    h.event(egui::Event::PointerMoved(to));
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let released = field(&h, "50").as_f64().expect("the point stays");
+    assert!((released - 20.0).abs() <= 1.0, "{released}");
+}
+
 #[test]
 fn fields_take_0_to_100_with_one_decimal_and_alert_past_the_range() {
     let (mut h, _) = harness();
