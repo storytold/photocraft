@@ -191,6 +191,7 @@ fn same_kind_selections_keep_their_pages() {
     assert_eq!([value(&h, "Width"), value(&h, "X position"), value(&h, "Y position")], [240.0, 10.0, 100.0], "pixel layers: the union box");
     select(&mut h, &ids.t);
     assert!(!empty(&h), "type layers");
+    assert!(h.query_all_by_label_contains("Character").next().is_some(), "type layers keep the type page");
     select(&mut h, &ids.v);
     assert!(has_field(&h, "Width"), "live shapes");
     assert!(h.query_all_by_label_contains("Unite Shapes").next().is_some(), "Combine Shapes stays");
