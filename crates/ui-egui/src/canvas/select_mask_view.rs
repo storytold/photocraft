@@ -8,8 +8,9 @@
 
 use std::sync::Arc;
 
-use craft::imaging::ui::mask_view::{MaskCoverage, MaskViewRecipe, VeilMask};
-use photocraft_color::{Color, PixelFormat};
+use craft::imaging::ui::mask_view::{MaskCoverage, MaskViewMode, MaskViewRecipe, VeilMask};
+use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -150,13 +151,15 @@ fn length(params: &Value, key: &str, k: u32) -> f64 {
 
 /// The preview of Select and Mask on `proxy`, the document already reduced by `k` (the workspace
 /// builds it itself, its selection already carrying the workspace's tool edits), shown as `recipe`
-/// says. `params` are the `select.refineEdge` parameters. `None` when the refinement fails or is
-/// cancelled.
+/// says. `params` are the `select.refineEdge` parameters. `srgb` is whether the document is taken
+/// in sRGB ([`takes_srgb`]); only then do Overlay, On Black and On White mix in linear light.
+/// `None` when the refinement fails or is cancelled.
 pub fn preview_proxy(
     mut proxy: Document,
     active: Option<LayerId>,
     params: &Value,
     recipe: &MaskViewRecipe,
+    srgb: bool,
     k: u32,
     cancel: Option<&photocraft_engine::jobs::JobCtx>,
 ) -> Option<Document> {
@@ -181,8 +184,17 @@ pub fn preview_proxy(
         // The refined selection; a coverage the framework adds later shows it too.
         _ => Coverage::read(refine(&proxy, active, params, k, cancel)?.as_ref(), canvas),
     };
-    show(&mut proxy, active, recipe, &coverage);
+    show(&mut proxy, active, recipe, &coverage, srgb);
     Some(proxy)
+}
+
+/// Whether `session` takes `doc` in sRGB: its embedded profile when that parses and fits its mode,
+/// otherwise the working space of Color Settings, describes the same colours as sRGB. A document
+/// tagged sRGB IEC61966-2.1 is, one tagged Adobe RGB or untagged under an Adobe RGB working space
+/// is not.
+pub fn takes_srgb(session: &photocraft_engine::Session, doc: &Document) -> bool {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    session.color().document_profile(doc).same_colors(craft::cms::Builtin::Srgb.profile())
 }
 
 /// `select.refineEdge` on the proxy, its output forced to the selection: the refined coverage.
@@ -257,17 +269,83 @@ fn veil(name: &str, color: Color, opacity: f32, mask: Option<Surface>) -> Layer 
     l
 }
 
-/// Turn `doc` into the view `recipe` names of `coverage`.
-fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, coverage: &Coverage) {
-    doc.selection = Some(coverage.surface(|v| v));
-    for v in &recipe.veils {
-        let mask = match v.mask {
-            VeilMask::Everywhere => None,
-            VeilMask::Coverage => Some(coverage.surface(|c| c)),
-            // The unselected area, and any mask the framework adds later: the veil covers the masked part.
-            _ => Some(coverage.surface(|c| 1.0 - c)),
+/// The one view opacity measured against the reference application (#31866).
+const LINEAR_VEIL_OPACITY: f32 = 0.5;
+
+/// Linear-light overlay veil for opaque 8-bit RGB backdrops of documents taken in sRGB
+/// (#31866), keeping translucent pixels as a translucent tint so the checkerboard stays
+/// visible behind them.
+fn linear_veil_layer(doc: &Document, color: [f32; 3], opacity: f32, kind: VeilMask, coverage: &Coverage) -> Layer {
+    let bounds = doc.bounds();
+    if bounds.is_empty() {
+        return veil("Select and Mask view", Color::rgb(color[0], color[1], color[2]), opacity, None);
+    }
+    // Flattened on the first tile that needs a veil, so a view with nothing to veil costs no flatten.
+    let mut backdrop: Option<Surface> = None;
+    let src_lin = color.map(srgb_to_linear);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    for tc in bounds.tiles() {
+        let rect = tc.rect().intersect(&bounds);
+        if rect.is_empty() {
+            continue;
+        }
+        let cov = coverage.values.read_region(rect);
+        let weight = |c: f32| match kind {
+            VeilMask::Everywhere => 1.0,
+            VeilMask::Coverage => c,
+            _ => 1.0 - c,
         };
-        doc.layers.push(veil("Select and Mask view", Color::rgb(v.color.r, v.color.g, v.color.b), v.opacity * v.color.a, mask));
+        if cov.iter().all(|&c| (weight(c).clamp(0.0, 1.0) * opacity) <= 0.0) {
+            continue;
+        }
+        let bg = backdrop.get_or_insert_with(|| photocraft_compose::flatten_to_surface(doc, PixelFormat::RGBA8, None)).read_region(rect);
+        let mut out = vec![0.0f32; cov.len() * 4];
+        for (i, &c) in cov.iter().enumerate() {
+            let alpha = (weight(c).clamp(0.0, 1.0) * opacity).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let bg_px = &bg[i * 4..i * 4 + 4];
+            let dst = &mut out[i * 4..i * 4 + 4];
+            if bg_px[3] >= 1.0 - 1e-4 {
+                for ch in 0..3 {
+                    let lin = srgb_to_linear(bg_px[ch].clamp(0.0, 1.0)) * (1.0 - alpha) + src_lin[ch] * alpha;
+                    dst[ch] = linear_to_srgb(lin.clamp(0.0, 1.0));
+                }
+                dst[3] = 1.0;
+            } else {
+                dst.copy_from_slice(&[color[0], color[1], color[2], alpha]);
+            }
+        }
+        surf.write_region(rect, &out);
+    }
+    Layer::new("Select and Mask view", LayerContent::Raster(surf))
+}
+
+/// Turn `doc` into the view `recipe` names of `coverage`.
+fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, coverage: &Coverage, srgb: bool) {
+    doc.selection = Some(coverage.surface(|v| v));
+    let linear_rgb8 = matches!(recipe.mode, MaskViewMode::Overlay | MaskViewMode::OnBlack | MaskViewMode::OnWhite)
+        && doc.mode == ColorMode::Rgb
+        && doc.depth == SampleType::U8
+        // The sRGB transfer functions are only measured for sRGB, tagged or not; a document taken in
+        // another profile keeps the display-value mix.
+        && srgb;
+    for v in &recipe.veils {
+        let opacity = v.opacity * v.color.a;
+        // Only the measured 50 % mixes in linear light; other opacities keep the display-value mix.
+        let layer = if linear_rgb8 && (opacity - LINEAR_VEIL_OPACITY).abs() < 1e-4 {
+            linear_veil_layer(doc, [v.color.r, v.color.g, v.color.b], opacity, v.mask, coverage)
+        } else {
+            let mask = match v.mask {
+                VeilMask::Everywhere => None,
+                VeilMask::Coverage => Some(coverage.surface(|c| c)),
+                // The unselected area, and any mask the framework adds later: the veil covers the masked part.
+                _ => Some(coverage.surface(|c| 1.0 - c)),
+            };
+            veil("Select and Mask view", Color::rgb(v.color.r, v.color.g, v.color.b), opacity, mask)
+        };
+        doc.layers.push(layer);
     }
     if recipe.layer_floor.is_none() && !recipe.hide_other_layers {
         return;
@@ -291,6 +369,10 @@ fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, co
         }
     }
 }
+
+#[cfg(test)]
+#[path = "select_mask_blend_tests.rs"]
+mod select_mask_blend_tests;
 
 #[cfg(test)]
 mod tests {
@@ -334,10 +416,11 @@ mod tests {
         selected_overlay.apply(MaskViewChange::Mode(MaskViewMode::Overlay));
         selected_overlay.apply(MaskViewChange::Opacity(MaskViewMode::Overlay, 50.0));
         selected_overlay.overlay_indicates = ColorIndicates::SelectedAreas;
+        let half_linear = linear_to_srgb(0.5);
         let cases = [
-            (recipe(MaskViewMode::Overlay), white, [1.0, 0.5, 0.5, 1.0]),
-            (selected_overlay.recipe(), [1.0, 0.5, 0.5, 1.0], white),
-            (recipe(MaskViewMode::OnBlack), white, [0.5, 0.5, 0.5, 1.0]),
+            (recipe(MaskViewMode::Overlay), white, [1.0, half_linear, half_linear, 1.0]),
+            (selected_overlay.recipe(), [1.0, half_linear, half_linear, 1.0], white),
+            (recipe(MaskViewMode::OnBlack), white, [half_linear, half_linear, half_linear, 1.0]),
             (recipe(MaskViewMode::OnWhite), white, white),
             (recipe(MaskViewMode::BlackAndWhite), white, [0.0, 0.0, 0.0, 1.0]),
             (recipe(MaskViewMode::OnLayers), white, [0.0, 0.0, 0.0, 0.0]),
@@ -345,7 +428,7 @@ mod tests {
             (recipe(MaskViewMode::MarchingAnts), white, white),
         ];
         for (recipe, selected, unselected) in cases {
-            let shown = preview_proxy(doc.clone(), active, &json!({"radius": 0}), &recipe, 1, None).expect("a preview");
+            let shown = preview_proxy(doc.clone(), active, &json!({"radius": 0}), &recipe, true, 1, None).expect("a preview");
             let inside = pixel(&shown, 5, 10);
             assert!(near(&inside, &selected), "{:?}: selected area {inside:?}, want {selected:?}", recipe.mode);
             let outside = pixel(&shown, 35, 10);
@@ -376,14 +459,14 @@ mod tests {
         let params = json!({"radius": 4, "refineStrokes": [{"points": [[70.0, 2.0], [70.0, 38.0]], "size": 30.0, "mode": "add"}]});
         let proxy = || crate::proxy::proxy_document(&doc, 2);
 
-        let shown = preview_proxy(proxy(), active, &params, &recipe(MaskViewMode::BlackAndWhite), 2, None).expect("a preview");
+        let shown = preview_proxy(proxy(), active, &params, &recipe(MaskViewMode::BlackAndWhite), true, 2, None).expect("a preview");
         assert!(pixel(&shown, 32, 10)[0] > 0.8, "a strand at full size x = 64 joins the selection");
         assert!(pixel(&shown, 50, 10)[0] < 0.01, "the background past the strands stays out");
 
         let mut state = MaskViewState::default();
         state.apply(MaskViewChange::Mode(MaskViewMode::BlackAndWhite));
         state.apply(MaskViewChange::ShowEdge(true));
-        let edge = preview_proxy(proxy(), active, &params, &state.recipe(), 2, None).expect("a preview");
+        let edge = preview_proxy(proxy(), active, &params, &state.recipe(), true, 2, None).expect("a preview");
         assert!(pixel(&edge, 35, 10)[0] > 0.99 && pixel(&edge, 55, 10)[0] < 0.01, "Show Edge includes the painted area");
     }
 
@@ -396,14 +479,14 @@ mod tests {
         state.apply(MaskViewChange::Mode(MaskViewMode::BlackAndWhite));
         state.apply(MaskViewChange::ShowEdge(true));
         let edge = json!({"radius": 3, "smooth": 100});
-        let shown = preview_proxy(doc.clone(), active, &edge, &state.recipe(), 1, None).expect("a preview");
+        let shown = preview_proxy(doc.clone(), active, &edge, &state.recipe(), true, 1, None).expect("a preview");
         assert!(pixel(&shown, 20, 10)[0] > 0.99, "on the edge");
         assert!(pixel(&shown, 5, 10)[0] < 0.01 && pixel(&shown, 35, 10)[0] < 0.01, "away from it");
 
         state.apply(MaskViewChange::ShowEdge(false));
         state.apply(MaskViewChange::ShowOriginal(true));
         let original = json!({"radius": 3, "shiftEdge": 100});
-        let shown = preview_proxy(doc, active, &original, &state.recipe(), 1, None).expect("a preview");
+        let shown = preview_proxy(doc, active, &original, &state.recipe(), true, 1, None).expect("a preview");
         assert!(pixel(&shown, 19, 10)[0] > 0.99 && pixel(&shown, 21, 10)[0] < 0.01, "the selection as it was");
     }
 }
