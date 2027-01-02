@@ -20,6 +20,7 @@ pub mod adjust_ui;
 pub(crate) mod adjustment_bottom_row;
 #[cfg(test)]
 mod adjustment_bottom_row_tests;
+pub(crate) mod adjustments_menu_ui;
 #[cfg(test)]
 mod adjustments_panel_alt_click_tests;
 #[cfg(test)]

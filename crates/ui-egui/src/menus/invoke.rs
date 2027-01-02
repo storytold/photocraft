@@ -125,6 +125,10 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     if let Some(message) = kept.or_else(|| held_by_mode(app, id)) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
+    // A row of the Adjustments panel's menu that the menu greys is refused before anything changes (#27421).
+    if let Some(message) = crate::panels::adjustments_menu_ui::marked_refusal(app, id, &params) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -1019,6 +1023,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     // a bad request from a fault.
     if id == "view.newGuidesFromShape" {
         return crate::canvas::rulers::run_adding_guides(app, id, params);
+    }
+    // A row of the Adjustments panel's menu, called with the params `ui.inspect` lists for it, runs as the row does (#27421).
+    if let Some(result) = crate::panels::adjustments_menu_ui::run_marked(app, id, &params) {
+        return result;
     }
     // Current Path from the menu names the path selected in the Paths panel or being drawn with the Pen (#30657);
     // without a name the command reads the Work Path, as scripts and actions rely on.
