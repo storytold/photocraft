@@ -384,7 +384,7 @@ fn closing_the_second_views_tab_in_a_focused_window_of_tabs_activates_the_view_l
     press_tab_close(&mut app, second, window, true);
     assert_eq!(app.ui.document_windows.floating[0].0.documents, vec![floating], "only the second view's tab went");
     assert_eq!(super::active_key(&app), Some(floating), "the focused window's remaining view is active");
-    // An unfocused window's tab close leaves the active view alone.
+    // An unfocused window's tab close does not activate the view left in it.
     let (mut app, second, window) = undrawn(&["Floating"]);
     press_tab_close(&mut app, second, window, false);
     assert_eq!(super::active_key(&app), Some(first_view(&app, "Docked")), "the document's other view takes over");
@@ -440,6 +440,8 @@ fn the_window_close_button_closing_a_documents_last_view_in_a_focused_window_of_
     // OS close button, which `extra_windows` reads while it draws the window (#21700 review).
     let mut desktop = Desktop::new(&["Docked", "Floating"], &["Docked"]);
     let (second, window) = second_view_in_floating_window(desktop.h.state_mut());
+    desktop.steps(3);
+    assert_eq!(super::active_key(desktop.h.state()), Some(second), "drawing the window keeps its front tab active");
     choose_floatings_tab(desktop.h.state_mut(), window);
     desktop.steps(3);
     let viewport = desktop.viewport("Floating");
