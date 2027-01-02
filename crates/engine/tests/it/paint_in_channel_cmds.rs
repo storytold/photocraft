@@ -892,7 +892,6 @@ mod tests {
             rect(&mut s, 0, 0, 20, 20, "replace");
             let r = s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap();
             let spot = r["channel"].as_u64().unwrap();
-            s.execute("select.deselect", json!({})).unwrap();
             s.execute("channel.target", json!({"channel": "composite"})).unwrap();
             s.execute("image.applyImage", json!({"source": {"channel": spot}, "blending": "normal"})).unwrap();
             assert!(near(&px(&s, 5, 5), &[1.0; 5]) && near(&px(&s, 30, 5), &right), "depth {depth}: spot ink applies as ink, {:?}", px(&s, 5, 5));
@@ -912,7 +911,6 @@ mod tests {
             let cyan = px(&s, 5, 5)[0];
             rect(&mut s, 0, 0, 10, 20, "replace");
             let spot = s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap()["channel"].as_u64().unwrap();
-            s.execute("select.deselect", json!({})).unwrap();
             let ink = |s: &Session| [5, 15, 30].map(|x| chan(s, spot as usize, x, 5));
             let before = ink(&s);
             assert!(near(&before, &[1.0, 0.0, 0.0]), "depth {depth}: {before:?}");
@@ -1128,12 +1126,12 @@ mod tests {
         s.execute("layer.flattenImage", json!({})).unwrap();
         assert!(s.is_enabled("channel.split"));
         assert_eq!(s.execute("channel.split", json!({})).unwrap()["documents"].as_array().unwrap().len(), 3);
-        // A lone normal layer (Layer 0) splits too.
+        // A lone normal layer (Layer 0) splits too (3 colour channels + Layer 0 Transparency).
         let mut s = session();
         s.execute("layer.new.layerFromBackground", json!({})).unwrap();
         assert!(!doc(&s).is_background(doc(&s).layers[0].id));
         assert!(s.is_enabled("channel.split"));
-        assert_eq!(s.execute("channel.split", json!({})).unwrap()["documents"].as_array().unwrap().len(), 3);
+        assert_eq!(s.execute("channel.split", json!({})).unwrap()["documents"].as_array().unwrap().len(), 4);
         // A lone group is a layer the split would lose.
         let mut s = session();
         std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layers = vec![Layer::group("Group 1", vec![])].into();

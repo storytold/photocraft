@@ -98,6 +98,8 @@ pub(super) enum Mapped {
     Steps(Vec<(String, Value)>),
     /// No PhotoCraft equivalent; `harmless` steps (tool selections…) are imported switched off.
     Unsupported { harmless: bool },
+    /// No PhotoCraft equivalent, with a specific reason reported on load and playback.
+    UnsupportedReason { reason: String },
 }
 
 pub(super) fn step(id: &str, params: Value) -> Mapped {

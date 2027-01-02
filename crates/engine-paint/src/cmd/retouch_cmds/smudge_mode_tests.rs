@@ -75,7 +75,7 @@ fn legacy_normal(s: &mut Session, p: &Value) {
         let fmt = surf.format();
         let finger = finger.map(|fg| photocraft_raster::from_rgba(&fmt, fg));
         let mut smudge = Smudge::new(strength, finger, stroke.brush.size).with_alpha(alpha_index(&fmt)).with_mode(BlendMode::Normal);
-        apply_dab_stroke(surf, &stroke, sel, lock, Smudge::sampling_radius(stroke.brush.size), |work, fp| smudge.dab(work, fp))
+        apply_dab_stroke_at_press(surf, &stroke, sel, lock, Smudge::sampling_radius(stroke.brush.size), |work, fp| smudge.dab(work, fp))
             .map_err(|e| bad("paint.smudge", e.to_string()))
     })
     .unwrap();

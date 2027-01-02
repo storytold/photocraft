@@ -948,7 +948,9 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 }
 
 /// A setting the exported event has no field for is dropped by export, and the step then plays back
-/// as a different edit: Crystallize's `seed` (#7668), Radial Blur's centre, Minimum's and
+/// as a different edit: Crystallize's `seed` (#7668), a Radial Blur centre that is non-numeric or
+/// outside 0..1, a fractional Radial Blur amount, a Radial Blur centre together with a layer or
+/// `rasterize: true`, Minimum's and
 /// Maximum's `preserve`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
 /// equivalent event already is. So is an adjustment edit that names its layer: the event edits the
 /// active one (#8532).
@@ -956,7 +958,7 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 fn a_setting_the_event_cannot_hold_is_refused() {
     for (id, params) in [
         ("filter.pixelate.crystallize", json!({"cellSize": 5, "seed": 37})),
-        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": 0.25, "centerY": 0.5})),
+        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": "0.25", "centerY": 0.5})),
         ("filter.other.minimum", json!({"radius": 4, "preserve": "roundness"})),
         ("filter.other.maximum", json!({"radius": 4, "preserve": "roundness"})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": false})),
@@ -1056,6 +1058,11 @@ fn every_mapped_command_exports_and_imports_back() {
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"add","ellipse":true,"antiAlias":false})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"subtract"})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"intersect"})),
+        ("select.saveSelection", json!({"channel": "new", "operation": "new", "name": "Mask"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "replace"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "add"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "subtract"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "intersect"})),
         ("edit.pasteSpecial.pasteInto", json!({})),
         ("edit.pasteSpecial.pasteOutside", json!({})),
         (
@@ -1105,6 +1112,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
         ("filter.noise.addNoise", json!({"amount": 12.5, "distribution": "gaussian", "monochromatic": true, "seed": 7})),
         ("filter.noise.median", json!({"radius": 2})),
+        ("filter.noise.reduceNoise", json!({"strength":7,"preserveDetails":51,"reduceColorNoise":12.5,"sharpenDetails":19,"removeJpegArtifact":true})),
         ("filter.stylize.emboss", json!({"angle": 135, "height": 3, "amount": 100})),
         ("image.calculations", json!({"source1":{"channel":{"color":"red"}},"source2":{"channel":{"color":"green"}},"blending":"add","scale":1,"offset":0})),
         ("image.adjustments.colorLookup", color_lookup_case()),
@@ -1213,6 +1221,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layer.new.layer", json!({"name": "Ink", "opacity": 0.5, "mode": "Multiply"})),
         ("type.convertToShape", json!({})),
         ("type.createWorkPath", json!({})),
+        ("select.toWorkPath", json!({"tolerance": 1.5})),
         (
             "path.set",
             json!({"name":"work","path":{"fillRule":"evenodd","inverted":false,"subpaths":[{"closed":false,"op":"combine","knots":[
@@ -1475,6 +1484,8 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layerComp.apply", json!({"comp": {"index": 2}})),
         ("layerComp.apply", json!({"comp": {"id": 7}})),
         ("layerComp.apply", json!({"comp": {"ordinal": "Nxt"}})),
+        ("channel.newSpot", json!({"name": "Spot 1", "color": "#ff0000", "solidity": 50})),
+        ("channel.options", json!({"solidity": 55, "spotOnly": true})),
     ];
     for (id, params) in &cases {
         let item = export_item(id, params, "S").unwrap_or_else(|| panic!("{id} does not export"));
@@ -1532,7 +1543,7 @@ fn every_mapped_command_exports_and_imports_back() {
                 }
                 assert_eq!(back, *params, "{id}");
             }
-            Mapped::Unsupported { .. } => panic!("{id} does not import back"),
+            Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("{id} does not import back"),
         }
     }
     // Partial native backgrounds need no recorded preset, guide IDs or last-used color.
@@ -1946,7 +1957,7 @@ fn retouching_set_events_map_to_their_commands() {
         ),
         ("image.adjustments.selectiveColor", json!({"method": "relative", "yellows": [-30, 0, -40, 0], "whites": [0, 0, 0, -10]})),
         ("select.colorRange", json!({"select": "skinTones", "fuzziness": 40})),
-        (PHOTOSHOP_STEP, Value::Null),
+        ("select.colorRange", json!({"labMinimum": [80, 0, 0], "labMaximum": [95, 0, 0], "fuzziness": 40})),
         (PHOTOSHOP_STEP, Value::Null),
         ("layer.layerMask.revealSelection", json!({})),
         ("tools.setColors", json!({"foreground": "#0000ff"})),
@@ -1963,10 +1974,10 @@ fn retouching_set_events_map_to_their_commands() {
             assert_eq!(params, want, "{id}");
         }
     }
-    // Sampled Colors (Lab range), an unknown Color Range key, a Lab colour and an unknown
+    // An unknown Color Range key, a Lab colour and an unknown
     // event stay unsupported rather than play with other values.
     let unsupported: Vec<(&str, usize)> = imp.unsupported.iter().map(|u| (u.event.as_str(), u.step)).collect();
-    assert_eq!(unsupported, [("colorRange", 4), ("colorRange", 5), ("set", 8), ("someFutureEvent", 12)]);
+    assert_eq!(unsupported, [("colorRange", 5), ("set", 8), ("someFutureEvent", 12)]);
     // A legacy PhotoCraft export's `Yllw` yellows still read.
     let legacy = desc("null").with("ClrC", D::List(vec![D::Descriptor(desc("ClrC").with("Clrs", enm("Clrs", "Yllw")).with("Cyn ", pct(5.0)))]));
     assert_eq!(selective_from(&legacy), Some(json!({"yellows": [5.0, 0.0, 0.0, 0.0]})));
@@ -2535,7 +2546,7 @@ fn events_photoshop_only_runs_by_name_export_by_name_and_old_codes_still_import(
                     normalise(&mut back);
                     assert_eq!(back, *params, "{event}");
                 }
-                Mapped::Unsupported { .. } => panic!("{event} does not import back"),
+                Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("{event} does not import back"),
             }
         }
     }
@@ -2572,7 +2583,7 @@ fn events_photoshop_only_runs_by_name_export_by_name_and_old_codes_still_import(
     // A wrong-typed key is skipped like any other unreadable field: the step keeps the defaults.
     match (e.from)(&desc("null").with("Rds ", text("x"))) {
         Mapped::Steps(steps) => assert!(steps.iter().all(|(_, p)| p.get("radius").is_none()), "{steps:?}"),
-        Mapped::Unsupported { .. } => {}
+        Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => {}
     }
 }
 
@@ -2977,6 +2988,8 @@ fn options_the_descriptors_cannot_carry_refuse_strict_export() {
     let refused = [
         ("layer.newFillLayer.solidColor", json!({"color": "#c0603080"})),
         ("layer.newFillLayer.solidColor", json!({"color": "teal"})),
+        ("layer.newFillLayer.solidColor", json!({"mode": "Multiply", "opacity": 0.5})),
+        ("layer.newFillLayer.solidColor", json!({"clipped": false})),
         ("file.new", json!({"width": 24, "height": 18, "background": "black"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "#ab2233"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "backgroundColor", "backgroundColor": [0.2, 0.4, 0.6]})),
@@ -4130,14 +4143,18 @@ fn radial_blur_off_center_strict_export_refuses_silent_recentering() {
         ))
         .unwrap();
     let before_actions = s.actions().list.actions().to_vec();
-    let err = s.execute("actions.save", json!({"action": "OffCenter"}));
-    assert!(err.is_err(), "strict export must reject off-center radial blur rather than silently recentering it");
-    assert_eq!(s.actions().list.actions(), before_actions, "actions list must remain unchanged after rejected save");
-
-    // With skipUnsupported: true, off-center radial blur is skipped
-    let skipped = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": true})).unwrap();
-    assert_eq!(skipped["steps"], 0);
-    assert_eq!(skipped["skipped"][0]["id"], "filter.blur.radialBlur");
+    for skip in [false, true] {
+        let saved = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": skip})).unwrap();
+        assert_eq!(saved["steps"], 1);
+        assert_eq!(saved["skipped"], json!([]));
+        assert_eq!(s.actions().list.actions(), before_actions);
+        let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let back = import(&bytes).unwrap();
+        let step = &back.actions[0].steps[0];
+        assert_eq!(step.command, "filter.blur.radialBlur");
+        assert_eq!(step.params["centerX"], 0.1);
+        assert_eq!(step.params["centerY"], 0.2);
+    }
 
     // Radial blur targeting a mask must not export as a plain filter that edits pixels
     s.actions_mut()
@@ -4250,7 +4267,7 @@ fn hue_saturation_uses_photoshops_hue_key() {
                 assert_eq!(steps[0].1["hue"], json!(30.0), "{key:?}: {}", steps[0].1);
                 assert_eq!(steps[0].1["saturation"], json!(20.0));
             }
-            Mapped::Unsupported { .. } => panic!("{key:?} is unsupported"),
+            Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("{key:?} is unsupported"),
         }
     }
     // Through a whole file, saved and loaded back: the hue survives.
@@ -4780,7 +4797,7 @@ fn channel_and_color_steps_default_clamp_and_keep() {
     };
     let params = |m: Mapped| match m {
         Mapped::Steps(s) => s[0].1.clone(),
-        Mapped::Unsupported { .. } => panic!("kept"),
+        Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("kept"),
     };
     assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0, "ignoreSelection": true}));
     assert_eq!(params(from("Trap", desc("null").with("Wdth", px(99_999.0)))), json!({"width": 32767.0}));
@@ -5787,15 +5804,15 @@ fn smart_sharpen_amount_or_radius_in_another_unit_is_kept() {
     }
 }
 
-/// `filter.sharpen.smartSharpen` takes an amount of 1..500 %, a radius of 0.1..64 px and a noise
+/// `filter.sharpen.smartSharpen` takes an amount of 0..500 %, a radius of 0..64 px and a noise
 /// reduction of 0..100 %. Photoshop clamps a recorded value outside them when the step plays,
-/// so the import clamps it too; a step outside them is not written (#10610).
+/// so the import clamps it too; a step outside them is not written (#10610, #32032).
 #[test]
 fn smart_sharpen_outside_the_commands_limits_is_clamped_on_import_and_refused_on_export() {
     for (key, v, param, want) in [
-        ("Amnt", pct(0.5), "amount", 1.0),
+        ("Amnt", pct(-5.0), "amount", 0.0),
         ("Amnt", pct(500.5), "amount", 500.0),
-        ("Rds ", px(0.05), "radius", 0.1),
+        ("Rds ", px(-0.5), "radius", 0.0),
         ("Rds ", px(64.5), "radius", 64.0),
         ("Rds", px(1000.0), "radius", 64.0),
         ("noiseReduction", pct(-5.0), "reduceNoise", 0.0),
@@ -5804,18 +5821,17 @@ fn smart_sharpen_outside_the_commands_limits_is_clamped_on_import_and_refused_on
         let (id, p) = mapped(newer("smartSharpen", gaussian_sharpen(&[(key, v.clone())])));
         assert_eq!((id.as_str(), &p[param]), ("filter.sharpen.smartSharpen", &json!(want)), "{key:?} = {v:?}");
     }
-    for (amount, radius, noise) in [(1.0, 0.1, 0.0), (500.0, 64.0, 100.0)] {
+    for (amount, radius, noise) in [(0.0, 0.0, 0.0), (500.0, 64.0, 100.0)] {
         let d = gaussian_sharpen(&[("Amnt", pct(amount)), ("Rds ", px(radius)), ("noiseReduction", pct(noise))]);
-        assert_eq!(
-            mapped(newer("smartSharpen", d)),
-            ("filter.sharpen.smartSharpen".to_string(), json!({"amount": amount, "radius": radius, "reduceNoise": noise})),
-            "{amount} {radius}"
-        );
+        let want = json!({"amount": amount, "radius": radius, "reduceNoise": noise});
+        assert_eq!(mapped(newer("smartSharpen", d)), ("filter.sharpen.smartSharpen".to_string(), want.clone()), "{amount} {radius}");
+        let exported = export_item("filter.sharpen.smartSharpen", &want, "S").expect("in-range limits export").descriptor.unwrap();
+        assert_eq!(mapped(newer("smartSharpen", exported)), ("filter.sharpen.smartSharpen".to_string(), want), "{amount} {radius} round-trip");
     }
     for params in [
-        json!({"amount": 0.5}),
+        json!({"amount": -0.5}),
         json!({"amount": 501}),
-        json!({"radius": 0.05}),
+        json!({"radius": -0.05}),
         json!({"radius": 65}),
         json!({"reduceNoise": -1}),
         json!({"reduceNoise": 101}),
@@ -6537,7 +6553,7 @@ fn distort_filter_steps_outside_photoshops_range_are_refused() {
 fn wave_seed_loads_its_exact_32_bits_or_keeps_the_step() {
     let seed = |v: D| match distort("Wave", desc("null").with("RndS", v)) {
         Mapped::Steps(s) => Some(s[0].1["seed"].clone()),
-        Mapped::Unsupported { .. } => None,
+        Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => None,
     };
     assert_eq!(seed(D::LargeInteger(4_000_000_000)), Some(json!(4_000_000_000_u32)));
     assert_eq!(seed(D::LargeInteger(-1)), Some(json!(u32::MAX)));
@@ -6881,7 +6897,7 @@ fn check_spelling_reads_its_keys_in_either_order() {
         reversed.items.reverse();
         match (event.from)(&reversed) {
             Mapped::Steps(steps) => assert_eq!(steps, [("edit.checkSpelling".to_string(), json!({"allLayers": all}))]),
-            Mapped::Unsupported { .. } => panic!("Usng before null was kept: {reversed:?}"),
+            Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("Usng before null was kept: {reversed:?}"),
         }
     }
 }

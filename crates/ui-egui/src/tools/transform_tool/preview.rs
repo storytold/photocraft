@@ -633,6 +633,102 @@ pub(super) fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &
     }
 }
 
+/// Reads `bounds` (`[x0, y0, x1, y1]` in document space) of `surf` covering `render_rect`, sampling
+/// at each output texel centre so fractional bounds align with mesh coordinates without a
+/// half-pixel offset: bilinearly, or at the source pixel holding the point when `nearest`, as the
+/// mesh draws the texels under nearest-neighbour interpolation. Each texel averages one tap per
+/// source pixel it covers along each axis (at most `k`), as [`read_surface`] averages them. The surface is read in bands
+/// of output rows, so the staging stays bounded for any preview size.
+fn read_surface_bounds(
+    surf: &photocraft_raster::Surface,
+    render_rect: photocraft_geom::Rect,
+    bounds: [f64; 4],
+    [tw, th]: [usize; 2],
+    k: usize,
+    nearest: bool,
+    cmyk: Option<&Arc<CmykSpace>>,
+) -> PreviewPixels {
+    let rw_i = render_rect.width().max(1) as usize;
+    let rh_i = render_rect.height().max(1) as usize;
+    let (step_x, step_y) = ((bounds[2] - bounds[0]) / tw as f64, (bounds[3] - bounds[1]) / th as f64);
+    // One tap per source pixel a texel covers along each axis, at most `k`: a box one pixel high
+    // needs one row of taps however wide it is.
+    let taps = |step: f64| (step.ceil() as usize).clamp(1, k.max(1));
+    let (sub_x, sub_y) = (taps(step_x), taps(step_y));
+    let inv_sub = 1.0 / (sub_x * sub_y) as f32;
+    // Document y of the tap `sy` of texel row `ty`, and its row in the render window.
+    let tap_y = |ty: usize, sy: usize| bounds[1] + (ty as f64 + (sy as f64 + 0.5) / sub_y as f64) * step_y;
+    let window_y = |dy: f64| dy - 0.5 - render_rect.y0 as f64;
+    let row_of = |fy: f64| (fy.floor() as isize).clamp(0, rh_i as isize - 1) as usize;
+    // Bound the staging to 1 MiB of source pixels per band, unless one output row already needs more.
+    let source_rows_per_batch = 16.min((1024 * 1024 / size_of::<[u8; 4]>()) / rw_i);
+    let output_rows_per_batch = (source_rows_per_batch / sub_y).clamp(1, th);
+    let mut px = vec![Color32::TRANSPARENT; tw * th];
+    par_rows(&mut px, tw * output_rows_per_batch, |batch, out| {
+        let first = batch * output_rows_per_batch;
+        let last = first + out.len() / tw - 1;
+        // The window rows every tap of these output rows reads: the row below a tap's too, for bilinear.
+        let lo = row_of(window_y(tap_y(first, 0)));
+        let hi = (row_of(window_y(tap_y(last, sub_y - 1))) + 1).min(rh_i - 1);
+        let rows = hi - lo + 1;
+        let band = photocraft_geom::Rect::new(render_rect.x0, render_rect.y0 + lo as i32, render_rect.x1, render_rect.y0 + hi as i32 + 1);
+        let mut raw = vec![[0u8; 4]; rw_i * rows];
+        // The space is per thread, so each band job enters it.
+        with_cmyk_space(cmyk, || surf.read_rgba8_into(band, &mut raw));
+        let premul: Vec<[f32; 4]> = raw
+            .into_iter()
+            .map(|p| {
+                let c = if p[3] == 255 { Color32::from_rgb(p[0], p[1], p[2]) } else { Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]) };
+                c.to_array().map(f32::from)
+            })
+            .collect();
+        let at = |x: usize, y: usize| premul[(y - lo) * rw_i + x];
+        let sample = |dx: f64, dy: f64| -> [f32; 4] {
+            if nearest {
+                let x = ((dx - render_rect.x0 as f64).floor() as isize).clamp(0, rw_i as isize - 1) as usize;
+                let y = ((dy - render_rect.y0 as f64).floor() as isize).clamp(lo as isize, hi as isize) as usize;
+                return at(x, y);
+            }
+            let fx = dx - 0.5 - render_rect.x0 as f64;
+            let fy = window_y(dy);
+            let x0 = (fx.floor() as isize).clamp(0, rw_i as isize - 1) as usize;
+            let y0 = row_of(fy);
+            let x1 = (x0 + 1).min(rw_i - 1);
+            let y1 = (y0 + 1).min(rh_i - 1);
+            let tx = (fx - fx.floor()).clamp(0.0, 1.0) as f32;
+            let ty = (fy - fy.floor()).clamp(0.0, 1.0) as f32;
+            let (p00, p10) = (at(x0, y0), at(x1, y0));
+            let (p01, p11) = (at(x0, y1), at(x1, y1));
+            let mut out = [0.0f32; 4];
+            for i in 0..4 {
+                let top = p00[i] + (p10[i] - p00[i]) * tx;
+                let bot = p01[i] + (p11[i] - p01[i]) * tx;
+                out[i] = top + (bot - top) * ty;
+            }
+            out
+        };
+        for (row, out_row) in out.chunks_mut(tw).enumerate() {
+            let ty = first + row;
+            for (tx, o) in out_row.iter_mut().enumerate() {
+                let mut acc = [0.0f32; 4];
+                for sy in 0..sub_y {
+                    let dy = tap_y(ty, sy);
+                    for sx in 0..sub_x {
+                        let dx = bounds[0] + (tx as f64 + (sx as f64 + 0.5) / sub_x as f64) * step_x;
+                        let s = sample(dx, dy);
+                        for (a, v) in acc.iter_mut().zip(s) {
+                            *a += v;
+                        }
+                    }
+                }
+                let v = acc.map(|a| (a * inv_sub).round().clamp(0.0, 255.0) as u8);
+                *o = Color32::from_rgba_premultiplied(v[0], v[1], v[2], v[3]);
+            }
+        }
+    });
+    PreviewPixels::new(egui::ColorImage::new([tw, th], px), [1.0, 1.0])
+}
+
 /// Reads `b` of `surf` as premultiplied texels, at full resolution when it fits in `max_side`
 /// (else box-filtered down by the smallest integer factor that fits), with the uv extent of them
 /// that covers `b`. The layer's masks are [`read_mask`]'s, applied with `PreviewPixels::masked`.
@@ -882,6 +978,108 @@ pub(super) fn warp_preview_image(doc: &Document, id: LayerId, b: photocraft_geom
     moving_preview_image(doc, id, None, b, max_side, Texels::flat(flat), &[]).0
 }
 
+/// [`warp_preview_image`] over exact document bounds `[x0, y0, x1, y1]`, sampling bilinearly when
+/// any bound is fractional so the preview texels align with the warp mesh (`#29294`); `nearest` picks
+/// the source pixel under each texel centre, as the mesh draws them under nearest-neighbour interpolation.
+pub(super) fn warp_preview_image_bounds(
+    doc: &Document,
+    id: LayerId,
+    bounds: [f64; 4],
+    max_side: usize,
+    bare: bool,
+    nearest: bool,
+) -> (egui::ColorImage, [f32; 2]) {
+    if !(bounds[2] > bounds[0] && bounds[3] > bounds[1]) {
+        return (egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]);
+    }
+    if bounds.iter().all(|v| (*v - v.round()).abs() < 1e-6) {
+        let b = photocraft_geom::Rect::new(bounds[0].round() as i32, bounds[1].round() as i32, bounds[2].round() as i32, bounds[3].round() as i32);
+        return warp_preview_image(doc, id, b, max_side, bare);
+    }
+    let flat = Flat { bare, placed_masks: true, in_place: super::in_place::needed(doc, id) };
+    let render_rect = photocraft_geom::Rect::new(
+        (bounds[0] - 0.5).floor() as i32,
+        (bounds[1] - 0.5).floor() as i32,
+        (bounds[2] + 0.5).ceil() as i32,
+        (bounds[3] + 0.5).ceil() as i32,
+    );
+    let w = ((bounds[2] - bounds[0]).ceil() as usize).max(1);
+    let h = ((bounds[3] - bounds[1]).ceil() as usize).max(1);
+    let max_side = max_side.max(1);
+    let k = w.max(h).div_ceil(max_side).max(1);
+    let texels = [w.div_ceil(k).max(1), h.div_ceil(k).max(1)];
+    let (rendered, _) = render_moving_solo(doc, id, render_rect, flat, &[]);
+    let pixels = read_surface_bounds(&rendered, render_rect, bounds, texels, k, nearest, photocraft_compose::cmyk_space(doc).as_ref());
+    let approx = photocraft_geom::Rect::new(
+        bounds[0].round() as i32,
+        bounds[1].round() as i32,
+        bounds[0].round() as i32 + w as i32,
+        bounds[1].round() as i32 + h as i32,
+    );
+    let image = if bare { pixels.image } else { adjusted(doc, id, approx, Some(bounds), pixels.image) };
+    (image, pixels.base_uv)
+}
+
+/// Renders layer `id` in isolation onto `b` according to `flat` and `unfiltered`, returning the
+/// rendered RGBA8 surface and the (possibly updated) document bounds.
+fn render_moving_solo(
+    doc: &Document,
+    id: LayerId,
+    mut b: photocraft_geom::Rect,
+    flat: Flat,
+    unfiltered: &[SourcePixels],
+) -> (photocraft_raster::Surface, photocraft_geom::Rect) {
+    let layer = doc.layer(id);
+    let mut solo = doc.clone();
+    if layer.is_some() {
+        solo_layer(&mut solo.layers, id);
+        // The groups around the layer stay in the live document the texels go back into.
+        if flat.in_place {
+            reset_groups_around(&mut solo, id);
+        }
+    } else {
+        // Keep the previous fallback for an invalid id: render the document, with only
+        // top-level clipping disabled. Production callers get ids from this document.
+        for l in &mut solo.layers {
+            l.clipped = false;
+        }
+    }
+    if let Some(l) = solo.layer_mut(id) {
+        let bounds = unfiltered_bounds(l, unfiltered);
+        if !bounds.is_empty() && !matches!(l.content, LayerContent::Group(_)) {
+            b = bounds;
+        }
+        show_unfiltered(l, unfiltered);
+        if flat.bare {
+            l.effects.enabled = false;
+        }
+        l.opacity = 1.0;
+        l.fill_opacity = 1.0;
+        // The composite applies the layer's Blend If to the moved pixels; a render keeps it.
+        if flat.in_place {
+            l.blend_if = Default::default();
+        }
+        // An unlinked mask stays in place while the pixels move, so the box's moving texels
+        // leave it out (#4560), as they do a raster layer's.
+        if !flat.placed_masks {
+            if l.mask.as_ref().is_some_and(|m| !m.linked) {
+                l.mask = None;
+            }
+            if l.vector_mask.as_ref().is_some_and(|v| !v.linked) {
+                l.vector_mask = None;
+            }
+        }
+    }
+    if !flat.placed_masks {
+        unmask_groups(&mut solo, id);
+    }
+    let buf = photocraft_compose::render(&solo, b);
+    let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    let flat_px: Vec<f32> = buf.px.iter().flat_map(|p| *p).collect();
+    s.write_region(b, &flat_px);
+    (s, b)
+}
+
 /// How [`moving_preview_image`] reads the moving texels: `flat` for a flattened render; under View › Show Active Layer
 /// Only, `view` is the layer it shows, and only the adjustments it draws reach the texels (#9705).
 #[derive(Clone, Copy)]
@@ -916,53 +1114,8 @@ pub(super) fn moving_preview_image(
         (Some(s), _) => Some(s),
         (None, Some(s)) if layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) => Some(s),
         _ => {
-            let mut solo = doc.clone();
-            if layer.is_some() {
-                solo_layer(&mut solo.layers, id);
-                // The groups around the layer stay in the live document the texels go back into.
-                if flat.in_place {
-                    reset_groups_around(&mut solo, id);
-                }
-            } else {
-                // Keep the previous fallback for an invalid id: render the document, with only
-                // top-level clipping disabled. Production callers get ids from this document.
-                for l in &mut solo.layers {
-                    l.clipped = false;
-                }
-            }
-            if let Some(l) = solo.layer_mut(id) {
-                let bounds = unfiltered_bounds(l, unfiltered);
-                if !bounds.is_empty() && !matches!(l.content, LayerContent::Group(_)) {
-                    b = bounds;
-                }
-                show_unfiltered(l, unfiltered);
-                if flat.bare {
-                    l.effects.enabled = false;
-                }
-                l.opacity = 1.0;
-                l.fill_opacity = 1.0;
-                // The composite applies the layer's Blend If to the moved pixels; a render keeps it.
-                if flat.in_place {
-                    l.blend_if = Default::default();
-                }
-                // An unlinked mask stays in place while the pixels move, so the box's moving texels
-                // leave it out (#4560), as they do a raster layer's.
-                if !flat.placed_masks {
-                    if l.mask.as_ref().is_some_and(|m| !m.linked) {
-                        l.mask = None;
-                    }
-                    if l.vector_mask.as_ref().is_some_and(|v| !v.linked) {
-                        l.vector_mask = None;
-                    }
-                }
-            }
-            if !flat.placed_masks {
-                unmask_groups(&mut solo, id);
-            }
-            let buf = photocraft_compose::render(&solo, b);
-            let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
-            let flat: Vec<f32> = buf.px.iter().flat_map(|p| *p).collect();
-            s.write_region(b, &flat);
+            let (s, rendered_b) = render_moving_solo(doc, id, b, flat, unfiltered);
+            b = rendered_b;
             rendered = s;
             Some(&rendered)
         }
@@ -980,7 +1133,7 @@ pub(super) fn moving_preview_image(
     // The styled preview draws the style over the bare pixels, so the adjustments can't go under it.
     // Under View › Show Active Layer Only, the adjustments over the layer that the view hides don't reach it.
     let shown = view.and_then(|active| photocraft_engine::select_extra_cmds::active_layer_only(doc, doc, active));
-    let image = if flat.bare { pixels.image } else { adjusted(shown.as_ref().unwrap_or(doc), id, b, pixels.image) };
+    let image = if flat.bare { pixels.image } else { adjusted(shown.as_ref().unwrap_or(doc), id, b, None, pixels.image) };
     ((image, pixels.base_uv), b)
 }
 
@@ -1000,7 +1153,7 @@ pub(super) fn unmask_groups(doc: &mut Document, id: LayerId) {
 /// applies them to the layer (#11486): the moving pixels are drawn over the document under the
 /// box, so the adjustments that stay in it would not reach them. Each adjustment's mask is read
 /// where the texels were, before the box moved them. Documents other than RGB are left as they are.
-fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::ColorImage) -> egui::ColorImage {
+fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, exact: Option<[f64; 4]>, image: egui::ColorImage) -> egui::ColorImage {
     let mut adjustments = Vec::new();
     adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
     let [tw, th] = image.size;
@@ -1019,7 +1172,7 @@ fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::
     flat.layers.push(moving);
     let canvas = doc.bounds();
     for mut a in adjustments {
-        at_texels(&mut a, canvas, b, k, [tw, th]);
+        at_texels(&mut a, canvas, Footprint { b, exact, k }, [tw, th]);
         flat.layers.push(a);
     }
     let rgba = photocraft_compose::render(&flat, texels).to_rgba8();
@@ -1040,8 +1193,8 @@ pub(super) fn adjusts(doc: &Document, id: LayerId) -> bool {
 
 /// Layer `l` (an adjustment, or a Pass Through group of them) and its children unclipped, with
 /// their masks read at texel scale ([`texel_mask`]); an artboard's board becomes part of its mask.
-fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: photocraft_geom::Rect, k: usize, texels: [usize; 2]) {
-    l.mask = texel_mask(l, canvas, b, k, texels);
+fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, at: Footprint, texels: [usize; 2]) {
+    l.mask = texel_mask(l, canvas, at, texels);
     l.vector_mask = None;
     l.clipped = false;
     if let LayerContent::Group(g) = &mut l.content
@@ -1052,7 +1205,7 @@ fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: ph
         let r = photocraft_geom::Rect::new(0, 0, tw as i32, th as i32);
         let mut values = mask.surface.read_region(r);
         for (i, v) in values.iter_mut().enumerate() {
-            let (x, y) = texel_centre(b, k, i % tw, i / tw);
+            let (x, y) = at.centre(texels, i % tw, i / tw);
             if !board.contains(x, y) {
                 *v = 0.0;
             }
@@ -1060,20 +1213,14 @@ fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: ph
         mask.surface.write_region(r, &values);
     }
     for c in l.children_mut().into_iter().flatten() {
-        at_texels(c, canvas, b, k, texels);
+        at_texels(c, canvas, at, texels);
     }
 }
 
 /// Layer `l`'s enabled masks (density and feather applied) at texel scale: one value
 /// per texel of `b`, read at the centre of the source pixels the texel averages (those inside `b`).
 /// `None` without a mask.
-fn texel_mask(
-    l: &photocraft_doc::Layer,
-    canvas: photocraft_geom::Rect,
-    b: photocraft_geom::Rect,
-    k: usize,
-    [tw, th]: [usize; 2],
-) -> Option<photocraft_doc::LayerMask> {
+fn texel_mask(l: &photocraft_doc::Layer, canvas: photocraft_geom::Rect, at: Footprint, texels @ [tw, th]: [usize; 2]) -> Option<photocraft_doc::LayerMask> {
     let combined = photocraft_compose::masks::combined_mask(l, canvas);
     let pixel = l.mask.as_ref().filter(|m| m.enabled);
     let (surface, density) = match (&combined, pixel) {
@@ -1084,7 +1231,7 @@ fn texel_mask(
     let mut values = Vec::with_capacity(tw * th);
     for ty in 0..th {
         for tx in 0..tw {
-            let (x, y) = texel_centre(b, k, tx, ty);
+            let (x, y) = at.centre(texels, tx, ty);
             values.push(1.0 - density * (1.0 - surface.sample_channel(x, y, 0)));
         }
     }
@@ -1095,6 +1242,26 @@ fn texel_mask(
 
 /// The canvas pixel at the centre of the source pixels texel `(tx, ty)` of `b` averages (those
 /// inside `b`) at reduction `k`.
+/// Where the texels of an image lie in the document: `k` source pixels per texel over `b`, or, for the
+/// fractional bounds `exact` (`[x0, y0, x1, y1]`) that `b` only rounds, over those bounds.
+#[derive(Clone, Copy)]
+struct Footprint {
+    b: photocraft_geom::Rect,
+    exact: Option<[f64; 4]>,
+    k: usize,
+}
+
+impl Footprint {
+    /// The source pixel at the centre of texel `(tx, ty)` of an image of `texels`.
+    fn centre(self, [tw, th]: [usize; 2], tx: usize, ty: usize) -> (i32, i32) {
+        if let Some(e) = self.exact {
+            let at = |lo: f64, hi: f64, n: usize, t: usize| (lo + (t as f64 + 0.5) * (hi - lo) / n.max(1) as f64).floor() as i32;
+            return (at(e[0], e[2], tw, tx), at(e[1], e[3], th, ty));
+        }
+        texel_centre(self.b, self.k, tx, ty)
+    }
+}
+
 fn texel_centre(b: photocraft_geom::Rect, k: usize, tx: usize, ty: usize) -> (i32, i32) {
     let centre = |t: usize, side: usize| (t * k + ((t + 1) * k).min(side).max(t * k + 1) - 1) / 2;
     (b.x0 + centre(tx, b.width() as usize) as i32, b.y0 + centre(ty, b.height() as usize) as i32)

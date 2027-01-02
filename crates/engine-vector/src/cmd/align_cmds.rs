@@ -486,6 +486,7 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
     }
     let (ox, oy) = p.origin;
     crate::canvas_geom::keeping_count_points(doc, |doc| crate::image_cmds::translate_doc(doc, cmd, ox, oy))?;
+    photocraft_engine_core::artboard_cmds::move_origin(doc, (ox, oy));
     if extra != (0, 0) {
         for id in placed {
             let Some(l) = doc.layer_mut(*id) else { continue };
@@ -505,6 +506,7 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
                 for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
                     *frame = translate_checked(frame, extra)?;
                 }
+                v.moved = (v.moved.0.saturating_add(extra.0), v.moved.1.saturating_add(extra.1));
             }
             // A generative layer's variations move with the pixels it shows (#17243).
             if let Some(g) = &mut l.generative {
