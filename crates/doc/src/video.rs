@@ -63,11 +63,14 @@ pub struct VideoData {
     pub start: usize,
     /// Interpret Footage De-Interlace setting (`None` when off).
     pub deinterlace: Option<VideoDeinterlace>,
+    /// How far the layer was moved since the footage came in: the footage's top-left corner in the document. The frames
+    /// hold the moved pixels, so this only places footage that replaces them or is reloaded.
+    pub moved: (i32, i32),
 }
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0, deinterlace: None }
+        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0, deinterlace: None, moved: (0, 0) }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -93,6 +96,7 @@ impl PartialEq for VideoData {
             && self.show_altered == o.show_altered
             && self.start == o.start
             && self.deinterlace == o.deinterlace
+            && self.moved == o.moved
     }
 }
 

@@ -41,8 +41,8 @@ fn state_limit_keeps_n_total_states_including_current_and_oldest_is_earliest_und
     assert!(!h.can_undo());
 }
 
-/// Limit 1 keeps only the current state, while a state pinned as the History Brush source still
-/// does not fall off.
+/// Limit 1 keeps only the current listed state, while that one step is still undoable (#31119)
+/// and a state pinned as the History Brush source still does not fall off.
 #[test]
 fn limit_of_one_keeps_only_the_current_state_while_preserving_pinned_brush_source() {
     let mut h = History::new(1);
@@ -51,8 +51,21 @@ fn limit_of_one_keeps_only_the_current_state_while_preserving_pinned_brush_sourc
     edit(&mut h, &mut cur, "Step 2", "2");
     assert_eq!(h.entries(), ["Step 2"]);
     assert_eq!(h.past_len(), 0);
-    assert!(!h.can_undo());
-    assert!(h.undo(cur.clone()).is_none());
+
+    // #31119: Undo takes that one step back (Step 2 -> 1), and Redo puts it back; the listed row
+    // stays the one current state and no second Undo goes further.
+    assert!(h.can_undo());
+    let (doc, _) = h.undo(cur.clone()).expect("the step before the current one is undoable at limit 1");
+    assert_eq!(doc.name, "1");
+    assert_eq!(h.entries(), ["Step 1"]);
+    assert_eq!(h.past_len(), 0);
+    assert!(!h.can_undo(), "only the one step is undoable");
+    assert!(h.can_redo());
+    assert_eq!(h.redo_label(), Some("Step 2"));
+    let (doc, _) = h.redo(doc).expect("Redo puts that step back");
+    assert_eq!(doc.name, "2");
+    assert_eq!(h.entries(), ["Step 2"]);
+    assert!(!h.can_redo());
 
     // Pin the current state as the History Brush source, then record more steps: the source stays
     // at row 0 while intermediate states are evicted.
