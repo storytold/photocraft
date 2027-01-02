@@ -44,8 +44,8 @@ fn prepared_spin_matches_the_original_kernel() {
             }
             for angle in [0.0, 0.1, 15.0, 91.0, 360.0, f32::NAN] {
                 let pins = [
-                    SpinPin { x: 0.2, y: 0.3, radius_x: 0.25, radius_y: 0.5, angle: 31.0, blur_angle: angle },
-                    SpinPin { x: 0.7, y: 0.6, radius_x: 0.8, radius_y: 0.6, angle: -15.0, blur_angle: angle },
+                    SpinPin { x: 0.2, y: 0.3, radius_x: 0.25, radius_y: 0.5, angle: 31.0, blur_angle: angle, ..Default::default() },
+                    SpinPin { x: 0.7, y: 0.6, radius_x: 0.8, radius_y: 0.6, angle: -15.0, blur_angle: angle, ..Default::default() },
                 ];
                 let out = Rect::new(-19, -8, 55, 49);
                 let a = spin(&src, out, &ctx, &pins);

@@ -66,7 +66,8 @@ fn path_extension(path: &str) -> Option<String> {
 pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let unsupported = Mapped::Unsupported { harmless: false };
     if d.get("As  ").is_none() && d.get("In  ").is_none() {
-        return step("file.save", json!({}));
+        // A plain Save that had to ask for a file name keeps its ICC Profile answer (#26063).
+        return step("file.save", with_embed_profile(d, json!({})));
     }
     // A Save As needs a format descriptor to check the destination against: without one (or
     // with a format that isn't a descriptor) the step is kept.
@@ -76,20 +77,45 @@ pub(super) fn save_from(d: &Descriptor) -> Mapped {
     if get_bool(d, "DIDr") == Some(true) || (d.get("DIDr").is_none() && path.ends_with(['/', '\\'])) {
         // `In` is the folder alone; a Save a Copy keeps its folder form too (#17197).
         let Some(ext) = SAVE_FORMATS.iter().find(|(c, _)| *c == class).and_then(|(_, exts)| exts.first()) else { return unsupported };
-        let id = if get_bool(d, "Cpy ") == Some(true) { "file.saveACopy" } else { "file.saveAs" };
-        return step(id, json!({"folder": path, "extension": ext}));
+        let p = json!({"folder": path, "extension": ext});
+        if get_bool(d, "Cpy ") == Some(true) {
+            return step("file.saveACopy", p);
+        }
+        return step("file.saveAs", with_embed_profile(d, p));
     }
     let Some(ext) = path_extension(&path) else { return unsupported };
     let Some((_, exts)) = SAVE_FORMATS.iter().find(|(c, _)| *c == class) else { return unsupported };
     if !exts.contains(&ext.as_str()) {
         return unsupported;
     }
-    step(if get_bool(d, "Cpy ") == Some(true) { "file.saveACopy" } else { "file.saveAs" }, json!({"path": path}))
+    if get_bool(d, "Cpy ") == Some(true) {
+        return step("file.saveACopy", json!({"path": path}));
+    }
+    step("file.saveAs", with_embed_profile(d, json!({"path": path})))
+}
+
+/// A Save As's ICC Profile box, the `save` event's `embedProfiles`, as `file.saveAs`'s (and a plain
+/// `file.save`'s) `embedProfile` (#26063). Absent, the step leaves it out and the profile is embedded.
+fn with_embed_profile(d: &Descriptor, mut p: Value) -> Value {
+    if let Some(embed) = get_bool(d, "embedProfiles") {
+        p["embedProfile"] = json!(embed);
+    }
+    p
+}
+
+/// `file.saveAs`'s or `file.save`'s `embedProfile` back as the `save` event's `embedProfiles`, when the step has it.
+/// A value that is not a boolean (an explicit `null` too) is one the command refuses: `None`, so the step is not exported.
+fn embed_profile_to(p: &Value, d: Descriptor) -> Option<Descriptor> {
+    match p.get("embedProfile") {
+        None => Some(d),
+        Some(Value::Bool(embed)) => Some(d.with("embedProfiles", D::Boolean(*embed))),
+        Some(_) => None,
+    }
 }
 
 pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
     if id == "file.save" {
-        return Some(desc("null"));
+        return embed_profile_to(p, desc("null"));
     }
     let Some(path) = jstr(p, "path").filter(|v| !v.is_empty()) else {
         // A Save As recorded with the document's own name: "save in directory" (#5305).
@@ -110,12 +136,12 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
             return None;
         }
         let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true));
-        return Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d });
+        return if id == "file.saveACopy" { Some(d.with("Cpy ", D::Boolean(true))) } else { embed_profile_to(p, d) };
     };
     let ext = path_extension(path)?;
     let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
     let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(path));
-    Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d })
+    if id == "file.saveACopy" { Some(d.with("Cpy ", D::Boolean(true))) } else { embed_profile_to(p, d) }
 }
 
 /// Photoshop's four-character condition codes that differ from the string ids.
@@ -356,16 +382,27 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
+/// Whether the step `id` with `p` is a 32 Bits/Channel conversion with a `flatten` choice an Actions file cannot hold.
+/// `Dpth` alone replays as the merge and the event has no layer field: `"flatten": true` is written as a Flatten Image
+/// event followed by `Dpth` (see [`bits32_flatten_first`]), but `false` (discard the layers 32 Bits/Channel cannot
+/// keep) and any other value have no Photoshop equivalent.
+pub fn bits32_flatten_unsupported(id: &str, p: &Value) -> bool {
+    id == "image.mode.bits32" && p.get("flatten").is_some_and(|flatten| flatten != &Value::Bool(true))
+}
+
+/// Whether the step `id` with `p` is a 32 Bits/Channel conversion that flattens first, which an Actions file holds as a
+/// Flatten Image event followed by the `Dpth` one.
+pub(super) fn bits32_flatten_first(id: &str, p: &Value) -> bool {
+    id == "image.mode.bits32" && p.get("flatten") == Some(&Value::Bool(true))
+}
+
 /// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening
 /// step, layers kept otherwise.
 pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
         "image.mode.bits16" => desc("null").with("Dpth", long(16.0)),
-        // The event has no field for an explicit 32 Bits/Channel layer choice: neither "discard the layers it
-        // cannot keep" (`"flatten": false`, which OK in the mode prompt sends) nor Flatten (`true`). `Dpth` alone
-        // replays as the merge, so a step with either choice is refused.
-        "image.mode.bits32" if p.get("flatten").is_some() => return None,
+        "image.mode.bits32" if bits32_flatten_unsupported(id, p) => return None,
         "image.mode.bits32" => desc("null").with("Dpth", long(32.0)),
         "image.mode.bitmap" => bitmap_to(p)?,
         _ => {

@@ -179,8 +179,6 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     let mut kept = options.clone();
     kept.name.clear();
     craft::ui::runtime::memory::set_saved_value(app.ctx(), &LAST_CREATED, Some(kept));
-    // Best effort: the document exists either way.
-    let _ = app.run("document.recent.add", json!({"settings": to_settings(options)}));
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
@@ -237,7 +235,8 @@ pub(crate) fn profiles(app: &PhotocraftApp) -> Vec<ColorProfiles> {
         .collect()
 }
 
-/// The params of `file.new` for what the dialog answered. The display units are not among them.
+/// The params of `file.new` for what the dialog answered. The display units ride along, so the Recent card `file.new`
+/// records for this creation carries them.
 pub(crate) fn create_params(options: &DocumentOptions) -> Value {
     let mode = MODES.iter().find(|(_, shown)| *shown == options.color_mode).map_or("rgb", |(mode, _)| mode_key(*mode));
     let mut params = json!({
@@ -260,6 +259,8 @@ pub(crate) fn create_params(options: &DocumentOptions) -> Value {
             _ => "white".to_owned(),
         },
         "artboard": options.artboard,
+        "unit": unit_key(options.unit),
+        "resolutionUnit": if options.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" },
     });
     if let Some(profile) = &options.profile {
         params["profile"] = json!(profile);
@@ -298,8 +299,6 @@ pub(crate) fn to_settings(options: &DocumentOptions) -> Value {
         fields.remove("name");
         fields.remove("artboard");
     }
-    settings["unit"] = json!(unit_key(options.unit));
-    settings["resolutionUnit"] = json!(if options.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" });
     settings
 }
 
@@ -338,9 +337,22 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
         "transparent" => BackgroundContents::Transparent,
         "backgroundColor" => settings.background_color.map_or(BackgroundContents::BackgroundColor, BackgroundContents::Custom),
         "white" => BackgroundContents::White,
-        hex => crate::color_picker_ui::parse_hex(hex).map_or(BackgroundContents::White, BackgroundContents::Custom),
+        hex => card_background_rgb(hex).map_or(BackgroundContents::White, BackgroundContents::Custom),
     };
     options
+}
+
+/// The colour of a card's hex background: `#rrggbb`, or `#rrggbbaa` as `file.new` accepts it, whose alpha the dialog has no field for (the RGB is kept).
+fn card_background_rgb(hex: &str) -> Option<[f32; 3]> {
+    let digits = hex.trim().trim_start_matches('#');
+    if digits.len() != 8 {
+        return crate::color_picker_ui::parse_hex(digits);
+    }
+    // `parse_hex` reads six digits only, so the alpha pair is checked here and then dropped.
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    crate::color_picker_ui::parse_hex(digits.get(..6)?)
 }
 
 #[cfg(test)]

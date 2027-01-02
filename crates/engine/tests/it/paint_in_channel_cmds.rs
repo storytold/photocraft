@@ -1126,12 +1126,12 @@ mod tests {
         s.execute("layer.flattenImage", json!({})).unwrap();
         assert!(s.is_enabled("channel.split"));
         assert_eq!(s.execute("channel.split", json!({})).unwrap()["documents"].as_array().unwrap().len(), 3);
-        // A lone normal layer (Layer 0) splits too.
+        // A lone normal layer (Layer 0) splits too (3 colour channels + Layer 0 Transparency).
         let mut s = session();
         s.execute("layer.new.layerFromBackground", json!({})).unwrap();
         assert!(!doc(&s).is_background(doc(&s).layers[0].id));
         assert!(s.is_enabled("channel.split"));
-        assert_eq!(s.execute("channel.split", json!({})).unwrap()["documents"].as_array().unwrap().len(), 3);
+        assert_eq!(s.execute("channel.split", json!({})).unwrap()["documents"].as_array().unwrap().len(), 4);
         // A lone group is a layer the split would lose.
         let mut s = session();
         std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layers = vec![Layer::group("Group 1", vec![])].into();

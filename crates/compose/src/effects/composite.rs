@@ -79,7 +79,7 @@ pub fn estimates_edge(layer: &Layer) -> bool {
     !masked && matches!(&layer.content, photocraft_doc::LayerContent::Shape(sh) if sh.fill.is_none() && !sh.has_soft_mask())
 }
 
-pub(crate) fn map_count(layer: &Layer) -> usize {
+pub fn map_count(layer: &Layer) -> usize {
     let items: Vec<&Effect> = layer.effects.items.iter().filter(|e| e.enabled()).collect();
     let per: usize = items
         .iter()
@@ -392,6 +392,20 @@ pub(crate) fn composite_with_effects_prepared(
         Ok(()) => {}
         Err(never) => match never {},
     }
+}
+
+/// Paint the isolated pass as coverage within the shape, before the final shape-alpha merge.
+pub(crate) fn paint_inner_bevel_layer(
+    layer: &Layer,
+    content: &Buffer,
+    target: &mut Buffer,
+    (maps, vstroke): (&FxMaps, Option<VectorStroke<'_>>),
+    frames: (Rect, Rect),
+    patterns: &PreparedPatterns<'_>,
+) {
+    let pass = EffectPass::new((layer, &layer.effects), maps, content.rect, frames, patterns, vstroke.as_ref(), None);
+    let shape = pass.effect_shape(content);
+    pass.paint_bevel(target, BevelPaint::Inner, Some(&shape));
 }
 
 /// `frames` are the layer's effects frame and its Gradient Overlay box

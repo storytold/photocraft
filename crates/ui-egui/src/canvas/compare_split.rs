@@ -11,7 +11,8 @@
 //! ends by the menu entry, the options bar's button, Enter, Esc, another tool, another document or a press in the
 //! Layers panel, and gives the tool in use before it back unless another one was picked. A save, a closed document or an
 //! opened one ends it first when Script Events has a script for that event, as the script runs past [`blocks`]
-//! ([`end_before_scripts`]). A print that ends runs its script from the job, so the mode does not start while one runs
+//! ([`end_before_scripts`]); a command that runs while it is on does the same when a script is bound to an event it
+//! fires, a custom event on the command included ([`end_before_close`]). A print that ends runs its script from the job, so the mode does not start while one runs
 //! ([`available`]).
 //!
 //! "Before" is [`DocState::before_image`](photocraft_engine::DocState::before_image), drawn by a second
@@ -409,9 +410,11 @@ pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
 }
 
 /// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
-/// Cancel. A Close of another document ends it only when a Close Document script is bound, as that script runs on the
-/// shown document. A Close the engine refuses for its `save`, for a parameter it does not document or for a
-/// document that is not open changes nothing.
+/// Cancel. A Close of another document ends it only when a script is bound to an event the Close fires (Close Document,
+/// a custom event on the command, Everything), as that script runs on the shown document. A Close the engine refuses for
+/// its `save`, for a parameter it does not document or for a document that is not open changes nothing.
+/// Any other command that runs while the mode is on (it is not held back by [`blocks`]) ends it too when a script is
+/// bound to an event it fires, a custom event on it included: the script runs on the shown document and can edit it.
 /// The menus ask before the unsaved-changes prompt, and the command path asks again for a Close that skips them, such
 /// as one held until a save ended.
 pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
@@ -419,12 +422,22 @@ pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value
     let own = named.is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
     let exists = named.is_none_or(|at| at < app.session.documents().len() as u64);
     let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
-    if id == "file.close" && runs && exists && photocraft_engine::check_command_parameter_keys(id, params).is_ok() {
+    if id != "file.close" {
+        end_before_command_scripts(app, id);
+    } else if runs && exists && photocraft_engine::check_command_parameter_keys(id, params).is_ok() {
         if own {
             end(app);
         } else {
-            end_before_scripts(app, "closeDocument");
+            end_before_command_scripts(app, id);
         }
+    }
+}
+
+/// Ends the mode before command `id` runs when it would fire a script: the engine fires the command's built-in and custom
+/// events when it is done (`command_has_scripts` asks the same list), and their scripts run past [`blocks`].
+fn end_before_command_scripts(app: &mut PhotocraftApp, id: &str) {
+    if app.ui.compare_split.is_some() && photocraft_engine::automate_cmds::command_has_scripts(&app.session, id) {
+        end(app);
     }
 }
 
@@ -490,7 +503,8 @@ fn runs_while_on(id: &str) -> bool {
             let (group, name) = (id.split('.').next().unwrap_or(id), id.rsplit('.').next().unwrap_or(id));
             if photocraft_engine::commands::find(id).is_some() {
                 // The engine does not say which commands only read, so one it adds waits until it is listed here.
-                (matches!(group, "tools" | "swatches" | "prefs" | "document" | "session" | "command" | "jobs") && id != "document.openBefore")
+                (matches!(group, "tools" | "swatches" | "library" | "prefs" | "document" | "session" | "command" | "jobs")
+                    && !matches!(id, "document.openBefore" | "library.applyItem"))
                     || matches!(name, "list" | "info" | "get" | "inspect" | "fonts" | "hitTest" | "profileInfo" | "installedProfiles" | "revealInFinder")
                     || matches!(id, "view.moveGuide" | "view.editGuide" | "view.deleteGuide")
             } else {
