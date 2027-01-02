@@ -894,9 +894,9 @@ impl DataSetsExportReport {
     }
 }
 
-/// The bodies of `file.export.dataSetsAsFiles`, streamed to `write` as a single-component
-/// filename plus its bytes: one layered PSD per data set by default (`extension` only changes the
-/// case of `.psd`), or one file in another `format`. The whole batch is planned first,
+/// The bodies of `file.export.dataSetsAsFiles`, streamed to `write` as a relative
+/// filename (folders from `naming` included) plus its bytes: one layered PSD per data set by
+/// default (`extension` only changes the case of `.psd`), or one file in another `format`. The whole batch is planned first,
 /// so colliding names are rejected before any file is written, and automation writes exactly
 /// these bytes beneath its write root (#3216) — the two paths cannot drift. Returns the
 /// filenames written, in order.
@@ -1083,8 +1083,10 @@ impl DataSetExport {
                 })
                 .collect();
             // Check every planned destination before any file is written, including skipped
-            // sets. Normalize redundant separators and current-directory components for collisions.
-            if name.starts_with(['/', '\\']) || name.contains(['\0', ':']) || name.split(['/', '\\']).any(|part| part.is_empty() || part == "..") {
+            // sets. Only what leaves the export folder is refused (`..`, a root or UNC start, a
+            // drive colon, NUL); `.` and empty components resolve inside it, as they always did.
+            // Normalize redundant separators and current-directory components for collisions.
+            if name.starts_with(['/', '\\']) || name.contains(['\0', ':']) || name.split(['/', '\\']).any(|part| part == "..") {
                 return Err(bad("file.export.dataSetsAsFiles", format!("`{name}` is not a relative file name inside the export folder")));
             }
             let normalized = name.split(['/', '\\']).filter(|part| !matches!(*part, "" | ".")).collect::<Vec<_>>().join("/");

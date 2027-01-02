@@ -817,3 +817,24 @@ fn droplet_steps_draw_on_a_top_level_script_even_during_playback() {
     assert!(charge_step(&mut s, true).unwrap_err().contains("script ran"));
     assert_eq!(s.recording.playback_steps, 1);
 }
+
+#[test]
+fn a_script_playing_actions_that_call_scripts_stops_at_the_script_budget() {
+    // Each play of the action starts a fresh playback count, but the script it calls runs inside
+    // the outer script, so its steps also count against the outer script's total.
+    let dir = tmp("play-loop");
+    let inner = format!("{dir}/inner.txt");
+    std::fs::write(&inner, "view.proofColors {}\n".repeat(25_000)).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let call = Action::new("Call", vec![ActionStep::new("file.scripts.browse", json!({"path": inner}))]);
+    s.actions_mut().list = list_of(vec![call]);
+    // Far more plays than the budget allows: 12 plays of 25,000 steps is 300,000 steps.
+    let plays = 12;
+    let outer: Vec<Value> = (0..plays).map(|_| json!(["actions.play", {"action": "Call"}])).collect();
+    let r = s.execute("file.scripts.browse", json!({"steps": outer})).unwrap();
+    assert_eq!(r["ok"], false, "the outer script's budget stops the run");
+    assert!(r.to_string().contains("scripts calling scripts"), "the stop names the script budget");
+    assert!(r["results"].as_array().unwrap().len() < plays, "the run stopped before every play");
+    assert_eq!(s.recording.script_depth, 0, "the depth is released");
+}
