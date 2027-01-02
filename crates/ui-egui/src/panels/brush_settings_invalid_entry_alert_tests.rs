@@ -17,9 +17,17 @@ type Panel = Harness<'static, Box<PhotocraftApp>>;
 const SHAPE_DYNAMICS: usize = 1;
 
 /// A field per place that reads a typed value: the tip's Size, Hardness and Spacing rows and the plain number row, the
-/// steps of a Control row, and a Dual Brush row, a page with a tip of its own. By section, with the unit each shows.
-const FIELDS: [(usize, &str, &str); 6] =
-    [(0, "Size", "px"), (0, "Angle", "\u{b0}"), (0, "Hardness", "%"), (0, "Spacing", "%"), (SHAPE_DYNAMICS, "Fade steps", ""), (4, "Size", "px")];
+/// steps of a Control row, and the Dual Brush rows, a page with a tip of its own: its Size goes through the same row as
+/// the tip's, its Spacing reports on its own. By section, with the unit each shows.
+const FIELDS: [(usize, &str, &str); 7] = [
+    (0, "Size", "px"),
+    (0, "Angle", "\u{b0}"),
+    (0, "Hardness", "%"),
+    (0, "Spacing", "%"),
+    (SHAPE_DYNAMICS, "Fade steps", ""),
+    (4, "Size", "px"),
+    (4, "Spacing", "%"),
+];
 
 /// The Brush Settings panel on page `section`, every page's box ticked and `control` in each Control row used here.
 fn panel(section: usize, control: Control) -> Panel {
