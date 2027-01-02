@@ -2398,16 +2398,30 @@ fn canvas_pixel(app: &PhotocraftApp, at: Pos2) -> Option<[i32; 2]> {
 
 /// The Styles New button: the New Style dialog for the active layer's effects and blending options (#32115).
 fn new_style(app: &mut PhotocraftApp) {
-    let Some((layer, blending_changed)) = app.session.active().and_then(|s| {
+    let Some((params, blending_changed)) = app.session.active().and_then(|s| {
         let id = s.active_layer?;
         let layer = s.doc.layer(id)?;
         let normal = layer.blend == photocraft_color::BlendMode::Normal;
-        let changed = !crate::dialogs::new_style_dialog::default_blending(normal, f64::from(layer.opacity) * 100.0, f64::from(layer.fill_opacity) * 100.0);
-        Some((id, changed))
+        let (opacity, fill) = (f64::from(layer.opacity) * 100.0, f64::from(layer.fill_opacity) * 100.0);
+        let changed = !crate::dialogs::new_style_dialog::default_blending(normal, opacity, fill);
+        // The layer's effects and blending options as they are now, so OK saves what the preview shows even when the layer
+        // changes while the dialog is open. Without the effects list (they would not serialise) the command reads the layer.
+        let effects: Option<Vec<Value>> = layer
+            .effects
+            .items
+            .iter()
+            .map(|e| serde_json::to_value(e).map(|snapshot| json!([photocraft_engine::layer_style::kind_of(e), {}, snapshot])))
+            .collect::<Result<_, _>>()
+            .ok();
+        let params = match effects {
+            Some(effects) => json!({"layer": id.0, "effects": effects, "blend": layer.blend.label(), "fillOpacity": fill, "opacity": opacity}),
+            None => json!({"layer": id.0}),
+        };
+        Some((params, changed))
     }) else {
         return;
     };
-    if let Err(error) = crate::dialogs::new_style_dialog::open(app, json!({"layer": layer.0}), blending_changed) {
+    if let Err(error) = crate::dialogs::new_style_dialog::open(app, params, blending_changed) {
         crate::dialogs::alerts::report_error(app, error);
     }
 }

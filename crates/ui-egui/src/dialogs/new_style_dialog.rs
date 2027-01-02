@@ -114,7 +114,8 @@ pub(crate) fn open_id(app: &PhotocraftApp) -> Option<DialogId> {
 }
 
 /// Opens the dialog for a style of the active document's layer `params["layer"]`. `params` are the `style.presets.new`
-/// params with everything included (an `effects` list and the blending options, or only the layer for its own), and
+/// params with everything included (an `effects` list and the blending options as they are when the dialog opens, so
+/// OK saves what the preview shows; only the layer, read again on OK, when its effects cannot be listed), and
 /// `blending_changed` says whether the blending options differ from the defaults. A second open returns the first.
 pub(crate) fn open(app: &mut PhotocraftApp, params: Value, blending_changed: bool) -> Result<DialogId, String> {
     if let Some(open) = open_id(app) {

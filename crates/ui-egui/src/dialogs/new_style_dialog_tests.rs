@@ -130,6 +130,20 @@ fn a_long_name_is_stored_whole() {
     assert!(find(&app, &long).is_some(), "the whole name is stored");
 }
 
+/// From the Styles panel OK saves the layer as it was when the dialog opened, the preview's style, not as it is by then.
+#[test]
+fn ok_saves_the_layer_as_it_was_when_the_dialog_opened() {
+    let mut app = app();
+    let id = press_new(&mut app);
+    set(&mut app, id, "includeBlending", json!(true)).unwrap();
+    app.run("layer.setProps", json!({"opacity": 0.5, "blend": "multiply"})).unwrap();
+    app.run("layer.layerStyle.stroke", json!({"size": 2, "color": "#ff0000", "position": "inside"})).unwrap();
+    testing::confirm(&mut app, id).unwrap();
+    let saved = find(&app, "Style 1").expect("OK stores the style");
+    assert_eq!(saved.effects.len(), 1, "without the stroke added while the dialog was open");
+    assert_eq!((saved.blend, saved.opacity), (Some(BlendMode::Normal), Some(1.0)), "with the blending it opened with");
+}
+
 #[test]
 fn ok_waits_for_a_box_and_a_name() {
     let mut app = app();
