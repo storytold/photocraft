@@ -447,7 +447,7 @@ mod tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 80, "height": 40})).unwrap();
         app.run("paint.pencil", json!({"points": [[16, 20], [28, 20]], "size": 4, "color": "#0000ff"})).unwrap();
-        app.run("select.rect", json!({"x": 12, "y": 14, "width": 20, "height": 12})).unwrap();
+        app.run("select.rect", json!({"x": 12, "y": 10, "width": 20, "height": 20})).unwrap();
         app.ui.tool = Tool::ContentAwareMove;
         app.ui.tool_options.cam_transform_on_drop = true;
         let m = egui::Modifiers::NONE;
@@ -495,24 +495,29 @@ mod tests {
     #[test]
     fn a_large_selection_shows_a_coarse_result_then_the_exact_one() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        // The budget counts the selection's bounding box, the solve takes as long as its pixels need: two small
-        // pieces far apart are just over the one and quick in the other.
-        app.run("file.new", json!({"width": 320, "height": 280})).unwrap();
-        app.run("paint.pencil", json!({"points": [[22, 252]], "size": 10, "color": "#0000ff"})).unwrap();
-        app.run("select.rect", json!({"x": 10, "y": 240, "width": 24, "height": 24})).unwrap();
-        app.run("select.rect", json!({"x": 264, "y": 8, "width": 4, "height": 4, "mode": "add"})).unwrap();
+        // The selection lands partly on itself, and the blue mark starts in the strip that vacates.
+        app.run("file.new", json!({"width": 100, "height": 60})).unwrap();
+        app.run("paint.pencil", json!({"points": [[22, 25]], "size": 8, "color": "#0000ff"})).unwrap();
+        app.run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
         app.ui.tool = Tool::ContentAwareMove;
         app.ui.tool_options.cam_transform_on_drop = true;
         let m = egui::Modifiers::NONE;
-        tool_event(&mut app, ToolEvent::Down { x: 22.0, y: 252.0, pressure: 1.0 }, m);
-        tool_event(&mut app, ToolEvent::Move { x: 58.0, y: 252.0, pressure: 1.0 }, m);
+        tool_event(&mut app, ToolEvent::Down { x: 22.0, y: 25.0, pressure: 1.0 }, m);
+        tool_event(&mut app, ToolEvent::Move { x: 42.0, y: 25.0, pressure: 1.0 }, m);
         assert!(step(&mut app, 0.0).is_none() && app.cam_preview.is_none(), "a drag shows the document, not the filled result");
-        tool_event(&mut app, ToolEvent::Up { x: 58.0, y: 252.0 }, m);
+        tool_event(&mut app, ToolEvent::Up { x: 42.0, y: 25.0 }, m);
         assert!(crate::cam_transform::active(&app), "the box keeps today's result preview");
-        let mut now = SETTLE_MS + 1.0;
+        // Start the preview with a budget below the selection's 900 pixels: the real one needs a solve over 256 x 256.
+        let params = wanted(&mut app).expect("the box has a move");
+        let job = photocraft_engine::retouch_cmds::content_aware_move_preview_with_pixel_budget(&app.session, &params, 600).unwrap();
+        assert!(job.is_coarse());
+        let mut now = 0.0;
+        assert!(step(&mut app, now).is_none());
+        let p = app.cam_preview.as_mut().unwrap();
+        p.running = spawn(job, p.key, false);
         // First the coarse result, while the exact one computes.
         let (coarse, first) = wait_for(&mut app, &mut now, 0).expect("a coarse preview");
-        assert!(blue(&coarse, 58, 252) && !blue(&coarse, 22, 252), "the coarse preview shows the move");
+        assert!(blue(&coarse, 42, 25) && !blue(&coarse, 22, 25), "the coarse preview shows the move");
         let key = app.cam_preview.as_ref().unwrap().key;
         assert_eq!(first, key.stage(1).raw(), "the coarse result shows under the stage key");
         let refining = app.cam_preview.as_ref().unwrap().running.as_ref().is_some_and(|r| r.refining);
@@ -521,14 +526,12 @@ mod tests {
         let (exact, second) = wait_for(&mut app, &mut now, first).expect("the exact preview");
         assert_eq!(second, key.raw());
         assert!(app.cam_preview.as_ref().unwrap().running.is_none() && showing(&app));
-        assert!(!blue(&app.session.active().unwrap().doc, 58, 252), "the document is untouched");
+        assert!(!blue(&app.session.active().unwrap().doc, 42, 25), "the document is untouched");
         crate::cam_transform::commit(&mut app);
         let doc = app.session.active().unwrap().doc.clone();
-        let b = doc.bounds();
-        assert!(
-            exact.layers[0].surface().unwrap().read_region(b) == doc.layers[0].surface().unwrap().read_region(b),
-            "the exact preview is what the commit makes"
-        );
+        let pixels = |d: &Document| d.layers[0].surface().unwrap().read_region(d.bounds());
+        assert!(pixels(&exact) != pixels(&coarse), "the coarse result is another one");
+        assert!(pixels(&exact) == pixels(&doc), "the exact preview is what the commit makes");
     }
 
     #[test]
