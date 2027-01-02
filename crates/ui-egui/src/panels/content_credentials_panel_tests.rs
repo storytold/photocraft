@@ -223,7 +223,7 @@ fn the_button_is_greyed_while_a_free_transform_is_open() {
     h.run_steps(4);
     assert!(h.state().ui.transform.is_some(), "the box is open");
     assert!(greyed(&h));
-    assert!(says(&h, HELD), "the reason is a line of text, as a greyed button takes no focus: {:?}", names(&h));
+    assert!(says(&h, "Commit or cancel the transform first"), "the reason is a line of text, as a greyed button takes no focus: {:?}", names(&h));
     assert_eq!(flags(h.state()), [false]);
 }
 
@@ -236,7 +236,13 @@ fn held_by(reason: &str, start: fn(&mut H), stop: fn(&mut H)) {
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     assert!(!greyed(&h) && !says(&h, reason));
     start(&mut h);
-    h.run_steps(6);
+    let said: usize = (0..6)
+        .map(|_| {
+            h.run_steps(1);
+            craft::ui::runtime::frame::take_output(&h.ctx).announcements.iter().filter(|text| text.as_str() == reason).count()
+        })
+        .sum();
+    assert_eq!(said, 1, "the reason is announced once when the hold begins");
     assert!(greyed(&h), "the button is greyed");
     assert!(says(&h, reason), "the reason of this hold is text: {:?}", names(&h));
     stop(&mut h);
@@ -295,6 +301,20 @@ fn the_button_and_the_disable_row_are_greyed_while_remove_strokes_wait() {
     );
 }
 
+/// The document tab menu's entry follows the command: greyed by the comparison for the active document, not for another.
+#[test]
+fn the_tab_menu_entry_is_greyed_by_the_comparison_for_the_active_document_only() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness(&["a", "b"]);
+    let ids: Vec<_> = h.state().session.documents().iter().map(|st| st.doc.id).collect();
+    let active = h.state().session.active().unwrap().doc.id;
+    let other = *ids.iter().find(|id| **id != active).unwrap();
+    assert!(!crate::canvas::tabs::credentials_busy(h.state(), active));
+    compare(&mut h, true);
+    assert!(crate::canvas::tabs::credentials_busy(h.state(), active), "greyed while comparing");
+    assert!(!crate::canvas::tabs::credentials_busy(h.state(), other), "another document's entry is not held by it");
+}
+
 /// A background job on the document holds the setting: the panel's state says busy while it runs and free once it
 /// landed. (A frame would land a job this small before the panel is looked at, so the state is read directly.)
 #[test]
@@ -305,19 +325,19 @@ fn a_job_on_the_document_holds_the_setting_until_it_lands() {
     let app = h.state_mut();
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(!super::content_credentials::busy(app), "nothing runs");
-    let idle = super::region_versions::panel(app, super::content_credentials::PANEL);
+    let idle = super::content_credentials::holds(app);
     app.background_jobs = true;
     crate::menus::invoke(app, &ctx, "filter.blur.gaussianBlur", json!({"radius": 8.0})).unwrap();
     let doc = app.session.active().unwrap().doc.id;
     let job = app.session.job_on(doc).expect("the blur runs as a background job").id;
     assert!(super::content_credentials::busy(app), "the job holds the setting");
-    let running = super::region_versions::panel(app, super::content_credentials::PANEL);
-    assert_ne!(running, idle, "the panel is rebuilt when the job starts");
+    let running = super::content_credentials::holds(app);
+    assert_ne!(running, idle, "what the panel's key holds changes when the job starts");
     app.session.wait_job(job).unwrap();
     crate::jobs_ui::tick(app, &ctx);
     assert!(app.session.job_on(doc).is_none(), "the job landed");
     assert!(!super::content_credentials::busy(app), "the setting is free again");
-    assert_ne!(super::region_versions::panel(app, super::content_credentials::PANEL), running, "and again when it lands");
+    assert_eq!(super::content_credentials::holds(app), idle, "and is back when it lands");
 }
 
 #[test]

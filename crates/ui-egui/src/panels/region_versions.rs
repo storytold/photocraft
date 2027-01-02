@@ -232,6 +232,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
 /// Transform fields only read while one is (#17887), and a box applied or cancelled without a change runs no command.
 ///
+/// Content Credentials shows its button and the reason it is greyed, which follow every hold its command reads.
+///
 /// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and Glyphs
 /// show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active type
 /// layer's font), so a command, a layer click or a target runs none of them, and a tool switch only those that show the

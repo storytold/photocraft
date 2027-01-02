@@ -63,15 +63,18 @@ fn shown(app: &PhotocraftApp) -> Option<Shown> {
     Some(Shown { doc, on: st.doc.content_credentials, busy })
 }
 
-/// What the panel's body shows of the holds on the setting: whether it can't change now, and whether Preferences can open.
-pub(super) fn holds(app: &PhotocraftApp) -> (bool, bool) {
-    (shown(app).is_some_and(|shown| shown.busy), crate::menus::is_enabled(app, PREFERENCES))
+/// What the panel's body shows of the holds on the setting: why it can't change now (nothing when it can), and whether
+/// Preferences can open.
+pub(super) fn holds(app: &PhotocraftApp) -> (Option<&'static str>, bool) {
+    (shown(app).filter(|shown| shown.busy).map(|_| hold_reason(app)), crate::menus::is_enabled(app, PREFERENCES))
 }
 
 /// Why the setting can't change now, in words: the refusal of the hold that is on.
 fn hold_reason(app: &PhotocraftApp) -> &'static str {
     if crate::canvas::compare_split::on(app) {
         tl!("This command is unavailable while you compare with the original. Press Esc to leave the comparison.")
+    } else if app.ui.transform.is_some() {
+        tl!("Commit or cancel the transform first")
     } else if crate::retouch_ui::wait::blocks(app, COMMAND) {
         tl!("Apply or reset the Remove strokes first")
     } else if crate::perspective_crop_ui::blocks_menu(app, COMMAND) {
@@ -150,10 +153,23 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A greyed button can't take focus, so the reason is a line of text, not only a tooltip; it is said once when the hold begins.
     let reason = shown.busy.then(|| hold_reason(app));
     let held_id = egui::Id::new("content-credentials-held");
-    let held_before = ui.ctx().data(|data| data.get_temp::<bool>(held_id)).unwrap_or(false);
-    ui.ctx().data_mut(|data| data.insert_temp(held_id, shown.busy));
-    if let Some(reason) = reason.filter(|_| !held_before) {
-        craft::ui::runtime::access::announce(ui.ctx(), reason, craft::ui::runtime::access::Politeness::Polite);
+    // (the reason last drawn, the frame it began in, what that change says): a second pass of the same frame says it again,
+    // which the frame's announcements keep once.
+    type Held = (Option<&'static str>, u64, Option<&'static str>);
+    let now = ui.ctx().cumulative_frame_nr();
+    let (before, began, said) = ui.ctx().data(|data| data.get_temp::<Held>(held_id)).unwrap_or((None, 0, None));
+    let said = if before != reason {
+        // A new hold, a changed reason and the end of the hold are said; the first frame of the panel says nothing.
+        let said = (before.is_some() || reason.is_some()).then(|| reason.unwrap_or(tl!("Content Credentials can be changed again.")));
+        ui.ctx().data_mut(|data| data.insert_temp::<Held>(held_id, (reason, now, said)));
+        said
+    } else if began == now {
+        said
+    } else {
+        None
+    };
+    if let Some(said) = said {
+        craft::ui::runtime::access::announce(ui.ctx(), said, craft::ui::runtime::access::Politeness::Polite);
     }
     let mut enable = false;
     Stack::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {

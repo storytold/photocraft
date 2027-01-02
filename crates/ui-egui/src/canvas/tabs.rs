@@ -322,7 +322,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
     let count = app.session.documents().len();
     let st = &app.session.documents()[index];
     let (has_path, credentials) = (st.path.is_some(), st.doc.content_credentials);
-    let busy = app.ui.transform.is_some() || app.session.job_on(id).is_some() || !crate::menus::is_enabled(app, "file.setContentCredentials");
+    let busy = credentials_busy(app, id);
     let items = tab_context_items(id, index, count, can_consolidate(app), has_path, credentials, busy);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
     let mut separate = false;
@@ -399,12 +399,20 @@ const TAB_ONLY_COMMANDS: [&str; 2] = ["window.arrange.floatInWindow", "file.reve
 
 pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bool);
 
+/// Whether the Content Credentials entry of document `id`'s tab menu is greyed: a free transform in whichever document, a job
+/// running on `id`, or one of the holds the command itself refuses while it is the active document's (Compare with
+/// Original, waiting Remove strokes, a pending crop), which the command would refuse for it as well.
+pub(crate) fn credentials_busy(app: &PhotocraftApp, id: DocId) -> bool {
+    let active = app.session.active().is_some_and(|st| st.doc.id == id);
+    app.ui.transform.is_some() || app.session.job_on(id).is_some() || (active && !crate::menus::is_enabled(app, "file.setContentCredentials"))
+}
+
 /// All tab actions go through the same guarded commands as the menu bar, including the
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
 /// another document is active: the file commands name it by its index, Move to New Window by its id. `count` is the
 /// number of open documents and `consolidate` whether there is something to gather (see [`can_consolidate`]).
 /// `credentials` is the clicked document's own Content Credentials state, which the last entry switches (#27779); while
-/// `busy`, a free transform in whichever document or a job running on the clicked one, that entry alone is greyed.
+/// `busy` (see [`credentials_busy`]), that entry alone is greyed.
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
 pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool, credentials: bool, busy: bool) -> [TabMenuItem; 9] {
     let switch = if credentials { "Disable Content Credentials" } else { "Enable Content Credentials" };
