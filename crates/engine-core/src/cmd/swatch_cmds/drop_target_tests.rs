@@ -338,7 +338,9 @@ fn redo_of_a_shape_drop_keeps_only_the_shape_selected() {
     assert_eq!((active(&s), s.active().unwrap().selected_layers()), (shape, &[shape][..]));
 }
 
-/// A drop of the colour a Solid Color fill layer or a shape already has is no edit: no History state, no action step.
+/// A drop of the colour a Solid Color fill layer or a shape already has is no edit: no History state. It still makes
+/// the layer active and sets the foreground colour, so it is journaled as an action step (it replays, as the test
+/// below shows).
 #[test]
 fn a_drop_of_the_colour_a_layer_has_adds_no_history_state() {
     let mut s = session();
@@ -346,10 +348,11 @@ fn a_drop_of_the_colour_a_layer_has_adds_no_history_state() {
     let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap());
     for target in [fill, shape] {
         s.execute("layer.select", json!({"layer": active(&s).0})).unwrap();
-        let steps = past(&s);
+        let (steps, journaled) = (past(&s), s.journal.len());
         let reply = s.execute("swatches.apply", json!({"swatch": "RGB Red", "layer": target.0})).unwrap();
         assert_eq!(made(&reply), target);
         assert_eq!((past(&s), active(&s)), (steps, target), "no state; the layer is active");
+        assert_eq!(s.journal.len(), journaled + 1, "the step is journaled");
         assert_eq!(s.tools.foreground, [1.0, 0.0, 0.0, 1.0]);
     }
 }
