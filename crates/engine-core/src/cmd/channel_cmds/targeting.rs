@@ -936,8 +936,8 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
-    // Color Halftone screens an ink as ink only when it runs on the inks in turn, so a document of one ink takes that
-    // path too (#27381).
+    // Color Halftone on several inks screens each as ink because it runs on them in turn; a document of one ink takes the
+    // same path, so the run is one step with no target in the journal (#27381).
     (inks.len() > 1 || inks.len() == 1 && (ink_tone_filter(id) || id == crate::filters::COLOR_HALFTONE)).then_some(inks)
 }
 

@@ -1481,8 +1481,9 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
 }
 
 /// Set while Color Halftone runs on each ink of a Multichannel document in turn (#27381): an ink stores the amount of
-/// ink, and the dots the filter draws on it are then ink, as they are the dark of a channel in RGB. One targeted or
-/// named ink keeps being screened as a grey image.
+/// ink, and the dots the filter draws on it are then ink, as they are the dark of a channel in RGB. With two inks or
+/// more, one targeted or named ink keeps being screened as a grey image; the one ink of a document is screened as ink
+/// whatever targets it (`has_one_ink`).
 #[derive(Default)]
 pub(crate) struct ScreeningInks(pub(crate) bool);
 

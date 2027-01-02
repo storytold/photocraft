@@ -336,12 +336,18 @@ fn one_ink_is_screened_as_ink_however_it_is_targeted() {
         let before = channels(&fresh)[0].clone();
         fresh.execute(COMMAND, entered()).unwrap();
         assert_ne!(channels(&fresh)[0], before, "alpha {alpha}: the ink is screened");
-        for path in ["the view lost every ink", "the composite targeted again", "its row targeted", "named by the call"] {
+        for path in ["the view lost every ink", "the composite targeted again", "its row targeted", "named by the call", "a History jump"] {
             let mut s = one();
             let mut params = entered();
             match path {
                 "the view lost every ink" => s.active_mut().unwrap().channel_view.all_inks = false,
                 "the composite targeted again" => drop(s.execute("channel.target", json!({"channel": "composite"})).unwrap()),
+                "a History jump" => {
+                    let base = steps_of(&s);
+                    s.execute(COMMAND, entered()).unwrap();
+                    s.execute("history.selectState", json!({"state": base})).unwrap();
+                    assert!(!s.active().unwrap().channel_view.all_inks, "the jump leaves the flag off for a single ink");
+                }
                 "its row targeted" => drop(s.execute("channel.target", json!({"channel": 0})).unwrap()),
                 _ => params["target"] = json!({"channel": 0}),
             }
