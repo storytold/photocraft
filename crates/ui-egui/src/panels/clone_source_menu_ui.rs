@@ -10,6 +10,7 @@
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -93,9 +94,25 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &facts, || states(&facts))
 }
 
+/// Why a marked row does not run.
+enum Refusal {
+    /// The call is malformed: an unknown key, or a missing `index` or `toggle`.
+    Malformed(String),
+    /// The row is greyed now.
+    Disabled(String),
+}
+
+impl Refusal {
+    fn message(&self) -> &str {
+        let (Self::Malformed(message) | Self::Disabled(message)) = self;
+        message
+    }
+}
+
 /// The engine command and params a row of this menu runs, read from the row's id and params; `None` when the params
-/// do not carry this menu's `from` marker or the id is none of its rows, `Err` when a marked row is malformed.
-fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Result<(&'static str, Value), String>> {
+/// do not carry this menu's `from` marker or the id is none of its rows, `Err` when a marked row is malformed or is
+/// greyed now.
+fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Result<(&'static str, Value), Refusal>> {
     if params.get("from").and_then(Value::as_str) != Some(FROM) {
         return None;
     }
@@ -106,16 +123,18 @@ fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Result<(&'sta
         _ => return None,
     };
     if let Some(extra) = params.as_object().and_then(|o| o.keys().find(|k| *k != "from" && !own.contains(&k.as_str()))) {
-        return Some(Err(crate::i18n::fmt(tl!("Unknown parameter `{key}` for this menu row."), &[("key", extra)])));
+        return Some(Err(Refusal::Malformed(crate::i18n::fmt(tl!("Unknown parameter `{key}` for this menu row."), &[("key", extra)]))));
     }
     Some(match id {
         SELECT => params
             .get("index")
             .filter(|index| !index.is_null())
             .map(|index| (run, json!({ "index": index })))
-            .ok_or_else(|| tl!("The parameter `index` is missing.").to_owned()),
+            .ok_or_else(|| Refusal::Malformed(tl!("The parameter `index` is missing.").to_owned())),
         // The row is greyed at the default transform; the same call refuses it there.
-        RESET if !facts(app).resets => Err(tl!("Reset Transform has nothing to change: the current source is at its default transform.").to_owned()),
+        RESET if !facts(app).resets => {
+            Err(Refusal::Disabled(tl!("Reset Transform has nothing to change: the current source is at its default transform.").to_owned()))
+        }
         RESET => Ok((run, json!({}))),
         _ => {
             let overlay = &app.session.presets().clone.overlay;
@@ -124,7 +143,7 @@ fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Result<(&'sta
                 Some("clipped") => Ok((run, json!({ "clipped": !overlay.clipped }))),
                 Some("autoHide") => Ok((run, json!({ "autoHide": !overlay.auto_hide }))),
                 Some("invert") => Ok((run, json!({ "invert": !overlay.invert }))),
-                _ => Err(tl!("The parameter `toggle` is missing or none of show, clipped, autoHide, invert.").to_owned()),
+                _ => Err(Refusal::Malformed(tl!("The parameter `toggle` is missing or none of show, clipped, autoHide, invert.").to_owned())),
             }
         }
     })
@@ -139,8 +158,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
             super::preset_panels::run(app, id, params);
             true
         }
-        Some(Err(message)) => {
-            app.ui.status = message;
+        Some(Err(refusal)) => {
+            app.ui.status = refusal.message().to_owned();
             app.ui.status_error = true;
             true
         }
@@ -148,11 +167,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 }
 
 /// `ui.menu.invoke` of a row with the params of its command (the `from` marker included): runs the row and returns
-/// the engine's answer, or the refusal of a malformed call, where a click shows a failure in the status line.
+/// the engine's answer, or the refusal of a malformed call (`invalid_parameters`) or of a greyed row
+/// (`command_disabled`), where a click shows a failure in the status line.
 /// `None` for any other call, which goes on as before.
 pub(crate) fn run_marked(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<photocraft_engine::Result<Value>> {
     Some(match target(app, id, params)? {
         Ok((id, params)) => app.run_typed(id, params),
-        Err(message) => Err(photocraft_engine::EngineError::BadParams { cmd: id.to_owned(), msg: message }),
+        Err(Refusal::Malformed(msg)) => Err(photocraft_engine::EngineError::BadParams { cmd: id.to_owned(), msg }),
+        Err(Refusal::Disabled(message)) => Err(photocraft_engine::EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message }),
     })
 }

@@ -197,8 +197,11 @@ fn the_entries_work_with_no_document_and_add_no_history_state() {
     let mut app = self::app(true);
     app.run("cloneSource.set", json!({"flipH": true})).unwrap();
     let past = app.session.active().unwrap().history.past_len();
-    for label in ["Source 3", "Reset Transform", "Show Overlay", "Clip to Brush Tip", "Auto Hide Overlay", "Invert Overlay"] {
+    for label in ["Reset Transform", "Source 3", "Show Overlay", "Clip to Brush Tip", "Auto Hide Overlay", "Invert Overlay"] {
         fire(&mut app, label);
+        if label == "Reset Transform" {
+            assert!(!app.session.presets().clone.slots[0].flip_h, "Reset Transform ran on slot 0");
+        }
     }
     assert_eq!(app.session.active().unwrap().history.past_len(), past, "no history state");
 }
@@ -325,6 +328,7 @@ fn a_malformed_marked_row_is_refused_with_a_reason() {
     ] {
         let result = invoke(&mut app, id, params.clone());
         assert_ne!(result["ok"], true, "{id} {params} is refused: {result}");
+        assert_eq!(result["errorCode"], "invalid_parameters", "{id} {params} is malformed: {result}");
         assert!(result.to_string().contains(names), "the refusal of {id} {params} names `{names}`: {result}");
         assert_eq!(app.session.presets().clone, before, "nothing ran for {id} {params}");
     }
@@ -333,5 +337,6 @@ fn a_malformed_marked_row_is_refused_with_a_reason() {
     let before = app.session.presets().clone.clone();
     let result = invoke(&mut app, "cloneSource.resetTransform", json!({"from": "cloneSourcePanel"}));
     assert_ne!(result["ok"], true, "{result}");
+    assert_eq!(result["errorCode"], "command_disabled", "a greyed row is unavailable, not malformed: {result}");
     assert_eq!(app.session.presets().clone, before);
 }
