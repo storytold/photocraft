@@ -106,8 +106,9 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
     // to read and recovers (`crate::scratch_reads`). Both the original (press-and-hold) and filtered textures must
     // follow the canvas's current view.
     let view = (st.channel_view.clone(), app.session.prefs().interface.show_channels_in_color, st.active_layer, crate::scratch_reads::generation());
-    if cache.view.as_ref() != Some(&view) {
-        cache = Cache { view: Some(view), ..Default::default() };
+    let gray = crate::channel_view::preview_gray_profiles(app, st);
+    if cache.view.as_ref() != Some(&view) || cache.gray != gray {
+        cache = Cache { view: Some(view), gray, ..Default::default() };
     }
 
     // Unfiltered proxy: built once per document revision and factor (cheap at the proxy factor).
@@ -295,8 +296,7 @@ fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document, 
         crate::canvas::display_image(display.as_deref(), buf)
     };
     if let Some(st) = app.session.active()
-        && let Some(mut pixels) =
-            crate::channel_view::render(doc, &st.channel_view, doc.bounds(), factor, crate::channel_view::Look::of(&app.session, st), st.active_layer)
+        && let Some(mut pixels) = crate::channel_view::preview(app, st, doc, factor)
     {
         // A tint the canvas draws over the composite goes over it here too: the pane is the whole picture.
         if crate::channel_view::is_tint_over_composite(doc, &st.channel_view) {
@@ -339,6 +339,7 @@ struct CachedTex {
 /// The dialog's live textures: the filtered proxy and the unfiltered proxy.
 #[derive(Clone, Default)]
 struct Cache {
+    gray: Option<(u64, u64)>,
     filtered: Option<CachedTex>,
     original: Option<CachedTex>,
     view: Option<(photocraft_engine::channel_cmds::ChannelView, bool, Option<photocraft_doc::LayerId>, u64)>,

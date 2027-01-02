@@ -92,10 +92,8 @@ fn finish(h: &mut H, a: Pos2, b: Pos2) {
 
 /// The document point under screen point `p`.
 fn doc_at(h: &H, p: Pos2) -> (i32, i32) {
-    let app = h.state();
-    let v = app.ui.views[0].clone();
-    let d = (p - app.last_canvas_rect.center()) / v.zoom;
-    ((d.x + v.center[0]) as i32, (d.y + v.center[1]) as i32)
+    let d = crate::canvas::testing::view(h.state()).expect("the canvas has shown").to_doc(p);
+    (d.x as i32, d.y as i32)
 }
 
 fn alpha(h: &H, layer: LayerId, at: (i32, i32)) -> f32 {
