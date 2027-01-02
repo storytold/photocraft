@@ -1122,7 +1122,9 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             // The column average picks up sustained vertical borders but
             // cancels out fine alternating shapes such as checks.
             let columns = (bars > 0.0).then(|| {
-                let mut col = src.clone();
+                // A non-finite sample would poison the running sum for the rest of
+                // its column and make the result depend on where a tile starts.
+                let mut col: Vec<Px> = src.iter().map(|q| q.map(|v| if v.is_finite() { v } else { 0.0 })).collect();
                 line_blur3(&mut col, w, h, (0, 1), RADIUS);
                 col
             });
@@ -1134,38 +1136,44 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                     let mut variation = [0.0; 3];
                     let mut sharpest = [0.0f32; 3];
                     let mut prev = *p;
-                    // The same scan across the other diagonal, to tell a thin
-                    // line from the tip of a corner.
-                    let (mut cross_lo, mut cross_hi) = (*p, *p);
-                    let mut cross_variation = [0.0; 3];
-                    let mut cross_prev = *p;
+                    // The same scan across the other diagonal, along the row and
+                    // down the column, to tell a thin line of any direction from
+                    // the tip of a corner.
+                    let (mut cross_lo, mut cross_hi) = ([*p; 3], [*p; 3]);
+                    let mut cross_variation = [[0.0; 3]; 3];
+                    let mut cross_prev = [*p; 3];
                     for k in 0..SAMPLES {
                         let xx = (x + k).saturating_sub(RADIUS).min(w - 1);
                         let yy = (y + RADIUS).saturating_sub(k).min(h - 1);
                         let q = src[yy * w + xx];
                         let cy = (y + k).saturating_sub(RADIUS).min(h - 1);
-                        let r = src[cy * w + xx];
+                        let rs = [src[cy * w + xx], src[y * w + xx], src[cy * w + x]];
                         for c in 0..3 {
                             lo[c] = lo[c].min(q[c]);
                             hi[c] = hi[c].max(q[c]);
                             sum[c] += q[c];
-                            cross_lo[c] = cross_lo[c].min(r[c]);
-                            cross_hi[c] = cross_hi[c].max(r[c]);
+                            for (j, r) in rs.iter().enumerate() {
+                                cross_lo[j][c] = cross_lo[j][c].min(r[c]);
+                                cross_hi[j][c] = cross_hi[j][c].max(r[c]);
+                            }
                             if k > 0 {
                                 let step = (q[c] - prev[c]).abs();
                                 variation[c] += step;
                                 sharpest[c] = sharpest[c].max(step);
-                                cross_variation[c] += (r[c] - cross_prev[c]).abs();
+                                for (j, r) in rs.iter().enumerate() {
+                                    cross_variation[j][c] += (r[c] - cross_prev[j][c]).abs();
+                                }
                             }
                         }
                         prev = q;
-                        cross_prev = r;
+                        cross_prev = rs;
                     }
                     // Restore the two sides of a single edge. When the stroke
                     // crosses several edges, let dark runs join into stripes.
                     // Gradual changes have no edge to restore, and a narrow
-                    // feature that is just as narrow across the other diagonal
-                    // is a line, which stays as it is.
+                    // feature that is just as narrow across the other diagonal,
+                    // along the row or down the column is a line, which stays
+                    // as it is.
                     let stroke = std::array::from_fn(|c| {
                         let span = hi[c] - lo[c];
                         if span <= 0.08 {
@@ -1173,9 +1181,9 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                         }
                         let edge = smoothstep(0.25, 0.5, sharpest[c] / span);
                         let repeated = variation[c] > 2.5 * span;
-                        let cross_span = cross_hi[c] - cross_lo[c];
                         let narrow = |v: f32, s: f32| s > 0.08 && v > 1.5 * s;
-                        if !repeated && narrow(variation[c], span) && narrow(cross_variation[c], cross_span) {
+                        let line = (0..3).any(|j| narrow(cross_variation[j][c], cross_hi[j][c] - cross_lo[j][c]));
+                        if !repeated && narrow(variation[c], span) && line {
                             return p[c];
                         }
                         let level = (sum[c] / SAMPLES as f32 - lo[c]) / span;
@@ -1189,7 +1197,15 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                     if let Some(col) = &columns {
                         let a = col[y * w + x.saturating_sub(2)];
                         let b = col[y * w + (x + 2).min(w - 1)];
-                        let edge = (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+                        // Only a sharp change counts: a gradual one has no border to mark.
+                        let edge = (0..3)
+                            .map(|c| {
+                                let d = (a[c] - b[c]).abs();
+                                let at = |i: isize| col[y * w + (x as isize + i).clamp(0, w as isize - 1) as usize][c];
+                                let step = (-2..2).map(|i| (at(i + 1) - at(i)).abs()).fold(0.0, f32::max);
+                                d * smoothstep(0.3, 0.5, step / d.max(1e-6))
+                            })
+                            .fold(0.0, f32::max);
                         *p = mix(*p, grey(0.05), bars * smoothstep(0.1, 0.4, edge));
                     }
                 }
