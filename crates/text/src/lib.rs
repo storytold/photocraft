@@ -66,7 +66,7 @@ use photocraft_doc::TextLayer;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
 pub use cut_text::CutText;
 pub use font_class::{FamilyTraits, FontClass, FontFormat};
-pub use fonts::{FaceInfo, FontDb, ResolvedFont};
+pub use fonts::{FaceInfo, FontDb, MissingGlyphRun, ResolvedFont};
 pub use layout::{
     ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside,
     text_point_on_line, word_boundary,
@@ -99,6 +99,12 @@ impl TextEngine {
     /// Lays out a text layer (text space: pixels, before `layer.transform`).
     pub fn layout(&mut self, layer: &TextLayer, dpi: f32) -> TextLayout {
         self.layouter.layout(&mut self.fonts, layer, dpi)
+    }
+
+    /// Contiguous byte ranges of `layer` whose requested run font lacks a glyph,
+    /// together with the fallback face that renders each range (or `None` for `.notdef`).
+    pub fn missing_glyph_runs(&mut self, layer: &TextLayer) -> Vec<MissingGlyphRun> {
+        self.fonts.missing_glyph_runs(layer)
     }
 
     /// Whether `layer` is drawn in the Dynamic Text Block layout. Without a text box, on a path, or
