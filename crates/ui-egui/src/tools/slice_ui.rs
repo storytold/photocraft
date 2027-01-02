@@ -535,7 +535,7 @@ pub(crate) fn locked_alert(app: &mut PhotocraftApp) {
 
 // ---------- the overlay ----------
 
-/// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
+/// Slice outlines and numbered badges (View › Show › Slices) over
 /// document `idx`, shown at `at`, with that document's own View › Show › Slices. Its events, and in
 /// Select mode its picks, moves and resizes, go to [`apply`]; they act on the active document, so only
 /// its canvas takes them. Another document on screen (a tiled pane, a floating window) shows its own
@@ -544,20 +544,23 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     // Every pass whatever the tool, so an arrow already held when the Slice tool takes over is known to be held.
     follow_arrows(ui.ctx());
     let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
-    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
-        return;
-    }
-    let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };
     let own = app.session.active_index() == Some(idx);
     let tool = app.ui.tool;
     let tool_on = own && is_slice_tool(tool);
+    let pick = own && tool == Tool::SliceSelect;
+    let slices = app.document_show(Some(id)).slices;
+    let visible = if is_slice_tool(tool) { slices } else { app.ui.view.shows(slices) };
+    if !visible && !pick {
+        return;
+    }
+    let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };
     let has_slices = !doc.slices.is_empty();
     let items = items_of(&doc, app.ui.slices.preview.filter(|_| own));
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(tool_on && tool == Tool::SliceSelect)
+        .pick(pick)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
         .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
@@ -569,11 +572,20 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
         overlay = overlay.selected_slice(n);
     }
-    let shown = overlay.show_at(ui, at);
+    // Slice Select still handles picks and keys when the marks are hidden (#26607).
+    let shown = if visible {
+        overlay.show_at(ui, at)
+    } else {
+        let opacity = ui.opacity();
+        ui.set_opacity(0.0);
+        let response = overlay.show_at(ui, at);
+        ui.set_opacity(opacity);
+        response
+    };
     if !own {
         return;
     }
-    if tool_on && tool == Tool::SliceSelect && !app.session.slices_locked() {
+    if pick && !app.session.slices_locked() {
         let precise_preference = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
         select_cursor(ui, shown.response.id, app.ui.slices.selected, precise_preference);
     }
@@ -652,7 +664,12 @@ fn draw(app: &mut PhotocraftApp, rect: DocRect) {
     let (x, y) = (rect.x0.round(), rect.y0.round());
     let (w, h) = ((rect.x1 - rect.x0).round(), (rect.y1 - rect.y0).round());
     match app.run("slice.new", json!({"rect": [x, y, w, h]})) {
-        Ok(v) => select_one(app, v.get("number").and_then(Value::as_u64).map(|n| n as usize)),
+        Ok(v) => {
+            select_one(app, v.get("number").and_then(Value::as_u64).map(|n| n as usize));
+            if app.ui.view.extras {
+                app.reveal_slices();
+            }
+        }
         Err(e) => report(app, e),
     }
 }

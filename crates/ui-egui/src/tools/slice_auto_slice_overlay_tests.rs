@@ -3,15 +3,15 @@ use egui::epaint::ColorMode;
 use egui::{Pos2, RawInput, Rect, Shape, vec2};
 
 #[derive(Default)]
-struct Marks {
-    numbers: Vec<String>,
-    dashes: usize,
-    solid: usize,
+pub(super) struct Marks {
+    pub(super) numbers: Vec<String>,
+    pub(super) dashes: usize,
+    pub(super) solid: usize,
     /// Filled shapes in the slice colour: a stored slice's dotted border and badge.
-    dots: usize,
+    pub(super) dots: usize,
 }
 
-fn marks(app: &mut PhotocraftApp) -> Marks {
+pub(super) fn marks(app: &mut PhotocraftApp) -> Marks {
     marks_of(app, 0)
 }
 
