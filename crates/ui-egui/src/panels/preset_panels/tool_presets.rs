@@ -48,6 +48,13 @@ pub(crate) fn row_parts(key: &str) -> (String, Option<usize>) {
     (key.to_owned(), None)
 }
 
+/// The preset's name for the interface: the bundled presets keep English names in the engine and
+/// in saved files, so the display name goes through the catalog while the row key stays as is.
+pub(crate) fn display_name(key: &str) -> String {
+    let (name, _) = row_parts(key);
+    crate::i18n::t(&name).to_owned()
+}
+
 /// The key the Tool Presets panel gives the row `key` for one pass, when `key` has come to stand for another preset
 /// ([`take_moved_rows`]).
 pub(crate) fn moved_row_key(key: &str) -> String {

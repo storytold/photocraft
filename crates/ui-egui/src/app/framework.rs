@@ -416,9 +416,25 @@ impl Default for Framework {
     }
 }
 
+/// Command labels through PhotoCraft's own catalogs. The Host's default commands show the library's
+/// English labels as written, which left the Keyboard Shortcuts window's application-menu command
+/// names in English.
+struct CatalogCommands;
+
+impl craft::host::Commands for CatalogCommands {
+    fn label(&self, id: &str, english: &str) -> String {
+        crate::i18n::tr_id(crate::i18n::current(), id, english).to_owned()
+    }
+
+    fn hint(&self, _id: &str) -> Option<String> {
+        None
+    }
+}
+
 fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn Files>>, i18n: &Arc<craft::i18n::I18n>) -> Host {
     let mut builder = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") })
         .i18n(Arc::clone(i18n))
+        .commands(Arc::new(CatalogCommands))
         .settings(Arc::clone(sections) as Arc<dyn SectionStore>)
         .jobs(craft::host::default_jobs());
     if let Some(files) = files {

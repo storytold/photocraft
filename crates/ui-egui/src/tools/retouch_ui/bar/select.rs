@@ -102,7 +102,7 @@ fn overlay_options(app: &mut PhotocraftApp, ui: &mut egui::Ui, alert: &mut Optio
     MenuItem::heading(tl!("Overlay Options")).show(ui);
     let o = &mut app.ui.tool_options;
     let colors: Vec<Entry<String>> =
-        crate::object_finder::OVERLAY_COLORS.iter().map(|(id, name, _)| Entry::new((*id).to_owned(), (*name).to_owned())).collect();
+        crate::object_finder::OVERLAY_COLORS.iter().map(|(id, name, _)| Entry::new((*id).to_owned(), tl!(name).to_owned())).collect();
     let picked = Field::new(tl!("Color"))
         .show(ui, |ui, _| {
             Select::new(tl!("Color"), Bind::given(o.object_overlay_color.clone()), &colors)

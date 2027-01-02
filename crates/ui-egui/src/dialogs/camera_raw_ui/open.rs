@@ -682,7 +682,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
                 app.ui.status_error = false;
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
+            Err(err) => crate::notices::error(app, format!("{}: {err}", crate::jobs_ui::job_label(&e.label))),
         },
         photocraft_engine::jobs::JobOutcome::Failed(err) => {
             // The document stays open, developed with the defaults; from the dialog, it goes back
@@ -695,10 +695,11 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 app.raw_shelf.push(held);
             }
             app.sync_views();
-            crate::notices::error(app, format!("{}: {err}", e.label));
+            crate::notices::error(app, format!("{}: {err}", crate::jobs_ui::job_label(&e.label)));
         }
         photocraft_engine::jobs::JobOutcome::Cancelled => {
-            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
+            let label = crate::jobs_ui::job_label(&e.label);
+            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &label)]);
             app.ui.status_error = false;
         }
     }

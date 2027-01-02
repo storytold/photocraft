@@ -146,7 +146,7 @@ impl DisplayOrder<String> for Names<'_> {
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        self.0.get(at).map(|key| Cow::Owned(tool_presets::row_parts(key).0))
+        self.0.get(at).map(|key| Cow::Owned(tool_presets::display_name(key)))
     }
 }
 
@@ -183,7 +183,7 @@ impl StackDialog for DeleteCropPreset {
                 List::<String>::new(label(tl!("Crop presets"))).max_rows(8).selection(Bind::bound(&mut *selected)).show_items(
                     ui,
                     &Names(names),
-                    &mut |key, _| ListRow::new(tool_presets::row_parts(key).0),
+                    &mut |key, _| ListRow::new(tool_presets::display_name(key)),
                 );
                 !selected.items.is_empty()
             },

@@ -1898,7 +1898,7 @@ pub(crate) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
                 cx.with_draw(|draw| draw.icon(rect.shrink(rect.height() * 0.18), &IconSpec::svg(icon.clone())));
             });
             // The preset browser draws list thumbnails from their preview face.
-            let display = tool_presets::row_parts(name).0;
+            let display = tool_presets::display_name(name);
             let row = PresetRow::item(PresetKey::Item(name.clone()), display.clone(), 0).preview_face(ThumbAspect::SQUARE, face);
             match kind {
                 Some(tool) => row.accessible_name(if display.is_empty() {
