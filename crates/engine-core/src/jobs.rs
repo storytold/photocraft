@@ -2196,6 +2196,9 @@ impl Session {
             // too large to analyse.
             || id == "levels.presets.load"
             || id == "levels.auto"
+            // Edit › Transform's flips and rotations: a linked layer they take along can be past the transform budget,
+            // which the command refuses only after the piece dropped (#34698).
+            || crate::transform_cmds::PRESETS.contains(&id)
         {
             self.active.and_then(|index| {
                 self.docs

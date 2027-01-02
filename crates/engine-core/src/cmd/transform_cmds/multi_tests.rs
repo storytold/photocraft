@@ -437,3 +437,148 @@ fn a_recorded_transform_of_other_layers_than_the_selection_keeps_their_ids() {
     s.execute("actions.stop", json!({})).unwrap();
     assert_eq!(s.actions().list.actions()[0].steps[0].params["layers"], json!([paint.0]));
 }
+
+/// Edit › Transform's flips and rotations with no layer named turn the selected layer's link group about the
+/// selected layer's own frame, as they do when the layer is named (#34698).
+#[test]
+fn edit_transform_presets_take_the_selected_layers_link_group_along() {
+    for id in PRESETS {
+        // Ids are unique across sessions, so each session has its own.
+        let (mut selected, a, b, c) = linked_layers();
+        let (mut named, na, nb, nc) = linked_layers();
+        let c0 = bounds(&selected, c);
+        let r = selected.execute(id, json!({})).unwrap();
+        assert_eq!(moved_layers(&r), [a.0, b.0], "{id}: B turns with A");
+        named.execute(id, json!({"layer": na.0})).unwrap();
+        let got = [a, b, c].map(|l| bounds(&selected, l));
+        let want = [na, nb, nc].map(|l| bounds(&named, l));
+        assert_eq!(got, want, "{id}: as the named-layer run");
+        assert_eq!(got[2], c0, "{id}: an unlinked layer stays put");
+    }
+    // About A's frame (x 10..30): B at x 60..80 lands at x -40..-20.
+    let (mut s, a, b, _) = linked_layers();
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    assert_eq!((bounds(&s, a), bounds(&s, b)), (Rect::new(10, 10, 30, 30), Rect::new(-40, 10, -20, 30)));
+}
+
+/// A flip that names the only selected layer, as the Properties panel's Flip buttons do, records no layer; the step
+/// replays with the linked layers as the flip itself took them (#34698).
+#[test]
+fn a_recorded_flip_of_the_only_selected_linked_layer_replays_with_its_link_group() {
+    let (mut s, a, b, _) = linked_layers();
+    let (a0, b0) = (bounds(&s, a), bounds(&s, b));
+    s.execute("actions.record", json!({"name": "Flip"})).unwrap();
+    s.execute("edit.transform.flipHorizontal", json!({"layer": a.0})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let step = s.actions().list.actions()[0].steps[0].params.clone();
+    assert!(step.get("layer").is_none(), "the step plays on the selection: {step}");
+    let live = (bounds(&s, a), bounds(&s, b));
+    assert_ne!(live.1, b0, "the flip took B along");
+    s.undo();
+    assert_eq!((bounds(&s, a), bounds(&s, b)), (a0, b0));
+    let r = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!((bounds(&s, a), bounds(&s, b)), live, "the replay moves what the flip moved");
+}
+
+/// A position-locked linked layer refuses Edit › Transform's flips and rotations of its partner, as it refuses Free
+/// Transform and the named-layer run, instead of the partner turning alone (#28317, #34698).
+#[test]
+fn a_locked_linked_layer_refuses_the_edit_transform_presets() {
+    for id in PRESETS {
+        let (mut s, _, b, _) = linked_layers();
+        s.execute("layer.setProps", json!({"layer": b.0, "locks": {"position": true}})).unwrap();
+        let st = s.active().unwrap();
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(err.contains("locked"), "{id}: {err}");
+        let st = s.active().unwrap();
+        assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
+    }
+}
+
+/// With a selection, a linked layer's Lock image pixels stops the flips and rotations of its partner; they are refused
+/// before the moved floating piece drops, so it stays floating and History gains no step (#13169, #34698).
+#[test]
+fn a_locked_linked_layer_refuses_the_edit_transform_presets_before_a_floating_selection_drops() {
+    for id in PRESETS {
+        let (mut s, _, b, _) = linked_layers();
+        s.execute("layer.setProps", json!({"layer": b.0, "locks": {"pixels": true}})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 2})).unwrap();
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece floats");
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(err.contains("locked"), "{id}: {err}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece still floats");
+        assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
+    }
+}
+
+/// A linked layer too large to turn (past the warp's reach, or more memory than its selected pixels may take) refuses
+/// the flips and rotations of its partner only in the transform itself, after the moved floating piece has dropped: the drop is undone, so the piece stays floating and
+/// History gains no step (#34698).
+#[test]
+fn a_linked_layer_past_the_budget_leaves_a_floating_selection_floating() {
+    for id in PRESETS {
+        let (mut s, _, b, _) = linked_layers();
+        // Flipped or turned about A's frame (10..30 on both axes), B's far-left or far-top pixels would land past
+        // +2²⁰ px.
+        s.edit("far", |doc, _| {
+            let surface = doc.layer_mut(b).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(-1_048_576, 10, -1_048_556, 30), &[1.0, 0.0, 0.0, 1.0]);
+            surface.fill_rect(Rect::new(60, -1_048_576, 80, -1_048_556), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 2})).unwrap();
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece floats");
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        // Refused for its size (the budget, or the memory the selected pixels of B would take), after the drop.
+        assert!(err.ends_with("the document was not changed"), "{id}: {err}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece still floats");
+        assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
+    }
+}
+
+/// A `withLinks` that is not a boolean is refused before a moved floating piece drops: it stays floating and History
+/// gains no step (#34698 review).
+#[test]
+fn a_non_boolean_with_links_leaves_a_floating_selection_floating() {
+    let (mut s, a, _, _) = linked_layers();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece floats");
+    let (before, steps) = (st.doc.clone(), st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layers": [a.0], "withLinks": "yes", "matrix": [1, 0, 0, 1, 5, 0]})).unwrap_err().to_string();
+    assert!(err.contains("`withLinks` must be true or false"), "{err}");
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert!(st.doc == before && st.history.past_len() == steps, "nothing changed");
+}
+
+/// `withLinks` takes the layers linked to the listed ones along, as the named layer does, while the list itself stays
+/// the caller's: Edit › Transform's presets send the selected layers with it, so a link group past the limit on a
+/// `layers` list turns whole too (#34698).
+#[test]
+fn with_links_takes_the_linked_layers_of_the_listed_layers_along() {
+    let (mut s, a, b, c) = linked_layers();
+    let r = s.execute("edit.transform", json!({"layers": [a.0], "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_eq!(moved_layers(&r), [a.0, b.0]);
+    let r = s.execute("edit.transform", json!({"layers": [c.0], "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_eq!(moved_layers(&r), [c.0], "an unlinked layer turns alone");
+    let r = s.execute("edit.transform", json!({"layers": [a.0], "withLinks": false, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_eq!(moved_layers(&r), [a.0], "off, the list is taken as given");
+    assert!(s.execute("edit.transform", json!({"layers": [a.0], "withLinks": "yes", "matrix": [1, 0, 0, 1, 5, 0]})).is_err());
+    // A's own id, 10001 times: the list is refused for its length, not for a layer it lacks.
+    let too_many = vec![a.0; 10_001];
+    let err = s.execute("edit.transform", json!({"layers": too_many, "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap_err().to_string();
+    assert!(err.contains("at most 10000 layer ids"), "a given list stays limited: {err}");
+}
