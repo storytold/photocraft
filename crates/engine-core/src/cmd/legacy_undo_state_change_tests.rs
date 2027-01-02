@@ -164,3 +164,20 @@ fn with_the_box_off_toggle_last_state_and_the_steps_stay_as_today() {
     assert!(history.step_run().is_none() && history.held_label().is_none(), "no legacy bookkeeping");
     assert_eq!(listed(&s), names(&STEPS));
 }
+
+#[test]
+fn limit_one_legacy_toggle_names_the_step_it_undoes() {
+    let mut s = run(true);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.active_mut().unwrap().history.max_states = 1;
+    s.edit("Fill", |doc, _| {
+        doc.name = "F".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(legacy_toggle_label(&s), "Undo Fill");
+    press(&mut s, TOGGLE);
+    assert_eq!(legacy_toggle_label(&s), "Redo Fill");
+    press(&mut s, TOGGLE);
+    assert_eq!(legacy_toggle_label(&s), "Undo Fill");
+}

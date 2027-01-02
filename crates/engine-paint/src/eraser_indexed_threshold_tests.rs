@@ -154,3 +154,54 @@ fn a_palette_with_a_transparent_entry_keeps_the_soft_edge() {
     assert!(soft > 0, "the soft tip erases its centre");
     assert!(soft < hard, "the soft tip keeps a soft edge: {soft} changed pixels vs {hard} for the hard tip");
 }
+
+/// An opaque two-colour Indexed document (blue left, red right). With `blue_clear`, Color Table then clears the
+/// blue entry, which sets no artboard lock; else the transparent entry stays unused. With `to_layer` the Background
+/// becomes a layer with Lock Transparent Pixels. Returns the pixels a 20 px tip of `hardness` changes on the
+/// red half's centre row.
+fn red_half_erased(blue_clear: bool, to_layer: bool, hardness: f32) -> usize {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.execute("select.rect", json!({"x": 40, "y": 0, "width": 40, "height": 80, "antiAlias": false})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    if blue_clear {
+        s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
+        let blue = s.active().unwrap().doc.color_table.as_ref().unwrap().colors.iter().position(|c| *c == [0, 0, 255]).unwrap();
+        s.execute("image.mode.colorTable", json!({"transparent": blue})).unwrap();
+    } else {
+        s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
+    }
+    if to_layer {
+        // Layer from Background is not available in Indexed Color, so the layer is made directly: its transparency
+        // stays locked, its position is free, and it is no longer the Background.
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("free position", |doc, _| {
+            doc.layer_mut(id).unwrap().locks.position = false;
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.active().unwrap().doc.background().is_none());
+    }
+    s.execute("tools.setColors", json!({"background": "#0000c8"})).unwrap();
+    let before: Vec<_> = (40..80).map(|x| pixel(&s, x, 40)).collect();
+    erase(&mut s, 1.0, hardness, 20.0, 60, 40);
+    (40..80).filter(|&x| pixel(&s, x, 40) != before[(x - 40) as usize]).count()
+}
+
+#[test]
+fn a_color_table_cleared_background_keeps_the_soft_edge() {
+    // The Background holds clear pixels, so it is the Index layer (no artboard lock): today's erase, not the switch.
+    let (soft, hard) = (red_half_erased(true, false, 0.0), red_half_erased(true, false, 1.0));
+    assert!(soft > 0, "the soft tip erases its centre");
+    assert!(soft < hard, "{soft} changed pixels vs {hard} for the hard tip");
+}
+
+#[test]
+fn a_locked_layer_with_a_transparent_entry_keeps_the_soft_edge() {
+    // Only the opaque Background gets the switch: a layer that cannot take transparency keeps today's erase.
+    let (soft, hard) = (red_half_erased(false, true, 0.0), red_half_erased(false, true, 1.0));
+    assert!(soft > 0, "the soft tip erases its centre");
+    assert!(soft < hard, "{soft} changed pixels vs {hard} for the hard tip");
+}

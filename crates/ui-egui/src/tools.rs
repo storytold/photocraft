@@ -153,6 +153,8 @@ mod path_selection_bar_order_tests;
 #[cfg(test)]
 mod path_selection_ctrl_direct_tests;
 #[cfg(test)]
+mod path_selection_locked_shape_tests;
+#[cfg(test)]
 mod path_selection_options_checkboxes_tests;
 #[cfg(test)]
 mod path_selection_select_mode_tests;

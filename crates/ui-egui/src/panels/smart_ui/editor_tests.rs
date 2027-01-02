@@ -153,13 +153,13 @@ fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
     let drawn: Vec<f64> = (0..photocraft_doc::adjust::CURVE_MAP_LEN).map(|level| level as f64 * 0.5).collect();
     let jagged: Vec<f64> = (0..photocraft_doc::adjust::CURVE_MAP_LEN).map(|level| if level % 2 == 0 { 40.0 } else { 200.0 }).collect();
     let cases = [
-        ("lab", Lab, "curves", json!({"pencil": true, "smooth": 2, "points": jagged})),
+        ("lab", Lab, "curves", json!({"pencil": true, "smooth": 2, "lightness": jagged})),
         ("rgb", Rgb, "curves", json!({"pencil": true, "smooth": 2, "points": jagged})),
-        ("lab", Lab, "curves", json!({"points": dim})),
-        ("lab", Lab, "curves", json!({"points": [[0, 0], [128.01234, 64.05678], [255, 255]]})),
-        ("lab", Lab, "curves", json!({"points": dim, "a": lift})),
+        ("lab", Lab, "curves", json!({"points": dim, "lightness": dim})),
+        ("lab", Lab, "curves", json!({"lightness": [[0, 0], [128.01234, 64.05678], [255, 255]]})),
+        ("lab", Lab, "curves", json!({"lightness": dim, "a": lift})),
         ("lab", Lab, "curves", json!({"lightness": dim})),
-        ("lab", Lab, "curves", json!({"pencil": true, "points": drawn})),
+        ("lab", Lab, "curves", json!({"pencil": true, "lightness": drawn})),
         ("lab", Lab, "levels", json!({"inBlack": 30, "gamma": 1.5})),
         ("lab", Lab, "levels", json!({"inBlack": 30.01234, "gamma": 1.56789})),
         ("lab", Lab, "levels", json!({"inWhite": 200, "a": {"inBlack": 12}})),
@@ -194,7 +194,7 @@ fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
 fn a_lab_tone_smart_filter_opens_with_its_settings_on_the_lightness_channel() {
     let (mut app, layer) = app(8, "lab");
     let dim = json!([[0.0, 0.0], [128.0, 64.0], [255.0, 255.0]]);
-    app.run("image.adjustments.curves", json!({"points": dim})).unwrap();
+    app.run("image.adjustments.curves", json!({"points": dim, "lightness": dim})).unwrap();
     app.run("image.adjustments.levels", json!({"inBlack": 30})).unwrap();
     let sm = smart(&app, layer).clone();
     let ctx = egui::Context::default();
@@ -415,9 +415,18 @@ fn rabbit_whole_image_curves_alias_survives_reopening() {
     for mode in ["rgb", "lab", "cmyk"] {
         for depth in [8, 16, 32] {
             for recorded in [
-                json!({"gray":[[0,255],[255,0]]}),
-                json!({"gray":(0..256).map(|i|255-i).collect::<Vec<_>>(),"pencil":true,"smooth":2}),
-                json!({"gray":"ignored","points":[[0,255],[255,0]]}),
+                if mode == "lab" { json!({"gray":[[0,255],[255,0]],"lightness":[[0,255],[255,0]]}) } else { json!({"gray":[[0,255],[255,0]]}) },
+                if mode == "lab" {
+                    let inv: Vec<_> = (0..256).map(|i| 255 - i).collect();
+                    json!({"gray":inv,"lightness":inv,"pencil":true,"smooth":2})
+                } else {
+                    json!({"gray":(0..256).map(|i|255-i).collect::<Vec<_>>(),"pencil":true,"smooth":2})
+                },
+                if mode == "lab" {
+                    json!({"gray":"ignored","points":[[0,255],[255,0]],"lightness":[[0,255],[255,0]]})
+                } else {
+                    json!({"gray":"ignored","points":[[0,255],[255,0]]})
+                },
             ] {
                 let (mut app, layer) = app(depth, mode);
                 app.run("image.adjustments.curves", recorded.clone()).unwrap();
@@ -483,7 +492,8 @@ fn rabbit_invalid_whole_curves_alias_does_not_turn_neutral() {
     for mode in ["rgb", "lab", "cmyk"] {
         for bad in [json!({"gray":"bad"}), json!({"gray":[[0,0]]}), json!({"gray":[0,1,2],"pencil":true})] {
             let (mut app, layer) = app(8, mode);
-            app.run("image.adjustments.curves", json!({"points":[[0,255],[255,0]]})).unwrap();
+            let baseline = if mode == "lab" { json!({"lightness":[[0,255],[255,0]]}) } else { json!({"points":[[0,255],[255,0]]}) };
+            app.run("image.adjustments.curves", baseline).unwrap();
             let before = app.session.active().unwrap().doc.clone();
             let target = crate::smart_filter_dialog::target(&app, layer, 2).unwrap();
             assert!(crate::adjust_dialog::open_smart_filter(&mut app, "image.adjustments.curves", &bad, target).is_some());

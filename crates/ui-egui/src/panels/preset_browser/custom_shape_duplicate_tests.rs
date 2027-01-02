@@ -132,7 +132,8 @@ fn a_renamed_selection_keeps_its_shape() {
     panel(&mut app, PresetEvent::rename(PresetKey::Item(second.clone()), "TriS"));
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&second), "renamed to its own name");
     panel(&mut app, PresetEvent::rename(PresetKey::Item(second.clone()), "Square"));
-    assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("Square"), "a unique name is its key");
+    // A defined shape's key has its group and position also while its name is unique (#30929).
+    assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&super::positioned_key("Square", CUSTOM_GROUP, 1)), "a defined shape keeps its position");
     panel(&mut app, PresetEvent::rename(PresetKey::Item("Square".into()), "TriS"));
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&second), "a shared name keys it by its position");
     panel(&mut app, PresetEvent::Footer(PresetFooterEvent::Delete));
@@ -169,8 +170,10 @@ fn renaming_a_duplicate_away_gives_the_selection_its_name_back() {
     app.ui.presets_ui.custom_shape = second;
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::rename(PresetKey::Item(first), "Tri")]);
     assert_eq!(custom_keys(&app), ["Tri", "TriS"]);
-    assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("TriS"), "the selection is the square's key");
-    assert_eq!(app.ui.presets_ui.custom_shape, "TriS", "the tool's shape is the square's key");
+    // The selection and the tool keep a defined shape by its group and position also while its name is unique (#30929).
+    let square = super::positioned_key("TriS", CUSTOM_GROUP, 1);
+    assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&square), "the selection is the square");
+    assert_eq!(app.ui.presets_ui.custom_shape, square, "the tool's shape is the square");
 }
 
 /// Renaming the group of a selected shape whose name a custom shape shares keeps the selection and the tool on it under
@@ -329,8 +332,11 @@ fn deleting_the_tools_group_clears_the_tools_choice() {
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Group(group))]);
     let id = crate::dialogs::alerts::prompt_tagged::<super::PendingShapesDelete>(&app).expect("group delete confirmation opens");
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert_eq!(app.ui.presets_ui.custom_shape, "B");
-    assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("B"), "a selection in another group stays");
+    // The tool's and the selection's key for a defined shape has its group and position also while its name is unique
+    // (#30929).
+    let kept = super::positioned_key("B", CUSTOM_GROUP, 1);
+    assert_eq!(app.ui.presets_ui.custom_shape, kept);
+    assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&kept), "a selection in another group stays");
 }
 
 /// With a custom "Heart", the built-in Heart is keyed by its group and position too, and the panel's Rename and Delete
@@ -517,6 +523,38 @@ fn new_with_a_custom_shapes_name_selects_the_new_row() {
     assert_eq!(selected, shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[new.0][new.1]);
 }
 
+/// New with the name of a defined shape ("Shape"), then a reset that removes the new library shape: the footer's Delete
+/// has no shape to act on, and does not remove the defined "Shape" that is left.
+#[test]
+fn delete_after_new_and_a_reset_leaves_the_defined_shape_of_the_name() {
+    let ctx = egui::Context::default();
+    let mut app = app_named("Shape", "B");
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    assert!(app.ui.presets_ui.selected_shape_path.is_some(), "the selection keeps the new shape's outline");
+    let defined = library(&app);
+    app.run("shape.presets.reset", json!({})).unwrap();
+    assert_eq!(library(&app), defined, "the reset leaves the defined shapes");
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
+    assert_eq!(library(&app), defined, "the footer's Delete removed no defined shape");
+}
+
+/// A selection with a group and position and no outline kept (nothing sets one now) is stale once its position holds no
+/// shape of its name: the footer has nothing to delete.
+#[test]
+fn a_positioned_selection_without_an_outline_is_cleared_when_its_position_is_gone() {
+    let ctx = egui::Context::default();
+    let mut app = app_named("Shape", "B");
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    let groups = all_groups(&app.session);
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    let key = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
+    assert!(!super::selection_is_stale(&groups, has_custom, &key, None), "the new shape's position holds it");
+    app.run("shape.presets.reset", json!({})).unwrap();
+    let groups = all_groups(&app.session);
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    assert!(super::selection_is_stale(&groups, has_custom, &key, None), "the position holds no shape of the name now");
+}
+
 /// Two library groups named "Set", each with a "Badge": with the Custom Shape tool and the selection on the second
 /// group's Badge, moving a shape between other groups leaves them on that Badge, not the first group's.
 #[test]
@@ -586,7 +624,9 @@ fn renaming_to_a_long_name_keeps_the_selection_and_the_tool() {
         apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::rename(PresetKey::Item(shape.into()), "é".repeat(300))]);
         let stored = "é".repeat(photocraft_engine::edit_menu_cmds::MAX_SHAPE_NAME);
         assert!(all_groups(&app.session).iter().flat_map(|g| &g.items).any(|s| s.name == stored), "{shape}");
-        assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&stored), "{shape}");
-        assert_eq!(app.ui.presets_ui.custom_shape, stored, "{shape}");
+        // A defined shape's key has its group and position also while its name is unique (#30929).
+        let key = if shape == "B" { super::positioned_key(&stored, CUSTOM_GROUP, 1) } else { stored.clone() };
+        assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&key), "{shape}");
+        assert_eq!(app.ui.presets_ui.custom_shape, key, "{shape}");
     }
 }
