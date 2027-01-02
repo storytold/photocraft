@@ -558,8 +558,9 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
         .pick(tool_on && tool == Tool::SliceSelect)
-        // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
-        .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
+        // The auto slices show with every tool (#30835), and Hide Auto Slices counts with every tool. Only the
+        // whole-canvas auto slice of a document without stored slices shows without a slice tool in any case.
+        .hide_auto(app.ui.slices.hide_auto && (tool_on || has_slices))
         .numbers(settings.show_slice_numbers)
         .color(color)
         .dotted_user_lines(true)
@@ -1144,6 +1145,9 @@ mod slice_auto_slice_overlay_tests;
 
 #[cfg(test)]
 mod options_unchanged_tests;
+
+#[cfg(test)]
+mod passive_auto_slices_tests;
 
 #[cfg(test)]
 mod layer_slice_shows_slices_tests;
