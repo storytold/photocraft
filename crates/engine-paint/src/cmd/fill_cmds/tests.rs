@@ -165,7 +165,7 @@ fn linear_dodge_keeps_values_above_white_at_32_bit() {
     // clip at white, and other modes are unchanged (#11126).
     for (depth, want) in [(8, 1.0), (16, 1.0), (32, 1.25)] {
         for preserve in [false, true] {
-            let mut s = Session::new();
+            let mut s = crate::session();
             s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": depth, "background": "transparent"})).unwrap();
             s.execute(CMD, json!({"color": [0.75, 0.75, 0.75, 1.0]})).unwrap();
             s.execute(CMD, json!({"color": [0.5, 0.5, 0.5, 1.0], "mode": "linearDodge", "preserveTransparency": preserve})).unwrap();
@@ -177,8 +177,19 @@ fn linear_dodge_keeps_values_above_white_at_32_bit() {
             assert!((px(&s, 1, 1)[0] - half).abs() < 1.5 / 255.0, "{depth} {preserve} {:?}", px(&s, 1, 1));
         }
     }
+    // A half-transparent colour at half opacity adds a quarter of it: 1.25 + 0.5 * 0.25 = 1.375,
+    // not the 1.5 of a fill that ignores the colour's alpha.
+    for preserve in [false, true] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 32, "background": "transparent"})).unwrap();
+        s.execute(CMD, json!({"color": [0.75, 0.75, 0.75, 1.0]})).unwrap();
+        s.execute(CMD, json!({"color": [0.5, 0.5, 0.5, 1.0], "mode": "linearDodge"})).unwrap();
+        s.execute(CMD, json!({"color": [0.5, 0.5, 0.5, 0.5], "mode": "linearDodge", "opacity": 50, "preserveTransparency": preserve})).unwrap();
+        let got = px(&s, 1, 1);
+        assert!((got[0] - 1.375).abs() < 1e-4 && got[3] == 1.0, "{preserve} {got:?}");
+    }
     // Another mode is unchanged in a float document.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 32, "background": "transparent"})).unwrap();
     s.execute(CMD, json!({"color": [0.75, 0.75, 0.75, 1.0]})).unwrap();
     s.execute(CMD, json!({"color": [0.5, 0.5, 0.5, 1.0], "mode": "multiply"})).unwrap();
