@@ -80,6 +80,8 @@ fn it_follows_the_question_about_a_discarded_layer() {
     let mut app = app(None);
     app.session
         .edit("Vibrance", |doc, _| {
+            // A second raster layer, so that dropping the Flatten answer leaves two layers and not one.
+            doc.layers.push(Layer::raster("Pixels", photocraft_doc::PixelFormat::RGBA8));
             let vibrance = Adjustment::Vibrance { vibrance: 25.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true };
             doc.layers.push(Layer::new("Vibrance", LayerContent::Adjustment(vibrance)));
             Ok(())
@@ -111,6 +113,32 @@ fn the_other_ways_show_no_notice() {
         assert!(question(&app).is_none());
         assert_eq!(state(&app).0, ColorMode::Cmyk);
     }
+}
+
+/// An automation session may not read a working CMYK profile file, so it gets no notice that would read it to name it;
+/// a person at the menu still does.
+#[test]
+fn automation_gets_no_notice_for_a_profile_file_it_may_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photocraft-probe.icc");
+    std::fs::write(&file, craft::cms::Builtin::from_id("coated-fogra39").unwrap().profile().to_bytes().as_slice()).unwrap();
+    let file = file.to_str().unwrap();
+
+    let mut person = app(None);
+    person.run("edit.colorSettings", json!({"workingCmyk": file})).unwrap();
+    menu(&mut person, json!({}));
+    assert!(question(&person).is_some(), "a person is told which profile");
+
+    let mut automated = app(None);
+    automated.run("edit.colorSettings", json!({"workingCmyk": file})).unwrap();
+    automated.automation_input = true;
+    let opened = super::cmyk_profile_notice::asks(&automated);
+    automated.automation_input = false;
+    assert!(!opened, "automation is not asked about a file it may not read");
+
+    let mut builtin = app(None);
+    builtin.automation_input = true;
+    assert!(super::cmyk_profile_notice::asks(&builtin), "a built-in profile is named to automation as before");
 }
 
 /// The control channel's OK converts while the notice is open and closes it, and the "Don't show again" a client sets with

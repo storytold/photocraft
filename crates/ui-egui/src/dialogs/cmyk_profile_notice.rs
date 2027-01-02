@@ -1,7 +1,8 @@
 //! Image › Mode › CMYK Color says which CMYK profile it converts with before it does (#30429), as the reference application
 //! does from RGB and from Grayscale; the other modes were not measured and convert at once. The question about a discarded
 //! adjustment layer ([`super::mode_change_vibrance`]) comes first. The menu and the Properties panel's Mode dropdown show the
-//! notice; `image.mode.cmyk` run with params (scripts, actions, agents, the control channel) never does.
+//! notice; `image.mode.cmyk` run with params (scripts, actions, agents, the control channel) never does, and neither does an
+//! automation session whose working CMYK space is a profile file it may not read.
 
 use std::cell::Cell;
 
@@ -26,10 +27,14 @@ struct CmykNotice {
     params: Value,
 }
 
-/// Whether CMYK Color shows its notice for the active document.
+/// Whether CMYK Color shows its notice for the active document. An automation session whose working CMYK space is a
+/// profile file gets none: it may not read that file, so the notice would read it to name it and the conversion would
+/// refuse it at OK. The command then runs at once and the engine refuses it.
 pub(super) fn asks(app: &PhotocraftApp) -> bool {
     let measured = app.session.active().is_some_and(|state| matches!(state.doc.mode, ColorMode::Rgb | ColorMode::Grayscale));
-    measured && !alerts::dismissed(app, PREF)
+    let automated = app.automation_input || app.session.authorize.is_some();
+    let unreadable = automated && app.session.color().working_reads_file(None, ColorMode::Cmyk);
+    measured && !unreadable && !alerts::dismissed(app, PREF)
 }
 
 /// Opens the notice for the active document; `None` when there is none to show and the command runs as it is.
