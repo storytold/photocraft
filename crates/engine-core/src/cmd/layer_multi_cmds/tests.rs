@@ -1147,6 +1147,83 @@ fn merge_selected_into_top_most() {
 }
 
 #[test]
+fn merging_does_not_erase_a_selection_hidden_by_its_clip_base() {
+    let mut s = session(8);
+    let bounds = Rect::new(10, 10, 20, 20);
+    let base = rect_layer(&mut s, bounds);
+    let top = rect_layer(&mut s, bounds);
+    s.edit("hidden clipping group", |doc, _| {
+        doc.layer_mut(base).unwrap().visible = false;
+        doc.layer_mut(top).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    select_all(&mut s, &[base, top]);
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let err = s.execute("layer.mergeLayers", json!({})).unwrap_err();
+    assert!(err.to_string().contains("all hidden"), "{err}");
+    assert_eq!(doc(&s), &*before);
+    assert_eq!(sel(&s), vec![base, top]);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+}
+
+#[test]
+fn merging_does_not_budget_for_a_distant_layer_on_a_hidden_base() {
+    let mut s = session(8);
+    let lower = rect_layer(&mut s, Rect::new(0, 0, 10, 10));
+    let base = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
+    let top = rect_layer(&mut s, Rect::new(100_000, 100_000, 100_010, 100_010));
+    s.edit("hidden clipping group", |doc, _| {
+        doc.layer_mut(base).unwrap().visible = false;
+        doc.layer_mut(top).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    select_all(&mut s, &[lower, base, top]);
+    let result = s.execute("layer.mergeLayers", json!({})).unwrap();
+    let merged = LayerId(result["layer"].as_u64().unwrap());
+    assert_eq!(bounds(&s, merged), Rect::new(0, 0, 10, 10));
+}
+
+#[test]
+fn merging_does_not_retarget_a_multiply_layer_clipped_to_a_hidden_base() {
+    for command in ["layer.mergeLayers", "layer.mergeVisible"] {
+        for depth in [8, 16, 32] {
+            let mut s = session(depth);
+            let area = Rect::new(10, 10, 20, 20);
+            let lower = rect_layer(&mut s, area);
+            let base = rect_layer(&mut s, area);
+            let top = rect_layer(&mut s, area);
+            s.edit("hidden clipping group", |doc, _| {
+                doc.layer_mut(base).unwrap().visible = false;
+                let clip = doc.layer_mut(top).unwrap();
+                clip.blend = photocraft_color::BlendMode::Multiply;
+                clip.clipped = true;
+                clip.surface_mut().unwrap().fill_rect(area, &[0.0, 0.0, 1.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+            select_all(&mut s, &[lower, base, top]);
+            let probe = |s: &Session| photocraft_compose::render(doc(s), doc(s).bounds()).get(15, 15);
+            assert_eq!(probe(&s), [1.0, 0.0, 0.0, 1.0]);
+            s.execute(command, json!({})).unwrap();
+            assert_eq!(probe(&s), [1.0, 0.0, 0.0, 1.0], "{command} at {depth} bits");
+            if command == "layer.mergeVisible" {
+                assert_eq!(crate::clip_group::base_of(doc(&s), top), Some(base));
+                assert!(!doc(&s).layer(base).unwrap().visible);
+            } else {
+                assert!(doc(&s).layer(top).is_none());
+                assert!(doc(&s).layer(base).is_none());
+            }
+            s.undo();
+            assert_eq!(crate::clip_group::base_of(doc(&s), top), Some(base));
+            assert_eq!(probe(&s), [1.0, 0.0, 0.0, 1.0]);
+        }
+    }
+}
+
+#[test]
 fn merging_group_children_preserves_their_composite() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);

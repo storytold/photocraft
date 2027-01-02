@@ -478,12 +478,15 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     let ids = top_level(&doc, &sel);
     let lowest_id = *ids.first().ok_or_else(|| EngineError::Other("Merge Layers needs two or more layers".into()))?;
     let top_id = *ids.last().ok_or_else(|| EngineError::Other("Merge Layers needs two or more layers".into()))?;
-    if !ids.iter().filter_map(|id| doc.layer(*id)).any(|l| l.visible) {
+    let merged_ids: Vec<_> = {
+        let mut shown = crate::edit_cmds::merge_visibility(&doc);
+        ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| shown(l)).map(|l| l.id).collect()
+    };
+    if merged_ids.is_empty() {
         return Err(EngineError::Other("the selected layers are all hidden".into()));
     }
     let is_background = doc.is_background(lowest_id);
     let label = "Merge Layers";
-    let merged_ids = ids.clone();
     crate::jobs::run(
         s,
         label,
@@ -491,9 +494,8 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
         move |ctx| {
             ctx.progress(0.0, label);
             let mut solo = (*doc).clone();
-            solo.layers = merged_ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned().collect();
-            let kept: Vec<_> = solo.layers.iter().map(|l| l.id).collect();
-            solo.mark_from_artboard(&doc, kept);
+            solo.layers = merged_ids.iter().filter_map(|id| doc.layer(*id)).cloned().collect();
+            solo.mark_from_artboard(&doc, merged_ids);
             let fmt = doc.pixel_format();
             if is_background {
                 crate::pixels::composite_layers(&solo, fmt, None)
