@@ -372,11 +372,16 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
             // edits of older polygons keep theirs.
             let fills_box = p.get("fillsBox").and_then(Value::as_bool).unwrap_or(pf);
             // The radii are stored as asked (0 to 1e6 px), not as the star's edges allow now: drawing caps them
-            // (`shapes::live_path`), so a later edit that gives the edges room brings the radius back. Only a star has
-            // an inner radius.
-            let is_star = 0.0 < star_ratio && star_ratio < 1.0;
-            let inner_corner_radius = if is_star { radius("innerCornerRadius", pi) } else { 0.0 };
-            LiveShape::Polygon { rect: rect()?, sides, star_ratio, corner_radius: radius("cornerRadius", po), inner_corner_radius, fills_box }
+            // (`shapes::live_path`), so a later edit that gives the edges room brings the radius back. The inner radius
+            // is kept on a shape with a ratio of 1 too, which draws none, so setting the ratio back restores it.
+            LiveShape::Polygon {
+                rect: rect()?,
+                sides,
+                star_ratio,
+                corner_radius: radius("cornerRadius", po),
+                inner_corner_radius: radius("innerCornerRadius", pi),
+                fills_box,
+            }
         }
         "line" => {
             let (pf, pto, pw) = match prev {

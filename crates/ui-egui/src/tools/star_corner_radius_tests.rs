@@ -222,6 +222,15 @@ fn a_geometry_edit_does_not_shrink_the_stored_radii() {
     assert_eq!(radii(active_shape(&app)), (20.0, 0.0));
     assert_eq!(active_shape(&app).path, original);
 
+    // A ratio of 100 % is a polygon, which draws no inner radius; the ratio back gives the star its radii again.
+    app.run("shape.edit", json!({"layer": layer.0, "innerCornerRadius": 10.0})).unwrap();
+    app.run("shape.edit", json!({"layer": layer.0, "starRatio": 1.0})).unwrap();
+    assert_eq!(radii(active_shape(&app)), (20.0, 10.0));
+    app.run("shape.edit", json!({"layer": layer.0, "starRatio": 0.5})).unwrap();
+    assert_eq!(radii(active_shape(&app)), (20.0, 10.0));
+    app.run("shape.edit", json!({"layer": layer.0, "innerCornerRadius": 0.0})).unwrap();
+    assert_eq!(active_shape(&app).path, original);
+
     // An inner radius that takes the whole edge leaves the outer none; lowering it gives the outer back.
     app.run("shape.edit", json!({"layer": layer.0, "innerCornerRadius": 1000.0})).unwrap();
     assert_eq!(effective(active_shape(&app)).0, 0.0);
