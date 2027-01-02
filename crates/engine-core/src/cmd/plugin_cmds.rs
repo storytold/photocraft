@@ -183,8 +183,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Smart-filter re-render of a recorded `plugin.run` (see `filters::apply_filter_to_surface`).
 /// `None` when `command` isn't a plug-in run or the plug-in isn't installed (the smart filter is
-/// then skipped, as for other unknown filters) or fails. A plug-in the folder is still loading is
-/// waited for; `Err` when the job is cancelled meanwhile.
+/// then skipped, as for other unknown filters). A plug-in the folder is still loading is
+/// waited for; `Err` when the job is cancelled meanwhile or when an installed plug-in fails to run (a
+/// trapped module, params its manifest now rejects), so the re-render is refused instead of caching
+/// pixels without the filter's effect.
 pub(crate) fn apply_to_surface(
     command: &str,
     params: &Value,
@@ -195,7 +197,8 @@ pub(crate) fn apply_to_surface(
 ) -> Result<Option<Surface>> {
     let Some(id) = params.get("id").and_then(Value::as_str).filter(|_| command == RUN) else { return Ok(None) };
     await_plugin(id, ctx)?;
-    Ok(registry::get(id).and_then(|plugin| plugin.apply(surf, canvas, selection, params.get("params").unwrap_or(&Value::Null)).ok()))
+    let Some(plugin) = registry::get(id) else { return Ok(None) };
+    plugin.apply(surf, canvas, selection, params.get("params").unwrap_or(&Value::Null)).map(Some).map_err(err)
 }
 
 /// Largest base64 payload `plugin.install` accepts (the module limit, encoded).
