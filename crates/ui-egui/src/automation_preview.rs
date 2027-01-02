@@ -157,9 +157,9 @@ pub(crate) fn render_gate(app: &PhotocraftApp, dialog: DialogId) -> photocraft_e
     }
     // Recorded automation keeps its step gate when the agent link stops.
     let gate = app.services.automation_authorize.or(app.session.automation_gate);
-    if (app.services.automation_command.is_some() && app.services.automation_authorize.is_none())
-        || (gate.is_none() && app.services.automation_generation != 0)
-    {
+    let command_without_gate = app.services.automation_command.is_some() && app.services.automation_authorize.is_none();
+    let recorded_without_gate = gate.is_none() && app.services.automation_generation != 0;
+    if command_without_gate || recorded_without_gate {
         return Err(photocraft_engine::EngineError::Other(tl!("The automation policy cannot check files used by this preview.").to_string()));
     }
     Ok(gate)
