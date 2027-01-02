@@ -157,6 +157,7 @@ pub(super) fn library_action(app: &mut PhotocraftApp, action: ContourAction) {
             app.run("layer.layerStyle.contours.save", json!({})).and_then(|r| {
                 let bytes = r["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the export returned no data")?;
                 app.pick_save("Contours.shc", move |app, path| {
+                    // A download the host can't confirm marks nothing, and the status still reports the save.
                     snapshot.write(app, &path, &bytes)?;
                     let template = "Saved contours to {file}";
                     app.ui.status_error = false;

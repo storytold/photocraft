@@ -118,11 +118,21 @@ fn a_set_asks_and_ok_replaces_append_appends_and_cancel_leaves_the_list() {
     assert!(no_save_question(&app), "Append asks nothing more");
     assert_eq!(user_contours(&mut app), [vec!["Mine".to_string()], set.clone()].concat(), "Append adds the set after the list");
 
-    // The appended list is the loaded one: OK replaces it without the save question.
+    // The appended list still holds "Mine", which no file has: OK asks to save before it replaces the list.
     pick(&mut app, id, "contours", "Reset Contours…");
     answer::<ManagerReplaceQuestion>(&mut app, "proceed");
-    assert!(no_save_question(&app), "nothing changed since the set was loaded");
-    assert!(user_contours(&mut app).is_empty(), "OK resets to the defaults: the standard contours alone");
+    assert!(!no_save_question(&app), "the appended list still differs from what was last loaded or saved");
+    assert_eq!(user_contours(&mut app), [vec!["Mine".to_string()], set.clone()].concat(), "nothing is replaced before the answer");
+    answer::<ManagerSaveQuestion>(&mut app, "alternate");
+    assert!(user_contours(&mut app).is_empty(), "No resets to the defaults: the standard contours alone");
+
+    // The replaced list is the loaded one: an append onto it asks nothing at the next OK.
+    pick(&mut app, id, "contours", "Contours");
+    answer::<ManagerReplaceQuestion>(&mut app, "alternate");
+    pick(&mut app, id, "contours", "Reset Contours…");
+    answer::<ManagerReplaceQuestion>(&mut app, "proceed");
+    assert!(no_save_question(&app), "an append onto an unchanged list is a load");
+    assert!(user_contours(&mut app).is_empty());
 
     show(&mut app, id, "tools");
     pick(&mut app, id, "tools", "Text");
@@ -231,12 +241,9 @@ fn a_failed_write_keeps_the_edited_tools_and_contours() {
 
 #[test]
 fn a_failed_picker_or_unconfirmed_download_does_not_open_load() {
-    for picked in [
-        Picked::Failed("cancelled".into()),
-        Picked::Unavailable("closed".into()),
-        Picked::Downloaded("Set".into()),
-        Picked::Paths(vec!["Set".into()]),
-    ] {
+    for picked in
+        [Picked::Failed("cancelled".into()), Picked::Unavailable("closed".into()), Picked::Downloaded("Set".into()), Picked::Paths(vec!["Set".into()])]
+    {
         let files = Arc::new(ScriptedFiles::held());
         let (mut app, id) = app(&files);
         show(&mut app, id, "tools");

@@ -340,8 +340,9 @@ pub fn mark_tool_presets_loaded(s: &mut Session) {
     s.slot_or_default_mut::<LoadedToolPresets>().0 = Some(now);
 }
 
-/// Whether the tool presets differ from what they were when last loaded (the preferences, a reset, a set or a file) or
-/// saved: only then does replacing them ask to save them first.
+/// Whether the tool presets differ from what they were when last loaded (the preferences at startup, a reset, a set or a
+/// file) or saved: only then does replacing them ask to save them first. An append onto presets that already differed
+/// leaves them changed, since the presets they held still are in no file.
 pub fn tool_presets_changed(s: &Session) -> bool {
     match &s.slot_or_default::<LoadedToolPresets>().0 {
         Some(loaded) => *loaded != s.presets().tool_presets,
@@ -390,6 +391,8 @@ fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str) -> Resu
     if before + added > MAX_PRESETS {
         return Err(bad(cmd, format!("at most {MAX_PRESETS} tool presets can be saved; delete some first")));
     }
+    // An append keeps the presets the list holds that no file has, so a list with unsaved changes stays changed.
+    let unsaved = tool_presets_changed(s);
     let sorted = s.presets().tool_presets_sorted;
     let presets = match mode {
         Mode::Replace => {
@@ -411,7 +414,9 @@ fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str) -> Resu
         }
     };
     s.presets_mut().tool_presets = presets;
-    mark_tool_presets_loaded(s);
+    if mode == Mode::Replace || !unsaved {
+        mark_tool_presets_loaded(s);
+    }
     presets_changed(s);
     Ok(added)
 }
@@ -1217,7 +1222,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool,occurrence}],sortByTool,sets:[{name,path}] (the set files in the tool presets folder and those tool.presets.save wrote elsewhere, by name),changed (the list differs from when it was last loaded or saved)} (occurrence addresses the row in select, edit and convert: its zero-based place among all rows of that name)"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool,occurrence}],sortByTool,sets:[{name,path}] (the set files in the tool presets folder and those tool.presets.save wrote elsewhere, by name),changed (the list differs from when it was last loaded or saved: a reset, a set or a file in place of it, or appended to an unchanged list, and a save to a `path`, count as that)} (occurrence addresses the row in select, edit and convert: its zero-based place among all rows of that name)"##,
             enabled: always,
             run: list,
             journal: false,

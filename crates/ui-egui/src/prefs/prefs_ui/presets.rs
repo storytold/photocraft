@@ -171,12 +171,16 @@ impl PresetSnapshot {
         if current { Ok(()) } else { Err(tl!("The presets changed. Try again.").to_owned()) }
     }
 
-    pub(crate) fn write(&self, app: &mut PhotocraftApp, path: &str, bytes: &[u8]) -> Result<(), String> {
+    /// Writes `bytes`, the list as it was snapshotted, to `path`. `Ok(true)`: the file is written and confirmed, so it is
+    /// listed among the saved sets and the list counts as saved. `Ok(false)`: the host cannot confirm the write (a
+    /// browser's download), so the file is not listed and the list is not marked. Only the Preset Manager turns that
+    /// into a refusal ([`save_then`]); the Tool Presets panel and the contour picker go on as they always did.
+    pub(crate) fn write(&self, app: &mut PhotocraftApp, path: &str, bytes: &[u8]) -> Result<bool, String> {
         self.check(app)?;
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(path, bytes).map_err(|error| format!("{path}: {error}"))?;
         if app.services.write_unconfirmed {
-            return Err(tl!("The download cannot be confirmed. The presets have not been marked as saved.").to_owned());
+            return Ok(false);
         }
         match self {
             Self::Tools(_) => {
@@ -185,9 +189,11 @@ impl PresetSnapshot {
                 photocraft_engine::presets::tools::mark_tool_presets_loaded(&mut app.session);
                 tool_preset_sets::read_again(app.ctx());
             }
-            Self::Contours(_) => photocraft_engine::contour_lib_cmds::mark_contours_loaded(&mut app.session),
+            Self::Contours(_) => {
+                app.run("layer.layerStyle.contours.save", json!({"path": path, "written": true}))?;
+            }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -350,7 +356,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         return true;
     }
     if let Some(ManagerSaveQuestion(list, then, snapshot)) = answer.take_tag::<ManagerSaveQuestion>() {
-        if answer.choice != PromptChoice::Cancel && let Err(error) = snapshot.check(app) {
+        if answer.choice != PromptChoice::Cancel
+            && let Err(error) = snapshot.check(app)
+        {
             alerts::report_error(app, error);
             return true;
         }
@@ -413,7 +421,9 @@ fn save_then(app: &mut PhotocraftApp, list: List, then: Then, snapshot: PresetSn
         }
     };
     let mut request = PickRequest::save(purpose).file_name(suggested).suggested_extension(extension).filter(list.title(), &[extension]);
-    if list == List::Tools && let Some(folder) = dialog_folder(&app.session) {
+    if list == List::Tools
+        && let Some(folder) = dialog_folder(&app.session)
+    {
         request = request.directory(folder);
     }
     let picked = app.ask_file_choice(request, move |app, picked| {
@@ -427,7 +437,9 @@ fn save_then(app: &mut PhotocraftApp, list: List, then: Then, snapshot: PresetSn
             picked => {
                 let paths = crate::file_dialog::path_strings(&picked);
                 let [path] = paths.as_slice() else { return Err(crate::file_dialog::UNEXPECTED.into()) };
-                snapshot.write(app, path, &bytes)?;
+                if !snapshot.write(app, path, &bytes)? {
+                    return Err(tl!("The download cannot be confirmed. The presets have not been marked as saved.").to_owned());
+                }
                 let template = match list {
                     List::Tools => tl!("Saved tool presets to {file}"),
                     List::Contours => tl!("Saved contours to {file}"),

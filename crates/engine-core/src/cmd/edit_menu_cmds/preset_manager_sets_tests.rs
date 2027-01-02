@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::prefs::SavedPrefsExt;
 use crate::presets::PresetsExt;
 
 fn user_contours(s: &mut Session) -> Vec<String> {
@@ -91,9 +92,15 @@ fn the_tool_presets_are_changed_only_after_an_edit_since_the_last_load_or_save()
     s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Mine", "name": "Yours"})).unwrap();
     assert!(changed(&mut s, list), "a rename changes it");
     s.execute("tool.presets.loadSet", json!({"set": "type", "mode": "append"})).unwrap();
-    assert!(!changed(&mut s, list), "a loaded set makes the result the loaded state");
-    s.execute("tool.presets.edit", json!({"action": "delete", "preset": ["Yours"]})).unwrap();
-    assert!(changed(&mut s, list));
+    assert!(changed(&mut s, list), "an append keeps the presets no file has: the list is still changed");
+    s.execute("tool.presets.loadSet", json!({"set": "printSize", "mode": "append"})).unwrap();
+    assert!(changed(&mut s, list), "a second append leaves it changed too");
+    s.execute("tool.presets.loadSet", json!({"set": "type", "mode": "replace"})).unwrap();
+    assert!(!changed(&mut s, list), "a set in place of the list makes the result the loaded state");
+    s.execute("tool.presets.loadSet", json!({"set": "printSize", "mode": "append"})).unwrap();
+    assert!(!changed(&mut s, list), "an append onto an unchanged list is a load");
+    s.execute("tool.presets.new", json!({"name": "Yours", "tool": "crop", "options": {}})).unwrap();
+    assert!(changed(&mut s, list), "a new preset changes it again");
     s.execute("tool.presets.reset", json!({})).unwrap();
     assert!(!changed(&mut s, list), "a reset is a load");
     s.execute("tool.presets.new", json!({"name": "Again", "tool": "crop", "options": {}})).unwrap();
@@ -118,12 +125,21 @@ fn the_user_contours_are_changed_only_after_an_edit_since_the_last_load_or_save(
     assert!(changed(&mut s, list), "a new contour changes it");
     let data = s.execute("layer.layerStyle.contours.save", json!({})).unwrap()["data"].clone();
     assert!(changed(&mut s, list), "returning bytes does not write a file");
+    assert!(s.execute("layer.layerStyle.contours.save", json!({"written": true})).is_err(), "a written file needs its path");
+    assert!(s.execute("layer.layerStyle.contours.save", json!({"path": "Mine.shc", "written": true, "names": ["Mine"]})).is_err(), "and is the whole library");
+    assert!(changed(&mut s, list), "a refused record marks nothing");
+    let written = s.execute("layer.layerStyle.contours.save", json!({"path": "Written.shc", "written": true})).unwrap();
+    assert_eq!(written["path"], "Written.shc", "nothing is written: the caller's own file is recorded");
+    assert!(!changed(&mut s, list), "a file the caller wrote from the bytes makes the library the saved state");
+    s.execute("layer.layerStyle.contours.new", json!({"contour": "Cone", "name": "Next"})).unwrap();
+    assert!(changed(&mut s, list));
+    s.execute("layer.layerStyle.contours.delete", json!({"name": "Next"})).unwrap();
     let dir = tempfile::tempdir().unwrap();
     s.execute("layer.layerStyle.contours.save", json!({"path": dir.path().join("Mine.shc")})).unwrap();
     assert!(!changed(&mut s, list), "writing the whole library makes it the saved state");
     s.execute("layer.layerStyle.contours.delete", json!({"name": "Mine"})).unwrap();
     assert!(changed(&mut s, list), "a delete changes it");
-    s.execute("layer.layerStyle.contours.load", json!({"data": data, "mode": "append"})).unwrap();
+    s.execute("layer.layerStyle.contours.load", json!({"data": data, "mode": "replace"})).unwrap();
     assert!(!changed(&mut s, list), "a loaded file is a load");
     s.execute("edit.presets.presetManager", json!({"action": "rename", "kind": "contours", "index": crate::layer_style::CONTOURS.len(), "newName": "Renamed"}))
         .unwrap();
@@ -133,4 +149,35 @@ fn the_user_contours_are_changed_only_after_an_edit_since_the_last_load_or_save(
     s.execute("layer.layerStyle.contours.new", json!({"contour": "Cone", "name": "More"})).unwrap();
     s.execute("layer.layerStyle.contours.reset", json!({})).unwrap();
     assert!(!changed(&mut s, list), "a reset is a load");
+
+    s.execute("layer.layerStyle.contours.new", json!({"contour": "Cone", "name": "Later"})).unwrap();
+    s.execute("layer.layerStyle.contours.loadSet", json!({"set": "contours", "mode": "append"})).unwrap();
+    assert!(changed(&mut s, list), "an append keeps the contours no file has: the library is still changed");
+    s.execute("layer.layerStyle.contours.reset", json!({"mode": "append"})).unwrap();
+    assert!(changed(&mut s, list), "a reset that appends keeps it changed too");
+    s.execute("layer.layerStyle.contours.load", json!({"data": data, "mode": "append"})).unwrap();
+    assert!(changed(&mut s, list), "so does an appended file");
+    s.execute("layer.layerStyle.contours.reset", json!({})).unwrap();
+    s.execute("layer.layerStyle.contours.loadSet", json!({"set": "contours", "mode": "append"})).unwrap();
+    assert!(!changed(&mut s, list), "an append onto an unchanged library is a load");
+}
+
+#[test]
+fn a_settings_merge_leaves_an_edited_list_changed_and_a_list_as_it_was_loaded_unchanged() {
+    let mut s = crate::session();
+    s.execute("tool.presets.new", json!({"name": "Mine", "tool": "crop", "options": {}})).unwrap();
+    s.execute("layer.layerStyle.contours.new", json!({"contour": "Gaussian", "name": "Mine"})).unwrap();
+    // What another window's settings file merged with this window's edits holds: the edits too.
+    let merged = s.saved_prefs();
+    s.set_saved_prefs(merged.clone());
+    assert!(s.presets().tool_presets.iter().any(|p| p.name == "Mine"), "the merge kept the new tool preset");
+    assert!(changed(&mut s, "tool.presets.list"), "a merge does not make the edited tool presets the loaded ones");
+    assert!(changed(&mut s, "layer.layerStyle.contours.list"), "nor the edited contours");
+
+    // A window that has not edited them takes the file's lists as loaded, as at startup.
+    let mut t = crate::session();
+    t.set_saved_prefs(merged);
+    assert!(t.presets().tool_presets.iter().any(|p| p.name == "Mine"), "the file's presets came in");
+    assert!(!changed(&mut t, "tool.presets.list"), "the file's tool presets are the loaded ones");
+    assert!(!changed(&mut t, "layer.layerStyle.contours.list"), "so are its contours");
 }

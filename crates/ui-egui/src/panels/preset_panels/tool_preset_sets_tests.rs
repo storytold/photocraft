@@ -198,6 +198,25 @@ fn a_cancelled_save_dialog_replaces_nothing() {
     assert_eq!(presets(&app), type_set());
 }
 
+/// The web shell can't confirm a download: Save Tool Presets… still reports the save and goes on to the replacement, but
+/// lists no file and marks nothing as saved.
+#[test]
+fn an_unconfirmed_download_still_goes_on_to_the_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    app.services.write_unconfirmed = true;
+    pick(&mut app, ToolPresetsCommand::TypeSet.into());
+    answer::<ReplaceQuestion>(&mut app, "proceed");
+    answer::<SaveQuestion>(&mut app, "proceed");
+    choose(&mut app, &files, Picked::Paths(vec![dir.path().join("Before.pcpresets")]));
+
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.starts_with("Saved tool presets to"), "{}", app.ui.status);
+    assert_eq!(presets(&app), type_set(), "the replacement goes on");
+    assert!(photocraft_engine::presets::tools::saved_sets(&app.session).unwrap().is_empty(), "the download is not listed as a saved set");
+}
+
 #[test]
 fn load_appends_and_a_broken_file_is_refused_in_an_alert() {
     let files = Arc::new(ScriptedFiles::held());

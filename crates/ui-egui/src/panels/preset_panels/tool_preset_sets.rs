@@ -389,6 +389,7 @@ pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
         return;
     };
     let write_to = move |app: &mut PhotocraftApp, path: String| {
+        // A download the host can't confirm is not listed and marks nothing, and the replacement still goes on.
         snapshot.write(app, &path, &bytes)?;
         app.ui.status_error = false;
         app.ui.status = crate::i18n::fmt(tl!("Saved tool presets to {file}"), &[("file", &crate::file_open::display_name(&path))]);
