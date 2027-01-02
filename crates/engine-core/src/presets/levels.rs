@@ -258,6 +258,12 @@ fn auto(s: &mut Session, p: &Value) -> Result<Value> {
             .find(|name| v.as_str() == Some(name))
             .ok_or_else(|| bad(AUTO, format!("`algorithm` must be one of {}", ALGORITHMS.join(", "))))?,
     };
+    let per_channel_auto = algorithm == "perChannel";
+    let snap_neutral_midtones = match p.get("snapNeutralMidtones") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(v)) => per_channel_auto && *v,
+        Some(_) => return Err(bad(AUTO, "`snapNeutralMidtones` must be true or false")),
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     auto_possible(st.doc.mode, adj).map_err(|message| bad(AUTO, message))?;
     let area = st.doc.bounds();
@@ -267,8 +273,9 @@ fn auto(s: &mut Session, p: &Value) -> Result<Value> {
     // What the layer adjusts: the composite of everything below it.
     let mut below = (*st.doc).clone();
     crate::adjust_cmds::hide_from(&mut below.layers, id);
+    let rendered = photocraft_compose::render(&below, area).into_px();
     let mut histograms = [[0u64; 256]; 3];
-    for px in photocraft_compose::render(&below, area).into_px() {
+    for px in &rendered {
         if px[3] <= 0.0 {
             continue;
         }
@@ -280,15 +287,19 @@ fn auto(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let Adjustment::Levels { master, per_channel, space, black } = adj else { return Err(bad(AUTO, "the layer must be a Levels adjustment layer")) };
-    // Auto sets the inputs and puts gamma back to 1; the outputs stay as the layer has them.
-    let with_inputs = |channel: &LevelsChannel, (in_black, in_white): (f32, f32)| LevelsChannel { in_black, in_white, gamma: 1.0, ..channel.clone() };
+    // Auto sets the inputs and gamma (1.0 unless Snap Neutral Midtones computes per-channel gammas); outputs stay.
+    let with_inputs = |channel: &LevelsChannel, (in_black, in_white): (f32, f32), gamma: f32| LevelsChannel { in_black, in_white, gamma, ..channel.clone() };
     let whole = (0.0, 1.0);
-    let (master, per_channel) = if algorithm == "perChannel" {
+    let (master, per_channel) = if per_channel_auto {
         let [r, g, b] = per_channel;
         let [hr, hg, hb] = &histograms;
-        (with_inputs(master, whole), [with_inputs(r, clipped_inputs(hr)), with_inputs(g, clipped_inputs(hg)), with_inputs(b, clipped_inputs(hb))])
+        let ends = [clipped_inputs(hr), clipped_inputs(hg), clipped_inputs(hb)];
+        let gammas =
+            if snap_neutral_midtones { photocraft_algo::tone::auto_levels::snap_neutral_midtones_rgba(&rendered, ends, st.doc.depth) } else { [1.0; 3] };
+        (with_inputs(master, whole, 1.0), [with_inputs(r, ends[0], gammas[0]), with_inputs(g, ends[1], gammas[1]), with_inputs(b, ends[2], gammas[2])])
     } else {
         // One pair of points for every channel, from the three histograms together, so colours keep their balance.
+        // Snap Neutral Midtones leaves Enhance Monochromatic Contrast unchanged (#28044).
         let mut combined = [0u64; 256];
         for histogram in &histograms {
             for (sum, count) in combined.iter_mut().zip(histogram) {
@@ -296,12 +307,12 @@ fn auto(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let [r, g, b] = per_channel;
-        (with_inputs(master, clipped_inputs(&combined)), [with_inputs(r, whole), with_inputs(g, whole), with_inputs(b, whole)])
+        (with_inputs(master, clipped_inputs(&combined), 1.0), [with_inputs(r, whole, 1.0), with_inputs(g, whole, 1.0), with_inputs(b, whole, 1.0)])
     };
     let adj = Adjustment::Levels { master, per_channel, space: *space, black: black.clone() };
     let levels = adjust_params::to_params(&adj);
     set_levels(s, id, adj)?;
-    Ok(json!({"layer": id.0, "algorithm": algorithm, "levels": levels}))
+    Ok(json!({"layer": id.0, "algorithm": algorithm, "snapNeutralMidtones": snap_neutral_midtones, "levels": levels}))
 }
 
 /// The Levels layer commands of the Properties panel menu (#25709).
@@ -332,7 +343,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Auto Color Correction Options",
             menu: &[],
             shortcut: None,
-            params: r##"{"algorithm":"monochromatic|perChannel"="monochromatic","layer":id? (a Levels adjustment layer; default: the active layer)} → {layer, algorithm, levels} (Properties panel menu › Auto Options…: sets the layer's inputs from the image below it, 0.1 % clipped at each end; monochromatic moves every channel alike, perChannel each channel by its own histogram; RGB documents and Levels layers with RGB channels only)"##,
+            params: r##"{"algorithm":"monochromatic|perChannel"="monochromatic","snapNeutralMidtones":bool=false,"layer":id? (a Levels adjustment layer; default: the active layer)} → {layer, algorithm, snapNeutralMidtones, levels} (Properties panel menu › Auto Options…: sets the layer's inputs from the image below it, 0.1 % clipped at each end; monochromatic moves every channel alike, perChannel each channel by its own histogram; snapNeutralMidtones adjusts perChannel gammas to bring near-gray midtones toward neutral, and the reply reports true only for perChannel with snapping enabled; RGB documents and Levels layers with RGB channels only)"##,
             enabled: auto_enabled,
             run: auto,
             journal: true,
@@ -344,7 +355,7 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests {
     use photocraft_doc::adjust::{LevelsChannel, ToneSpace};
     use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::{LOAD, SAVE, clipped_inputs, from_bytes, save_with, to_bytes};
     use crate::Session;
@@ -541,5 +552,166 @@ mod tests {
             assert!(black > 0.0 || low == 0, "level {low}: the black input moved to the darkest level, got {black}");
             assert!(white < 1.0 || low == 253, "level {low}: the white input moved to the lightest level, got {white}");
         }
+    }
+
+    fn measured_strips_session(mode: &str) -> Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 340, "height": 120, "mode": mode, "background": "transparent"})).unwrap();
+        s.edit("strips", |doc, _| {
+            let surf = doc.layers[0].surface_mut().unwrap();
+            for i in 0..17 {
+                let top = [60 + 6 * i, 50 + 5 * i, 30 + 4 * i];
+                let bottom = if i == 8 { [130, 110, 100] } else { [70 + 5 * i; 3] };
+                for (y, c) in [(0, top), (60, bottom)] {
+                    let mut px = c.map(|v| v as f32 / 255.0).to_vec();
+                    px.resize(surf.format().channels() - 1, 0.0);
+                    px.push(1.0);
+                    surf.fill_rect(photocraft_geom::Rect::new(i * 20, y, i * 20 + 20, y + 60), &px);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn levels_auto_supports_snap_neutral_midtones_and_defaults_off() {
+        let mut s = measured_strips_session("rgb");
+        s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+        let layer = s.active().unwrap().active_layer.unwrap();
+
+        // Off by default: omitted, null, and false all give gamma 1.0.
+        let reply = s.execute(super::AUTO, json!({"layer": layer.0, "algorithm": "perChannel"})).unwrap();
+        assert_eq!(reply["snapNeutralMidtones"], json!(false));
+        let default_adj = adjustment(&s, layer).clone();
+        let Adjustment::Levels { per_channel, .. } = &default_adj else { panic!("not Levels") };
+        assert_eq!(per_channel.each_ref().map(|c| c.gamma), [1.0; 3]);
+
+        for snap in [json!(false), Value::Null] {
+            let reply = s.execute(super::AUTO, json!({"layer": layer.0, "algorithm": "perChannel", "snapNeutralMidtones": snap})).unwrap();
+            assert_eq!(reply["snapNeutralMidtones"], json!(false));
+            assert_eq!(adjustment(&s, layer), &default_adj);
+        }
+
+        // Per Channel + Snap computes per-channel gammas and renders within 3 levels of the reference table.
+        let reply = s.execute(super::AUTO, json!({"layer": layer.0, "algorithm": "perChannel", "snapNeutralMidtones": true})).unwrap();
+        assert_eq!(reply["snapNeutralMidtones"], json!(true));
+        let snapped = adjustment(&s, layer).clone();
+        let Adjustment::Levels { per_channel, .. } = &snapped else { panic!("not Levels") };
+        assert!(per_channel[0].gamma > 1.0 && per_channel[2].gamma < 1.0, "{per_channel:?}");
+        let rendered = photocraft_compose::render(&s.active().unwrap().doc, s.active().unwrap().doc.bounds()).into_px();
+        for (half, strip, want) in [(0, 8, [148, 103, 47]), (1, 4, [102, 103, 105]), (1, 12, [199, 204, 202])] {
+            let x = (strip * 20 + 10) as usize;
+            let y = (half * 60 + 30) as usize;
+            let px = rendered[y * 340 + x];
+            let got = [0, 1, 2].map(|c| (px[c] * 255.0).round() as i32);
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3), "half {half}, strip {strip}: got {got:?}, want {want:?}");
+        }
+
+        // Enhance Monochromatic Contrast is unchanged by Snap Neutral Midtones.
+        s.execute(super::AUTO, json!({"layer": layer.0, "algorithm": "monochromatic", "snapNeutralMidtones": false})).unwrap();
+        let mono_off = adjustment(&s, layer).clone();
+        for params in [
+            json!({"layer": layer.0, "snapNeutralMidtones": true}),
+            json!({"layer": layer.0, "algorithm": null, "snapNeutralMidtones": true}),
+            json!({"layer": layer.0, "algorithm": "monochromatic", "snapNeutralMidtones": true}),
+        ] {
+            let reply = s.execute(super::AUTO, params).unwrap();
+            assert_eq!(reply["algorithm"], "monochromatic");
+            assert_eq!(reply["snapNeutralMidtones"], json!(false));
+            assert_eq!(adjustment(&s, layer), &mono_off);
+        }
+
+        // Non-bool snapNeutralMidtones is refused without modifying the layer or history.
+        let before = adjustment(&s, layer).clone();
+        let states = s.active().unwrap().history.past_len();
+        assert!(s.execute(super::AUTO, json!({"layer": layer.0, "snapNeutralMidtones": "yes"})).is_err());
+        assert_eq!(adjustment(&s, layer), &before);
+        assert_eq!(s.active().unwrap().history.past_len(), states);
+    }
+
+    #[test]
+    fn image_auto_tone_supports_snap_neutral_midtones_for_per_channel_and_dark_light() {
+        let strip_rgb = |s: &Session, half: i32, strip: i32| {
+            let px = s.active().unwrap().doc.layers[0].surface().unwrap().pixel(strip * 20 + 10, half * 60 + 30);
+            [0, 1, 2].map(|c| (px[c] * 255.0).round() as i32)
+        };
+        // Per Channel + Snap via image.autoTone.
+        let mut s = measured_strips_session("rgb");
+        s.execute("image.autoTone", json!({"algorithm": "perChannel", "snapNeutralMidtones": true})).unwrap();
+        for (half, strip, want) in [(0, 8, [148, 103, 47]), (1, 4, [102, 103, 105]), (1, 12, [199, 204, 202])] {
+            let got = strip_rgb(&s, half, strip);
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3), "perChannel ({half},{strip}): got {got:?}, want {want:?}");
+        }
+        // Dark & Light + Snap via image.autoTone.
+        let mut s = measured_strips_session("rgb");
+        s.execute("image.autoTone", json!({"algorithm": "darkLight", "snapNeutralMidtones": true})).unwrap();
+        let got = strip_rgb(&s, 1, 4);
+        assert!(got.iter().zip([95, 98, 102]).all(|(g, w)| (g - w).abs() <= 3), "darkLight bottom 4: got {got:?}");
+
+        // Invalid param and CMYK are refused without changing pixels.
+        let mut cmyk = measured_strips_session("cmyk");
+        let states = cmyk.active().unwrap().history.past_len();
+        assert!(cmyk.execute("image.autoTone", json!({"snapNeutralMidtones": true})).is_err());
+        assert!(cmyk.execute("image.autoTone", json!({"snapNeutralMidtones": 1})).is_err());
+        assert_eq!(cmyk.active().unwrap().history.past_len(), states);
+    }
+
+    fn rgb_row_session(depth: u32, colors: &[[u8; 3]]) -> Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": colors.len(), "height": 1, "depth": depth, "mode": "rgb", "background": "transparent"})).unwrap();
+        s.edit("pixels", |doc, _| {
+            let pixels = colors.iter().flat_map(|rgb| rgb.map(|v| f32::from(v) / 255.0).into_iter().chain([1.0])).collect::<Vec<_>>();
+            let bounds = doc.bounds();
+            doc.layers[0].surface_mut().unwrap().write_region(bounds, &pixels);
+            Ok(())
+        })
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn snap_neutral_midtones_matches_levels_curve_at_each_depth() {
+        for depth in [8, 16, 32] {
+            for (command, algorithm) in [("image.autoTone", "perChannel"), ("image.autoTone", "darkLight"), (super::AUTO, "perChannel")] {
+                let mut s = rgb_row_session(depth, &[[125, 0, 0], [255, 255, 255], [130, 130, 130]]);
+                if command == super::AUTO {
+                    s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+                }
+                s.execute(command, json!({"algorithm": algorithm, "snapNeutralMidtones": true})).unwrap();
+                let doc = &s.active().unwrap().doc;
+                let pixel = photocraft_compose::render(doc, doc.bounds()).into_px()[2];
+                assert!(pixel[..3].iter().all(|v| (v * 255.0 - 90.0).abs() <= 1.1), "{command} {algorithm} at {depth} bits: {pixel:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn image_auto_tone_snap_preserves_flat_channel_endpoints() {
+        let adjusted = |snap| {
+            let mut s = rgb_row_session(8, &[[130, 0, 255], [130, 255, 0]]);
+            s.execute("image.autoTone", json!({"snapNeutralMidtones": snap})).unwrap();
+            let doc = &s.active().unwrap().doc;
+            photocraft_compose::render(doc, doc.bounds()).into_px()
+        };
+        let without_snap = adjusted(false);
+        assert!(without_snap.iter().all(|p| p[0] < 0.1), "{without_snap:?}");
+        assert_eq!(adjusted(true), without_snap);
+    }
+
+    #[test]
+    fn action_file_refuses_auto_tone_with_snap_neutral_midtones_and_accepts_false() {
+        use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+        let mut s = crate::session();
+        let steps = |p: serde_json::Value| vec![ActionStep::new("image.autoTone", p)];
+        s.actions_mut().list.push(Action::new("SnapFalse", steps(json!({"snapNeutralMidtones": false})))).unwrap();
+        s.actions_mut().list.push(Action::new("SnapNull", steps(json!({"snapNeutralMidtones": null})))).unwrap();
+        s.actions_mut().list.push(Action::new("SnapTrue", steps(json!({"snapNeutralMidtones": true})))).unwrap();
+        s.actions_mut().list.push(Action::new("SnapPerChannel", steps(json!({"algorithm": "perChannel", "snapNeutralMidtones": true})))).unwrap();
+        s.execute("actions.save", json!({"action": "SnapFalse"})).unwrap();
+        s.execute("actions.save", json!({"action": "SnapNull"})).unwrap();
+        assert!(s.execute("actions.save", json!({"action": "SnapTrue"})).is_err());
+        assert!(s.execute("actions.save", json!({"action": "SnapPerChannel"})).is_err());
     }
 }

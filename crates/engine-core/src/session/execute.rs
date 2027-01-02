@@ -50,6 +50,11 @@ impl Session {
         if id == "slice.combine" {
             crate::slice_cmds::precheck_combine(params)?;
         }
+        // Refuse a missing saved path before a floating selection drops (#30270).
+        if id == "filter.render.flame" && self.active().is_some() {
+            crate::render_cmds::flame_path(self, params)?;
+        }
+        crate::slice_cmds::precheck_position(self, id, params)?;
         if id == "history.deleteSnapshot" {
             crate::history_cmds::selected_param(params)?;
         }
@@ -100,7 +105,8 @@ impl Session {
         {
             return Err(EngineError::BadParams { cmd: id.to_string(), msg: format!("no layer {}", l.0) });
         }
-        self.admit(id, spec, params).map(|_| ())
+        let run_params = self.admit(id, spec, params)?;
+        crate::type_dynamic_cmds::check_release(self, id, &run_params)
     }
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
@@ -157,6 +163,10 @@ impl Session {
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // Refuse a locked slice edit before dropping a floating selection and adding a History step.
+        if let Some(why) = crate::slice_cmds::layer_slice_lock_reason(self, id) {
+            return Err(EngineError::Disabled(id.into(), why.into()));
+        }
         // Refuse Flame and Tree before dispatch drops a floating selection (#30316, #32299).
         crate::render_cmds::smart_object_refusal(self, id, &run_params)?;
         // Box Blur, Minimum and Offset refuse empty targets before dispatch drops a floating selection (#27243, #30898, #31300).
@@ -167,13 +177,18 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760).
-        if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
+        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760). A catalogue query
+        // reads no pixels and edits nothing, so it answers whatever layer it names (#30212).
+        if crate::filters::requires_pixels(id) && !crate::gallery_cmds::is_catalogue_query(id, &run_params) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
         // A Color Halftone radius a smart object refuses likewise (#27337).
         if id == "filter.pixelate.colorHalftone" && crate::float_cmds::drops_for(self, id) {
             crate::filters::smart_halftone_refusal(self, id, &run_params)?;
+        }
+        // Motion Blur on an empty layer likewise (#31166).
+        if id == "filter.blur.motionBlur" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::motion_blur_refusal(self, &run_params)?;
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
@@ -330,7 +345,7 @@ impl Session {
         filter_mode_refusal(self, id, params).is_some()
     }
 
-    /// Is the command currently runnable? (drives menu enablement)
+    /// Is the command currently available in the menu? Some commands explain a refusal when invoked.
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
     }
@@ -342,8 +357,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
-    /// precondition, or a background job running on the active document.
+    /// Why the command is unavailable in the menu, if it is. This includes a hidden target layer
+    /// (#10476, #27088), a failed precondition, or a background job on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }

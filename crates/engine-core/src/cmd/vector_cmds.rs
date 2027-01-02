@@ -299,7 +299,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.fill",
             "Fill Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel layer, default active),"contents":"foreground|background|color|history|black|gray|white"="color","color":"#rrggbb"=foreground (contents color),"state":int? (contents history: a History panel row),"snapshot":int? (contents history: a snapshot; else the History panel's source),"opacity":0..100=100,"mode":"normal|multiply|…"="normal","preserveTransparency":bool=false,"feather":px=0,"antiAlias":bool=true}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (defaults to the active layer. Use a pixel layer for pixels or any layer with a mask for a mask target),"target":"pixels"|"mask"? (mask fills that layer's mask. When omitted, uses the current target if it is a layer mask, otherwise pixels),"contents":"foreground|background|color|history|black|gray|white"="color" (history is for pixels only),"color":"#rrggbb"=foreground (contents color),"state":int? (contents history: a History panel row),"snapshot":int? (contents history: a snapshot; else the History panel's source),"opacity":0..100=100 (Dissolve on a mask rounds to a whole percent),"mode":"normal|multiply|…"="normal" (a mask uses Edit Fill's mode restrictions),"preserveTransparency":bool=false (pixels only),"feather":px=0,"antiAlias":bool=true}"##,
             has_layer,
             path_fill
         ),
@@ -307,7 +307,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.stroke",
             "Stroke Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (stroke only these subpaths of the path, by index; default all),"layer":id? (pixel layer),"tool":"brush|pencil|eraser|backgroundEraser|cloneStamp|patternStamp|healingBrush|spotHealingBrush|historyBrush|artHistoryBrush|blur|sharpen|smudge|dodge|burn|sponge|colorReplacement|mixerBrush"="brush","simulatePressure":bool=false (taper both ends when the brush follows pen pressure; artHistoryBrush tapers its RGB/8 pixel strokes whatever the brush, without tapering to nothing),"size":0.5..5000 px?,"hardness":0..1?,"opacity":0..100?,"color":"#rrggbb"=foreground} (current brush settings otherwise; tools past the Eraser run their paint.* command along the path and take its params)"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (stroke only these subpaths of the path, by index; default all),"layer":id? (pixel layer),"tool":"brush|pencil|eraser|backgroundEraser|cloneStamp|patternStamp|healingBrush|spotHealingBrush|historyBrush|artHistoryBrush|blur|sharpen|smudge|dodge|burn|sponge|colorReplacement|mixerBrush|quickSelection"="brush","simulatePressure":bool=false (taper both ends when the brush follows pen pressure; artHistoryBrush tapers its RGB/8 pixel strokes whatever the brush, without tapering to nothing),"size":0.5..5000 px?,"hardness":0..1?,"opacity":0..100?,"color":"#rrggbb"=foreground} (current brush settings otherwise; tools past the Eraser run their paint.* or select.* command along the path and take its params; quickSelection takes size (px, default 30), mode (replace|add|subtract, default add), sampleAllLayers and enhanceEdge, hardness, opacity, color and simulatePressure do not apply, and layer, if given, must be the active layer)"##,
             has_layer,
             path_stroke
         ),
@@ -502,3 +502,6 @@ mod paste_fill_history_name_tests;
 
 #[cfg(test)]
 mod path_transform_step_tests;
+
+#[cfg(test)]
+mod stroke_path_quick_selection_tests;
