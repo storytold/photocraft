@@ -31,6 +31,9 @@ pub struct ParkedSave {
     pub picked: bool,
     /// The format asked about, with what only its answer needs.
     pub format: ParkedFormat,
+    /// Save As › ICC Profile, answered before the format prompt (#26063): `Some(false)` writes
+    /// the file without the document's profile. `None` embeds it, as before.
+    pub embed_profile: Option<bool>,
 }
 
 /// The format a [`ParkedSave`] asks about.
@@ -54,7 +57,7 @@ impl ParkedSave {
     /// warning (#16838).
     pub fn settings(&self, app: &mut PhotocraftApp) -> ExportSettings {
         let settings = app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings());
-        ExportSettings { document_save: self.record != "file.saveACopy", ..settings }
+        ExportSettings { document_save: self.record != "file.saveACopy", embed_icc: self.embed_profile.unwrap_or(settings.embed_icc), ..settings }
     }
 
     /// Whether the answered save is a copy, decided again now: a save that was a copy only because its
@@ -72,14 +75,18 @@ impl ParkedSave {
     /// The params the answered save is recorded with before the format adds its own: the path,
     /// none for a plain Save, which writes whichever file the action is played on (#3531).
     pub fn step(&self) -> Value {
-        if self.record == "file.save" { json!({}) } else { json!({"path": self.path}) }
+        let mut step = if self.record == "file.save" { json!({}) } else { json!({"path": self.path}) };
+        if let Some(embed) = self.embed_profile {
+            step["embedProfile"] = embed.into();
+        }
+        step
     }
 }
 
 /// Parks `save` behind `dialog` and opens it; the id of the dialog. Refuses while another save
-/// waits.
+/// waits, on its format options or on Save As's ICC Profile question.
 pub fn park<D: StackDialog>(app: &mut PhotocraftApp, save: ParkedSave, dialog: D) -> Result<DialogId, String> {
-    if app.parked_save.is_some() {
+    if app.save_options_open() {
         return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
     let id = app.framework.dialogs.open(dialog);
@@ -150,7 +157,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Re
         other => return Err(format!("unknown format options `{other}`")),
     };
     // [`park`] refuses while another save waits: before the drawing goes in.
-    if app.parked_save.is_some() {
+    if app.save_options_open() {
         return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
     crate::vector_ui::save_draft(app)?;

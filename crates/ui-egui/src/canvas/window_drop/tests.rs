@@ -168,7 +168,7 @@ fn check_artboard_drop(browser: bool) {
         h.step();
         let ctx = h.ctx.clone();
         let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()]);
-        assert_eq!(places, [true]);
+        assert_eq!(places, [crate::file_open::CanvasDropFate::Place]);
         assert!(matches!(destination, Some(crate::file_open::CanvasDropTarget::Artboard(id)) if id == target));
         let doc = h.state().session.active().unwrap().doc.id;
         h.state_mut().run("layer.select", json!({"layer": other.0})).unwrap();
@@ -365,7 +365,7 @@ fn a_file_dropped_on_an_embedded_floating_document_canvas_is_placed_in_that_docu
     // must classify as placement and activate that floating document before reading `active()`.
     h.event(egui::Event::PointerMoved(canvas.center()));
     h.step();
-    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["probe.png".to_string()]).0, vec![true]);
+    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["probe.png".to_string()]).0, vec![crate::file_open::CanvasDropFate::Place]);
     assert_eq!(h.state().session.active_index(), Some(1));
 
     crate::menus::invoke(h.state_mut(), &ctx, "document.activate", json!({"document": 0})).unwrap();

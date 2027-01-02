@@ -182,8 +182,8 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
 /// Runs the smart filter stack on the placed (unfiltered) content. A filter the session's
 /// authority denies surfaces its error (the trusted compositor path has no gate installed, so
 /// this reads ambiently only when the caller established one and it refuses). It is given no
-/// document, so it counts as an RGB one: Custom in 8-bit rounds in whole numbers, as it does not
-/// in an Indexed or Multichannel document's [`render`].
+/// document, so it counts as an RGB one: Custom in 8-bit rounds in whole numbers, and Blur More
+/// weights by alpha, as they do not in an Indexed or Multichannel document's [`render`].
 pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> Result<Surface> {
     apply_smart_filters_in(None, placed, sm, canvas)
 }
@@ -289,7 +289,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     } else if let Some(out) = adjusted(f, &params, cur, sm.filter_mask.as_ref().is_some_and(mask_limits), doc.and_then(crate::adjust_cmds::tone_profile)) {
         out?
     } else {
-        // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
+        // Custom and Blur More go by the document's colour mode, which the surface's RGB format does not tell.
         photocraft_algo::paint::in_document_mode(doc.map(|d| d.mode), || {
             crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)
         })?
@@ -536,7 +536,7 @@ pub(crate) fn drawn_frame(doc: &Document, sm: &SmartObject) -> Option<(Rect, Hom
 fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Option<[f64; 4]> {
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000).ok()?,
+        None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::canvas_bounds(bytes, 24_000_000).ok()?,
         Some(mode) => {
             stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, name, bytes)), Some(&raster_profile(doc))).ok()?.bounds
         }
@@ -654,8 +654,8 @@ impl<'a> WarningRenderSources<'a> {
                 && crate::color_cmds::document_profile(doc).to_bytes().as_ref() == craft_cms::Builtin::Srgb.profile().to_bytes().as_ref()
         });
         record(|statistics| statistics.svg_decodes = statistics.svg_decodes.saturating_add(1));
-        let (buf, warnings) = photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000)
-            .map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+        let (buf, warnings) =
+            photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("{}{e}", super::UNREADABLE_SVG)))?;
         // Charge owned native tiles, entry and warning storage, not borrowed encoded bytes.
         // This is a soft memo budget: oversize entries retain the existing uncached path.
         let cost = usize::try_from(photocraft_raster::tile_storage_bytes(buf.rect, &doc.pixel_format()))
@@ -985,7 +985,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     let bytes = display_source(&sm, &original);
     let is_svg = is_vector_svg(&sm, &name, &bytes);
     let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
-    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
+    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
     // Contents stored in the PSD itself can't have been edited since: their size is the one the
     // record's stored size stands for, as on any other redraw.
