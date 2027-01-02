@@ -411,6 +411,18 @@ fn a_document_the_command_refuses_is_refused_at_the_first_ok() {
     assert!(halftone(&app).is_none(), "the screen is not asked for");
     assert_eq!(app.session.active().unwrap().history.past_len(), before, "nothing ran");
     assert!(app.ui.status_error, "the refusal is said: {}", app.ui.status);
+    assert!(app.filter_preview.is_none(), "the refused dialog leaves no preview on the canvas");
+
+    // Through the control channel the refusal is the reply's error, not a success.
+    use crate::control::{ControlRequest, Reply, handle};
+    let mut app = self::app();
+    let id = open(&mut app);
+    set(&mut app, id, "method", json!("halftone"));
+    app.run(COMMAND, json!({"method": "threshold"})).unwrap();
+    let ctx = app.ctx().clone();
+    let (request, _answer) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("replies at once") };
+    assert_eq!(reply["ok"], json!(false), "the refusal is the reply's error: {reply}");
 }
 
 /// The Halftone Screen dialog confirmed by `ui.dialog.confirm` names itself in the reply: nothing is converted yet.
@@ -424,7 +436,7 @@ fn the_control_reply_of_the_first_ok_names_the_screen_dialog() {
     let (request, _answer) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
     let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("replies at once") };
     let (second, _) = halftone(&app).expect("the Halftone Screen dialog is open");
-    assert!(reply.to_string().contains(&second.value().to_string()), "the reply names the second dialog {}: {reply}", second.value());
+    assert_eq!(reply["result"]["dialog"], json!(second.value().to_string()), "the reply names the second dialog: {reply}");
 }
 
 /// While the Halftone Screen dialog waits for a Record Again, another Record Again is refused and the first keeps its step.
@@ -441,6 +453,25 @@ fn a_second_record_again_is_refused_while_the_screen_waits() {
     confirm(&mut app, second);
     assert_eq!(step(&app)["frequency"].as_f64(), Some(70.0));
     assert!(app.held_record_again.is_none());
+}
+
+/// A Bitmap dialog the command refuses ends nothing: the conversion waiting for its screen goes on. And no Record Again
+/// starts while a screen waits, whichever conversion it is for.
+#[test]
+fn a_refused_later_dialog_leaves_the_waiting_conversion_alone() {
+    let mut app = app();
+    let first = play_to_the_bitmap_dialog(&mut app);
+    confirm(&mut app, first);
+    let (screen, _) = halftone(&app).expect("the Halftone Screen dialog");
+    assert!(crate::actions::record_again::open(&mut app, 0, 0).is_err(), "no Record Again while the screen waits");
+    let later = open(&mut app);
+    set(&mut app, later, "method", json!("threshold"));
+    app.run(COMMAND, json!({"method": "threshold"})).unwrap();
+    let ctx = app.ctx().clone();
+    let _ = crate::dialogs::confirm(&mut app, &ctx, later);
+    frames(&mut app);
+    assert!(app.ui.status_error, "the refusal is said: {}", app.ui.status);
+    assert_eq!(halftone(&app).map(|(id, _)| id), Some(screen), "the screen dialog still waits");
 }
 
 /// A Bitmap dialog confirmed while a screen is still asked for, with any method, ends the waiting conversion first: a

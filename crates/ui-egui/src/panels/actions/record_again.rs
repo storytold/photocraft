@@ -52,12 +52,12 @@ fn unchanged(app: &PhotocraftApp, held: &Held) -> Result<(), String> {
 pub(crate) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
     // The editor's open state is the signal: an editor closed without a result no longer holds anything.
     // It still holds the step while the Halftone Screen dialog, which the editor's OK opened, waits for its answer.
-    if app
-        .held_record_again
-        .as_ref()
-        .is_some_and(|held| app.framework.dialogs.stack().contains(held.dialog) || crate::bitmap_dialog::halftone_screen::waits_for(app, held.dialog))
-    {
+    if app.held_record_again.as_ref().is_some_and(|held| app.framework.dialogs.stack().contains(held.dialog)) {
         return Err(tl!("Confirm or cancel the pending Record Again editor first.").into());
+    }
+    // A conversion waits for its screen (the editor's own OK closed the editor): its dialog is the one to answer first.
+    if crate::bitmap_dialog::halftone_screen::waiting(app).is_some() {
+        return Err(tl!("Confirm or cancel the Halftone Screen dialog first.").into());
     }
     app.held_record_again = None;
     let selection = json!({"action": action, "step": step, "revision": app.session.actions().list.revision()});

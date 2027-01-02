@@ -111,11 +111,11 @@ fn take_parked(ctx: &egui::Context) -> Option<Parked> {
     ctx.data_mut(|data| data.remove_temp::<Option<Parked>>(parked_id())).flatten()
 }
 
-/// Whether the Halftone Screen dialog waits for the Record Again editor `dialog`: the editor closed at its OK, but its
-/// step is still this conversion's to record, so another Record Again must not take its place.
-pub(crate) fn waits_for(app: &PhotocraftApp, dialog: craft::ui::dialog::DialogId) -> bool {
-    let parked = app.ctx().data(|data| data.get_temp::<Option<Parked>>(parked_id())).flatten();
-    parked.is_some_and(|parked| parked.result.id == dialog && matches!(parked.then, Then::RecordAgain)) && waiting(app).is_some()
+/// The command's refusal for this document (a mode it cannot convert), if any: what the second OK would say.
+pub(crate) fn refused(app: &PhotocraftApp) -> Result<(), String> {
+    let spec = photocraft_engine::commands::find(COMMAND).ok_or("the Bitmap command is not installed")?;
+    (spec.enabled)(&app.session)?;
+    Ok(())
 }
 
 /// The open Halftone Screen dialog, if any.
@@ -146,10 +146,9 @@ pub(crate) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, 
     let ctx = app.ctx().clone();
     // What the command would refuse at the second OK (a mode it cannot convert) is said at this one, before the screen is
     // asked for.
-    let spec = photocraft_engine::commands::find(COMMAND).ok_or("the Bitmap command is not installed")?;
-    (spec.enabled)(&app.session)?;
     // The Bitmap dialog is gone, and so is its preview: this dialog has none.
     app.filter_preview = None;
+    refused(app)?;
     let (frequency, angle, shape) = last_used(&ctx);
     let mut fields = DialogFields::new();
     fields.set(FREQUENCY_KEY, FieldValue::Number(params.get(FREQUENCY_KEY).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(frequency)));
