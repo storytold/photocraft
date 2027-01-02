@@ -273,6 +273,14 @@ fn check_native_text_fixture(doc: &photocraft_doc::Document, kind: NativeTextFix
     }
 }
 
+/// Runs `import` on a thread of a rayon pool of its own. Such a thread never waits for the process-wide PSD decode
+/// gate (`psd_gate.rs`). Another test's import of a type layer can hold that gate while it waits for the text engine
+/// the caller holds, and an import behind the gate would then wait for the engine too, whatever it contains.
+fn spawn_past_decode_gate<T: Send + 'static>(import: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    std::thread::spawn(move || pool.install(import))
+}
+
 /// Holds the shared text-engine mutex while importing the same PSD on a worker.
 /// Raster-only input must finish; that editable type still waits is checked by
 /// `native_psd_cancel_returns_while_text_engine_is_held`.
@@ -289,7 +297,7 @@ fn native_text_dependency_case(tag: &str, kind: NativeTextFixture) {
     let held = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let (started_tx, started_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
+    let worker = spawn_past_decode_gate(move || {
         let _ = started_tx.send(());
         let imported = photocraft_io::import_file_for_open_with("native.psd", &path, &Default::default(), &Interrupt::NONE);
         let _ = done_tx.send(());
@@ -344,7 +352,7 @@ fn native_psd_cancel_returns_while_text_engine_is_held() {
     let held = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let (converted_tx, converted_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
+    let worker = spawn_past_decode_gate(move || {
         let converted = AtomicBool::new(false);
         let checks_after_conversion = AtomicUsize::new(0);
         let progress = |fraction| {
