@@ -371,6 +371,8 @@ pub struct Session {
     /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
     /// Undo of that step (the history holds the bytes) brings it back.
     pub smart_origins: Vec<state::SmartOrigin>,
+    /// Placement folders inside saved Edit Contents bundles, keyed by their parent and held bytes.
+    saved_origins: Vec<smart_cmds::origins::SavedOrigins>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
     /// to a document (#27923). New type does not start from them. Only a set no preset store has: with a store
     /// attached the set is a file (`preset_store::TYPE_STYLES_FILE`, #28284) and this is `None`, unless

@@ -785,6 +785,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     child.name = name;
     let opened_size = child.size;
     let index = s.add_document(child, None);
+    super::origins::reopen(s, parent, &bytes, index);
     // The contents have no Save path, but their relative links still resolve against the file
     // they were embedded from (#12239).
     // Only while the object still holds the embedded bytes the origin was recorded for: after
@@ -949,6 +950,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     s.note_active_change();
     s.restore_use_order(used);
     let warnings = r?;
+    super::origins::save(s, link.parent, &bytes, &child);
     // The saved contents are still the file's contents, edited, so the origin applies to them too.
     // The entry for the earlier bytes stays: Undo of the update puts those bytes back.
     if let Some(origin) = link_base {
@@ -970,6 +972,7 @@ pub(crate) fn on_close(s: &mut Session, index: usize) {
     let Some(st) = s.docs.get(index) else { return };
     let id = st.doc.id;
     s.smart_links.retain(|l| l.child != id && l.parent != id);
+    super::origins::close(s, id);
     // Decoded sources are shared by content hash across documents, so the closing document's
     // can't be told apart: drop them all. Other documents decode again on their next re-render.
     if s.docs.get(index).is_some_and(|st| st.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Smart(_)))) {
