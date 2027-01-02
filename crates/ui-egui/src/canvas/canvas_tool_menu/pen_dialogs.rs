@@ -125,15 +125,17 @@ pub(super) fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
 }
 
 /// Fill Path's Mode list (#29225): Edit › Fill's document mode list (with Threshold in Indexed Color and Bitmap) and
-/// Behind/Clear entries. Behind, Clear and Dissolve stay greyed while `path.fill` still fills like Normal for them.
+/// Behind/Clear entries. Behind and Clear stay greyed while `path.fill` still fills like Normal for them, and so does
+/// Dissolve outside Indexed Color and Bitmap documents, where `path.fill` already fills with it as Edit › Fill does.
 fn fill_mode(app: &PhotocraftApp) -> Param {
     let row = with_painting_modes(document_mode_param(app, tl!("Mode:"), true), false);
+    let dissolve_works = app.session.active().is_some_and(|st| photocraft_engine::fill_cmds::normal_is_threshold(st.doc.mode));
     let dissolve = BlendMode::Dissolve.key();
     let greyed: Vec<String> = BlendMode::LAYER_MODES
         .iter()
         .map(|m| m.key())
         .chain([BEHIND, CLEAR])
-        .filter(|k| *k == dissolve || !row.option_enabled(k))
+        .filter(|k| (*k == dissolve && !dissolve_works) || !row.option_enabled(k))
         .map(str::to_string)
         .collect();
     row.disabled_options(greyed)

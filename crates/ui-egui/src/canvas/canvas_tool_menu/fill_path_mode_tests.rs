@@ -1,6 +1,6 @@
 //! #29225: the Fill Path dialog has a Mode blend-mode dropdown above Opacity, reusing Edit › Fill's document mode
 //! rules and painting-mode entries, with Threshold first in Indexed Color and Bitmap documents. Behind, Clear and
-//! Dissolve stay greyed while `path.fill` still fills like Normal for them.
+//! Dissolve (outside Indexed Color and Bitmap documents) stay greyed while `path.fill` still fills like Normal for them.
 
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
@@ -169,6 +169,7 @@ fn mode_sits_above_opacity_with_reference_order_separators_and_normal_default() 
 #[test]
 fn greyed_entries_match_document_and_layer_type_and_cannot_be_chosen() {
     use BlendMode as B;
+    // Dissolve is greyed too, except in Indexed Color and Bitmap documents, where `path.fill` paints it.
     let always_greyed: &[&str] = &[B::Dissolve.key(), BEHIND, CLEAR];
     let rgb32_greyed: &[&str] = &[
         B::ColorBurn.key(),
@@ -234,13 +235,13 @@ fn greyed_entries_match_document_and_layer_type_and_cannot_be_chosen() {
             "indexed",
             json!({"width": 60, "height": 20, "mode": "rgb", "depth": 8, "background": "white"}),
             vec![("image.mode.indexedColor", json!({}))],
-            all_mode_keys().into_iter().filter(|k| *k != "normal").collect(),
+            all_mode_keys().into_iter().filter(|k| !matches!(*k, "normal" | "dissolve")).collect(),
         ),
         (
             "bitmap",
             json!({"width": 60, "height": 20, "mode": "bitmap", "depth": 1, "background": "white"}),
             vec![],
-            all_mode_keys().into_iter().filter(|k| !matches!(*k, "normal" | "darken" | "lighten")).collect(),
+            all_mode_keys().into_iter().filter(|k| !matches!(*k, "normal" | "dissolve" | "darken" | "lighten")).collect(),
         ),
         // Unmeasured document types keep today's behaviour (only Dissolve/Behind/Clear greyed).
         ("rgb 16", json!({"width": 60, "height": 20, "mode": "rgb", "depth": 16, "background": "transparent"}), vec![], always_greyed.to_vec()),
