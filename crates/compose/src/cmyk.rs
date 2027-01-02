@@ -579,8 +579,15 @@ fn composite_stack(layers: &[Layer], backdrop: &mut CmykBuffer, cx: &Ctx) {
     for (base, clipped) in clip_groups(layers) {
         if base.visible {
             composite_layer(base, clipped, backdrop, cx);
-            if let (LayerContent::Adjustment(_), Some(q)) = (&base.content, super::adjustment_quantum(cx.depth)) {
-                quantize_inks(&mut backdrop.px, q);
+            if let (LayerContent::Adjustment(adj), Some(q)) = (&base.content, super::adjustment_quantum(cx.depth)) {
+                // An inactive Color Lookup layer changes nothing, so it doesn't round the stored inks
+                // either (the result matches the layer hidden, #36298). Clipped layers may still change them.
+                let inactive = super::adjust::color_lookup_unapplied(adj, Some(cx.depth), ColorMode::Cmyk)
+                    && base.blend == BlendMode::Normal
+                    && !clipped.iter().any(|c| c.visible);
+                if !inactive {
+                    quantize_inks(&mut backdrop.px, q);
+                }
             }
         }
     }

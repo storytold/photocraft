@@ -90,3 +90,38 @@ fn cmyk_and_lab_8bit_flatten_with_color_lookup_stays_native_and_matches_hidden()
         );
     }
 }
+
+/// #36298: in a stack the native ink compositor can't take (a Multiply layer), an inactive Color Lookup
+/// layer must not round the stored inks either: the composite equals the one with the layer hidden.
+#[test]
+fn cmyk_8bit_blended_stack_with_color_lookup_matches_hidden() {
+    use photocraft_color::PixelFormat;
+    use photocraft_color::blend::BlendMode;
+    use photocraft_doc::{Document, Layer, LayerContent};
+    use photocraft_geom::Size;
+
+    let fmt = PixelFormat::CMYKA8;
+    let mut doc = Document::new("doc", Size::new(4, 4), ColorMode::Cmyk, SampleType::U8);
+    let layer = |name: &str, px: [f32; 5], blend: BlendMode, opacity: f32| {
+        let mut l = Layer::raster(name, fmt);
+        l.surface_mut().unwrap().fill_rect(doc.bounds(), &px);
+        l.blend = blend;
+        l.opacity = opacity;
+        l
+    };
+    let bottom = layer("Bottom", [0.0, 0.0, 0.0, 0.0, 1.0], BlendMode::Normal, 1.0);
+    let multiply = layer("Multiply", [3.0 / 255.0, 0.0, 0.0, 0.0, 1.0], BlendMode::Multiply, 0.55);
+    let top = layer("Top", [0.0, 0.0, 0.0, 0.0, 1.0], BlendMode::Normal, 0.7);
+    doc.layers.extend([bottom, multiply]);
+    let mut lookup = Layer { content: LayerContent::Adjustment(inverting()), ..Layer::raster("Lookup", fmt) };
+    lookup.visible = false;
+    doc.layers.push(lookup);
+    doc.layers.push(top);
+    assert!(crate::cmyk::supports(&doc));
+    let hidden = crate::cmyk::render_cmyk(&doc, doc.bounds()).unwrap();
+
+    doc.layers[2].visible = true;
+    assert!(crate::cmyk::supports(&doc));
+    let shown = crate::cmyk::render_cmyk(&doc, doc.bounds()).unwrap();
+    assert_eq!(shown.px, hidden.px, "an inactive Color Lookup layer must not change the stored inks");
+}
