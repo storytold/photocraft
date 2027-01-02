@@ -266,8 +266,10 @@ pub fn open_bytes_as(s: &mut Session, name: &str, bytes: &[u8], as_ext: Option<&
 /// The Import PDF answers in a command's params (`layers`, `page`, `resolution`, `crop`, `mode`,
 /// `depth`, `antiAlias`, `name`, `password`, `image`, `suppressWarnings`), or `None` when none
 /// are given, preserving the default PDF opening behavior.
-pub fn pdf_options(p: &Value) -> Result<Option<photocraft_io::pdf_import::PdfOpenOptions>> {
+pub fn pdf_options(p: &Value, cmd: &str) -> Result<Option<photocraft_io::pdf_import::PdfOpenOptions>> {
     use photocraft_io::pdf_import::{CropTo, PdfOpenOptions};
+
+    let bad = |msg: &str| EngineError::BadParams { cmd: cmd.into(), msg: msg.into() };
     // A key set to `null` counts as absent, as in the other format params (`tgaBits`).
     let get = |k: &str| p.get(k).filter(|v| !v.is_null());
     let keys = ["layers", "page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"];
@@ -280,26 +282,24 @@ pub fn pdf_options(p: &Value) -> Result<Option<photocraft_io::pdf_import::PdfOpe
             Some("auto") => photocraft_doc::PdfImportMode::Auto,
             Some("layers") => photocraft_doc::PdfImportMode::Layers,
             Some("render") => photocraft_doc::PdfImportMode::Render,
-            _ => return Err(EngineError::Other("layers: auto|layers|render".into())),
+            _ => return Err(bad("layers: auto|layers|render")),
         };
     }
+    let index = |v: &Value| v.as_u64().filter(|n| *n >= 1).and_then(|n| usize::try_from(n).ok());
     if let Some(v) = get("page") {
-        o.page = v.as_u64().filter(|n| *n >= 1).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| EngineError::Other("page: a page number from 1".into()))?;
+        o.page = index(v).ok_or_else(|| bad("page: a page number from 1"))?;
     }
     if let Some(v) = get("image") {
-        o.image = Some(
-            v.as_u64().filter(|n| *n >= 1).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| EngineError::Other("image: an image number from 1".into()))?,
-        );
+        o.image = Some(index(v).ok_or_else(|| bad("image: an image number from 1"))?);
     }
     if let Some(v) = get("resolution") {
-        let r = v.as_f64().filter(|r| r.is_finite() && *r > 0.0).ok_or_else(|| EngineError::Other("resolution: pixels per inch".into()))?;
+        let r = v.as_f64().filter(|r| r.is_finite() && *r > 0.0).ok_or_else(|| bad("resolution: pixels per inch"))?;
         // Clamped while still f64: a huge value would otherwise become an infinite f32, which
         // the importer replaces with the 300 ppi default instead of the maximum.
         o.resolution = r.clamp(f64::from(photocraft_io::pdf_import::MIN_RESOLUTION), f64::from(photocraft_io::pdf_import::MAX_RESOLUTION)) as f32;
     }
     if let Some(v) = get("crop") {
-        let c = v.as_str().and_then(CropTo::from_id).ok_or_else(|| EngineError::Other("crop: boundingBox|mediaBox|cropBox|bleedBox|trimBox|artBox".into()))?;
-        o.crop = c;
+        o.crop = v.as_str().and_then(CropTo::from_id).ok_or_else(|| bad("crop: boundingBox|mediaBox|cropBox|bleedBox|trimBox|artBox"))?;
     }
     if let Some(v) = get("mode") {
         o.mode = match v.as_str().map(str::to_ascii_lowercase).as_deref() {
@@ -307,24 +307,24 @@ pub fn pdf_options(p: &Value) -> Result<Option<photocraft_io::pdf_import::PdfOpe
             Some("gray" | "grayscale") => photocraft_doc::ColorMode::Grayscale,
             Some("cmyk") => photocraft_doc::ColorMode::Cmyk,
             Some("lab") => photocraft_doc::ColorMode::Lab,
-            _ => return Err(EngineError::Other("mode: rgb|gray|cmyk|lab".into())),
+            _ => return Err(bad("mode: rgb|gray|cmyk|lab")),
         };
     }
     if let Some(v) = get("depth") {
         o.depth = match v.as_u64() {
             Some(8) => photocraft_color::SampleType::U8,
             Some(16) => photocraft_color::SampleType::U16,
-            _ => return Err(EngineError::Other("depth: 8|16".into())),
+            _ => return Err(bad("depth: 8|16")),
         };
     }
     if let Some(v) = get("antiAlias") {
-        o.anti_alias = v.as_bool().ok_or_else(|| EngineError::Other("antiAlias: true|false".into()))?;
+        o.anti_alias = v.as_bool().ok_or_else(|| bad("antiAlias: true|false"))?;
     }
     if let Some(v) = get("suppressWarnings") {
-        o.suppress_warnings = v.as_bool().ok_or_else(|| EngineError::Other("suppressWarnings: true|false".into()))?;
+        o.suppress_warnings = v.as_bool().ok_or_else(|| bad("suppressWarnings: true|false"))?;
     }
     let text = |k: &str| -> Result<Option<String>> {
-        get(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| EngineError::Other(format!("{k}: a string")))).transpose()
+        get(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("{k}: a string") })).transpose()
     };
     o.name = text("name")?;
     o.password = text("password")?;
@@ -530,7 +530,7 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
     let raw_layout = raw_layout_param(p)?;
     // `depth` is a Photoshop Raw field too: the PDF answers are read only when the file is not
     // read as raw pixel bytes.
-    let pdf = if raw_layout.is_some() { None } else { pdf_options(p)? };
+    let pdf = if raw_layout.is_some() { None } else { pdf_options(p, "file.openAs")? };
     let bytes = read_file(&path)?;
     let document_fonts = crate::document_fonts::activate(std::path::Path::new(&path));
     let mut result = match raw_layout {
@@ -547,6 +547,11 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
+    }
+    if let Some(st) = s.active_mut()
+        && st.source_read_only
+    {
+        st.import_source_path = Some(path);
     }
     remember_batch_open(s);
     Ok(result)
@@ -832,7 +837,8 @@ impl PlaceInput {
         if !photocraft_io::imports_as_pdf(&self.name, bytes) {
             return Ok(());
         }
-        let Some(mut pdf) = pdf_options(&self.params)? else {
+        let cmd = if self.linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" };
+        let Some(mut pdf) = pdf_options(&self.params, cmd)? else {
             return Ok(());
         };
         if self.linked.is_some() && pdf.password.is_some() {

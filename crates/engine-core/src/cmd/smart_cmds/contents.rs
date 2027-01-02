@@ -916,14 +916,19 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     s.active = Some(parent);
     s.note_active_change();
     let r = s.edit("Update Smart Objects", |doc, _| {
-        // Undo can restore the original PDF identity after a projection was materialized.
-        let contents_id = match doc.layer(link.layer).map(|layer| &layer.content) {
-            Some(LayerContent::Smart(sm)) if sm.contents_id == link.original_contents_id && sm.pdf_selection() == link.pdf_import => link.original_contents_id,
-            _ => link.contents_id,
-        };
+        // Undo can restore the original PDF family after materialization, even if the layer
+        // that opened the editor was since removed. Only surviving instances owned by this
+        // editor can choose the family to update.
+        let layers = doc.walk();
+        let contents_id = layers
+            .iter()
+            .find_map(|(_, _, layer)| match &layer.content {
+                LayerContent::Smart(sm) if link.matches(doc.id, sm) => Some(sm.contents_id),
+                _ => None,
+            })
+            .ok_or_else(|| other("the smart object's instances were removed"))?;
         let mut has_other_projection = false;
-        let ids: Vec<LayerId> = doc
-            .walk()
+        let ids: Vec<LayerId> = layers
             .into_iter()
             .filter_map(|(_, _, layer)| match &layer.content {
                 LayerContent::Smart(sm) if sm.contents_id == contents_id && link.matches(doc.id, sm) => Some(layer.id),
@@ -934,9 +939,6 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
                 _ => None,
             })
             .collect();
-        if ids.is_empty() {
-            return Err(other("the smart object's instances were removed"));
-        }
         let materializes_projection = contents_id == link.original_contents_id && link.pdf_import.is_some();
         let detached_contents_id = (has_other_projection || materializes_projection).then(SmartContentsId::fresh);
         let new = [0.0, 0.0, f64::from(child.size.width), f64::from(child.size.height)];

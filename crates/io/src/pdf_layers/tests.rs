@@ -49,6 +49,47 @@ fn preserved(blocks: &[u8], depth: u16, profile: Option<&[u8]>, resources: &str,
     pdf(&objects)
 }
 
+/// Combines generated preserved and ordinary pages without decoding or importing their appearance.
+/// Every page is three by two points; `None` paints green, while preserved pages paint nothing.
+#[cfg(not(target_arch = "wasm32"))]
+fn multipage(pages: &[Option<&[u8]>]) -> Vec<u8> {
+    multipage_with_depth(pages, 8)
+}
+
+/// Changes the private composite depth without changing the generated page tree.
+#[cfg(not(target_arch = "wasm32"))]
+fn multipage_with_depth(pages: &[Option<&[u8]>], depth: u16) -> Vec<u8> {
+    let kids = (0..pages.len()).map(|index| format!("{} 0 R", 3 + index * 5)).collect::<Vec<_>>().join(" ");
+    let mut objects = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes()];
+    for (index, blocks) in pages.iter().enumerate() {
+        let id = 3 + index * 5;
+        let metadata = if blocks.is_some() { format!("/PieceInfo << /AdobePhotoshop << /Private {} 0 R >> >>", id + 1) } else { String::new() };
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 2] /Resources << >> /Contents {} 0 R {metadata} >>", id + 4).into_bytes());
+        objects.push(format!("<< /StandardImageFileData {} 0 R /CompositeImage {} 0 R >>", id + 2, id + 3).into_bytes());
+        objects.push(stream(blocks.unwrap_or(&[]), ""));
+        objects.push(stream(&[], &format!("/Type /XObject /Subtype /Image /Width 3 /Height 2 /BitsPerComponent {depth} /ColorSpace /DeviceRGB")));
+        objects.push(stream(if blocks.is_some() { b"" } else { b"0 1 0 rg 0 0 3 2 re f" }, ""));
+    }
+    pdf(&objects)
+}
+
+/// Opens artboards without the dialog's single-page projection.
+#[cfg(not(target_arch = "wasm32"))]
+fn artboard_options(range: Option<(u32, u32)>) -> ImportOptions {
+    ImportOptions { pdf_pages: range, pdf_dpi: 72.0, ..Default::default() }
+}
+
+/// Checks editable page content in document coordinates, not merely the number of page groups.
+#[cfg(not(target_arch = "wasm32"))]
+fn authored_artboard(document: &Document, index: usize, page: usize, x: i32, expected: &[u8]) {
+    let layer = &document.layers[index];
+    assert_eq!(layer.name, format!("Page {page}"));
+    let photocraft_doc::LayerContent::Group(group) = &layer.content else { panic!("page must be an artboard") };
+    assert_eq!(group.artboard.as_ref().unwrap().rect, Rect::new(x, 0, x + 3, 2));
+    assert_eq!(group.children[0].name, "Authored layer");
+    assert_eq!(group.children[0].surface().unwrap().to_interleaved(Rect::new(x, 0, x + 3, 2)), expected);
+}
+
 /// Creates a one-point green page without Photoshop preservation metadata.
 fn ordinary() -> Vec<u8> {
     ordinary_with_page_metadata("")
@@ -106,6 +147,273 @@ fn preserved_layers_keep_pixels_and_depth_in_auto_and_layers_modes() {
             assert_eq!(imported.document.layers[0].surface().unwrap().to_interleaved(Rect::new(0, 0, 3, 2)), expected);
         }
     }
+}
+
+/// Recovering the first page must not return early or flatten subsequent preserved pages.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_recover_first_and_later_preservation_with_rendered_pages_between() {
+    let original = source(SampleType::U8);
+    let expected = original.layers[0].surface().unwrap().to_interleaved(original.bounds());
+    let tagged = blocks(&original);
+    let bytes = multipage(&[Some(&tagged), None, Some(&tagged)]);
+    for opts in [ImportOptions::default(), artboard_options(None)] {
+        let imported = crate::import_with_options("pages.pdf", &bytes, &opts).unwrap();
+        assert!(imported.source_read_only);
+        assert!(!imported.preview_only);
+        assert_eq!(imported.document.size, Size::new(169, 2));
+        authored_artboard(&imported.document, 0, 1, 0, &expected);
+        authored_artboard(&imported.document, 2, 3, 166, &expected);
+        let rendered = &imported.document.layers[1].children().unwrap()[0];
+        assert_eq!(rendered.surface().unwrap().pixel(83, 0), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(rendered.surface().unwrap().pixel(0, 0), [0.0; 4]);
+    }
+}
+
+/// Later preservation is inspected even when the first page is ordinary.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_recover_later_preserved_layers_without_rasterizing_them() {
+    let original = source(SampleType::U8);
+    let expected = original.layers[0].surface().unwrap().to_interleaved(original.bounds());
+    let tagged = blocks(&original);
+    let bytes = multipage(&[None, Some(&tagged)]);
+    let imported = crate::import_with_options("later.pdf", &bytes, &artboard_options(None)).unwrap();
+    assert_eq!(imported.document.size, Size::new(86, 2));
+    authored_artboard(&imported.document, 1, 2, 83, &expected);
+    assert_eq!(imported.document.layers[1].children().unwrap()[0].surface().unwrap().pixel(0, 0), [0.0; 4]);
+}
+
+/// Higher-depth private layers keep their encoded samples even when ordinary pages precede them.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_preserve_native_sample_depth_in_mixed_imports() {
+    for (sample, depth) in [(SampleType::U16, 16), (SampleType::F32, 32)] {
+        let original = source(sample);
+        let expected = original.layers[0].surface().unwrap().to_interleaved(original.bounds());
+        let tagged = blocks(&original);
+        let bytes = multipage_with_depth(&[None, Some(&tagged)], depth);
+        let imported = crate::import_with_options("depth.pdf", &bytes, &artboard_options(None)).unwrap();
+        assert_eq!(imported.document.depth, sample);
+        authored_artboard(&imported.document, 1, 2, 83, &expected);
+        assert_eq!(imported.document.layers[0].children().unwrap()[0].surface().unwrap().format().sample, sample);
+    }
+}
+
+/// Corruption in any selected page is terminal, independent of earlier preservation or rendering.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_reject_corrupt_later_preservation() {
+    let tagged = blocks(&source(SampleType::U8));
+    let corrupt = b"8BIMLayr\0\0\0\x10";
+    for first in [None, Some(tagged.as_slice())] {
+        let bytes = multipage(&[first, Some(corrupt)]);
+        assert!(
+            matches!(crate::import_with_options("corrupt-later.pdf", &bytes, &artboard_options(None)), Err(IoError::Pdf(message)) if message.contains("corrupt or unsupported"))
+        );
+    }
+}
+
+/// Ranges recover all selected pages and ignore corruption outside the range; one page stays native.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_preservation_honors_ranges_and_single_page_selection() {
+    let original = source(SampleType::U8);
+    let expected = original.layers[0].surface().unwrap().to_interleaved(original.bounds());
+    let tagged = blocks(&original);
+    let corrupt = b"8BIMLayr\0\0\0\x10";
+    let bytes = multipage(&[Some(corrupt), Some(&tagged), Some(&tagged), Some(corrupt)]);
+    let imported = crate::import_with_options("range.pdf", &bytes, &artboard_options(Some((2, 3)))).unwrap();
+    assert_eq!(imported.document.size, Size::new(86, 2));
+    authored_artboard(&imported.document, 0, 2, 0, &expected);
+    authored_artboard(&imported.document, 1, 3, 83, &expected);
+    assert!(imported.warnings.iter().any(|warning| warning.contains("imported pages 2-3")));
+    let single = crate::import_with_options("range.pdf", &bytes, &artboard_options(Some((3, 3)))).unwrap();
+    assert_eq!(single.document.layers[0].name, "Authored layer");
+    assert_eq!(single.document.size, original.size);
+    assert!(single.warnings.iter().any(|warning| warning.contains("imported pages 3-3")));
+    assert!(matches!(crate::import_with_options("range.pdf", &bytes, &artboard_options(Some((3, 0)))), Err(IoError::Pdf(_))));
+}
+
+/// The existing sixteen-page cap applies before preservation decoding, including ranged imports.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_preservation_respects_the_page_cap_before_decoding() {
+    let original = source(SampleType::U8);
+    let expected = original.layers[0].surface().unwrap().to_interleaved(original.bounds());
+    let tagged = blocks(&original);
+    let mut pages = vec![Some(tagged.as_slice()); 16];
+    pages.push(Some(b"8BIMLayr\0\0\0\x10"));
+    let bytes = multipage(&pages);
+    let imported = crate::import_with_options("capped.pdf", &bytes, &artboard_options(Some((1, 0)))).unwrap();
+    authored_artboard(&imported.document, 15, 16, 15 * 83, &expected);
+    assert_eq!(imported.document.size, Size::new(16 * 3 + 15 * 80, 2));
+    assert!(imported.warnings.iter().any(|warning| warning.contains("imported pages 1-16 (the page limit is 16)")));
+}
+
+/// Translation keeps masks and vector geometry editable, including after a PSD round trip.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_translate_preserved_masks_shapes_and_text() {
+    use photocraft_doc::{LayerContent, LayerMask, ShapeLayer, TextLayer};
+    use photocraft_geom::Affine;
+
+    let mut original = source(SampleType::U8);
+    let mut mask = LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(1, 0, 3, 2), &[1.0]);
+    original.layers[0].mask = Some(mask);
+    original.layers.push(Layer::new(
+        "Editable shape",
+        LayerContent::Shape(ShapeLayer {
+            path: photocraft_vector::shapes::rect(1.0, 0.0, 2.0, 1.0),
+            fill: Some(photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
+            ..Default::default()
+        }),
+    ));
+    original.layers.push(Layer::new(
+        "Editable text",
+        LayerContent::Text(TextLayer { text: "A".into(), size_pt: 1.0, transform: Affine::translate(1.0, 1.0), ..Default::default() }),
+    ));
+    let tagged = blocks(&original);
+    let bytes = multipage(&[None, Some(&tagged)]);
+    let imported = crate::import_with_options("geometry.pdf", &bytes, &artboard_options(None)).unwrap();
+    let children = imported.document.layers[1].children().unwrap();
+    assert_eq!(children[0].mask.as_ref().unwrap().surface.pixel(84, 0)[0], 1.0);
+    assert_eq!(children[0].mask.as_ref().unwrap().surface.pixel(1, 0)[0], 0.0);
+    let LayerContent::Shape(shape) = &children[1].content else { panic!("shape must stay editable") };
+    let (x0, y0, x1, y1) = shape.path.control_bounds().unwrap();
+    assert!((x0 - 84.0).abs() < 1e-5 && y0.abs() < 1e-5 && (x1 - 86.0).abs() < 1e-5 && (y1 - 1.0).abs() < 1e-5);
+    let LayerContent::Text(text) = &children[2].content else { panic!("text must stay editable") };
+    assert_eq!(text.transform.m[4], 84.0);
+    let exported = crate::document_to_psd(&imported.document).unwrap();
+    let (round_trip, _, _, _) = crate::psd_import::psd_to_document_owned(exported, &Interrupt::NONE, None, true).unwrap();
+    let text = round_trip.layers[1]
+        .children()
+        .unwrap()
+        .iter()
+        .find_map(|layer| match &layer.content {
+            LayerContent::Text(text) => Some(text),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text.transform.m[4], 84.0, "the preserved TySh must move with the editable text");
+}
+
+/// Pattern resources from every page are retained rather than accidentally using the first page's.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_keep_each_pages_pattern_resources() {
+    use photocraft_doc::{Fill, LayerContent, Pattern};
+    use photocraft_raster::Surface;
+
+    let mut pages = Vec::new();
+    for (name, color) in [("red", [1.0, 0.0, 0.0, 1.0]), ("blue", [0.0, 0.0, 1.0, 1.0])] {
+        let mut document = source(SampleType::U8);
+        let mut surface = Surface::new(document.pixel_format());
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &color);
+        let pattern = Pattern::new(name, surface, 1, 1);
+        document.layers.push(Layer::new(
+            "Editable pattern",
+            LayerContent::Fill(Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) }),
+        ));
+        document.patterns.push(pattern);
+        pages.push(blocks(&document));
+    }
+    let bytes = multipage(&[Some(&pages[0]), Some(&pages[1])]);
+    let imported = crate::import_with_options("patterns.pdf", &bytes, &artboard_options(None)).unwrap();
+    let image = photocraft_compose::flatten(&imported.document);
+    assert_eq!(image.px[0], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(image.px[83], [0.0, 0.0, 1.0, 1.0]);
+    assert!(matches!(imported.document.layers[1].children().unwrap()[1].content, LayerContent::Fill(Fill::Pattern { .. })));
+}
+
+/// A cumulative allowance must reject the second page even when either page fits on its own.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_charge_preserved_pages_to_one_pixel_allowance() {
+    let tagged = blocks(&source(SampleType::U8));
+    let bytes = multipage(&[Some(&tagged), Some(&tagged)]);
+    let pdf = crate::pdf_import::load(&bytes, None).unwrap();
+    let mut estimate = crate::psd_budget::PsdMemoryEstimate::default();
+    let opts = artboard_options(None);
+    let snapshot = crate::memory::MemorySnapshot { available_ram: Some(12 << 30), swap_free: None, commit_headroom: None };
+    crate::memory::with_mock_memory(snapshot, || {
+        import_artboard_page("first", &pdf.pages()[0], &opts, &Interrupt::NONE, &mut estimate).unwrap();
+        let limited = ImportOptions { psd_max_pixel_bytes: estimate.total_bytes, ..opts };
+        assert!(
+            matches!(crate::import_with_options("budget.pdf", &bytes, &limited), Err(IoError::PsdImportBudget { required, limit, .. }) if required > limit)
+        );
+        assert!(!crate::psd_gate::is_holding_admission());
+    });
+}
+
+/// A nested multi-page recovery spends the cumulative peak once, not again for every page.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_nested_admission_charges_only_the_increase_in_peak() {
+    let tagged = blocks(&source(SampleType::U8));
+    let bytes = multipage(&[Some(&tagged), Some(&tagged)]);
+    let pdf = crate::pdf_import::load(&bytes, None).unwrap();
+    let opts = artboard_options(None);
+    let mut estimate = crate::psd_budget::PsdMemoryEstimate::default();
+    let snapshot = crate::memory::MemorySnapshot { available_ram: Some(12 << 30), swap_free: None, commit_headroom: None };
+    crate::memory::with_mock_memory(snapshot, || {
+        for page in pdf.pages().iter() {
+            import_artboard_page("page", page, &opts, &Interrupt::NONE, &mut estimate).unwrap();
+        }
+        let outer = crate::psd_gate::acquire_decode_admission(&Interrupt::NONE).unwrap();
+        crate::psd_gate::set_active_attempt_budget(estimate.total_bytes);
+        let imported = crate::import_with_options("nested.pdf", &bytes, &opts).unwrap();
+        assert_eq!(imported.document.size, Size::new(86, 2));
+        assert_eq!(crate::psd_gate::active_attempt_remaining(), Some(0));
+        drop(outer);
+        assert!(!crate::psd_gate::is_holding_admission());
+    });
+}
+
+/// Rendering a companion page still observes the caller's flat-pixel limit.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_mixed_imports_honor_the_flat_pixel_allowance() {
+    let tagged = blocks(&source(SampleType::U8));
+    let bytes = multipage(&[Some(&tagged), None]);
+    let opts = ImportOptions { flat_max_pixel_bytes: 1, ..artboard_options(None) };
+    assert!(matches!(crate::import_with_options("limited.pdf", &bytes, &opts), Err(IoError::Unsupported(message)) if message.contains("pixel memory")));
+    assert!(!crate::psd_gate::is_holding_admission());
+}
+
+/// Unsupported preserved geometry fails explicitly rather than rendering or misplacing that page.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_refuse_rotated_preservation_without_flattening() {
+    let tagged = blocks(&source(SampleType::U8));
+    let bytes = multipage(&[None, Some(&tagged)]);
+    let mut pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let second = pdf.get_pages()[&2];
+    pdf.get_object_mut(second).unwrap().as_dict_mut().unwrap().set("Rotate", 90);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+    assert!(
+        matches!(crate::import_with_options("rotated.pdf", &bytes, &artboard_options(None)), Err(IoError::Pdf(message)) if message.contains("rotated preserved pages"))
+    );
+    let single = crate::import_with_options("rotated.pdf", &bytes, &artboard_options(Some((2, 2)))).unwrap();
+    assert_eq!(single.document.layers[0].name, "Authored layer", "single-page recovery retains its established behavior");
+}
+
+/// A huge ordinary companion cannot bypass renderer or union bounds because another page has layers.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_mixed_imports_keep_the_document_pixel_limit() {
+    let tagged = blocks(&source(SampleType::U8));
+    let bytes = multipage(&[None, Some(&tagged)]);
+    let mut pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let first = pdf.get_pages()[&1];
+    pdf.get_object_mut(first).unwrap().as_dict_mut().unwrap().set("MediaBox", lopdf::Object::Array(vec![0.into(), 0.into(), 300_000_000.into(), 1.into()]));
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+    assert!(
+        matches!(crate::import_with_options("huge.pdf", &bytes, &artboard_options(None)), Err(IoError::Pdf(message)) if message.contains("document pixel limit"))
+    );
 }
 
 /// A page whose visible appearance is only its composite must still open its preserved layers,
@@ -287,19 +595,17 @@ fn input_page_and_size_errors_are_not_preservation_corruption() {
     for page in [0, 2] {
         assert!(matches!(layered_result("page.pdf", &bytes, page, None, &Interrupt::NONE), Err(LayeredPdfError::Pdf(_))));
     }
-    assert!(matches!(validate_pdf_size_len(MAX_PDF_BYTES + 1, PdfImportMode::Layers), Err(LayeredPdfError::Pdf(_))));
+    assert!(matches!(validate_pdf_size_len(MAX_PDF_BYTES + 1), Err(LayeredPdfError::Pdf(_))));
     assert!(matches!(layered_result("cancelled.pdf", &bytes, 1, None, &Interrupt::new(&|| true, &|_| {})), Err(LayeredPdfError::Cancelled)));
 }
 
-/// Enforces the source byte cap at the boundary for preservation modes without restricting explicit rendering.
+/// Render uses the same reader, so changing modes cannot recover an oversized input.
 #[test]
-fn source_pdf_size_limit_applies_only_to_preservation_modes() {
-    for mode in [PdfImportMode::Auto, PdfImportMode::Layers] {
-        assert!(validate_pdf_size_len(MAX_PDF_BYTES, mode).is_ok());
-        assert!(matches!(validate_pdf_size_len(MAX_PDF_BYTES + 1, mode), Err(LayeredPdfError::Pdf(_))));
-    }
-    for len in [MAX_PDF_BYTES, MAX_PDF_BYTES + 1, usize::MAX] {
-        assert!(validate_pdf_size_len(len, PdfImportMode::Render).is_ok());
+fn source_pdf_size_limit_does_not_suggest_rendering() {
+    assert!(validate_pdf_size_len(MAX_PDF_BYTES).is_ok());
+    for len in [MAX_PDF_BYTES + 1, usize::MAX] {
+        let error = validate_pdf_size_len(len).unwrap_err().into_io().to_string();
+        assert!(error.contains("MiB") && !error.to_lowercase().contains("render"), "{error}");
     }
 }
 

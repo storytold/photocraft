@@ -2,10 +2,10 @@
 //! importer when no options are given): craft-pdf (a Rust PDF reader and renderer built on
 //! Hayro) rasterizes the selected pages into artboards unless a saved flat PDF reopens directly.
 //!
-//! Raster pages only: editable text and vector import would need craft-pdf's `interpret`
-//! device and is not part of this importer. The renderer's hard output bounds (8192 px per
-//! side and 64M px per page) and a document-wide strip budget are respected by lowering the
-//! effective DPI, so each page keeps its physical size: pixels / resolution * 72 pt.
+//! Photoshop-preserved pages keep their editable layers; other selected pages are rendered.
+//! The renderer's hard output bounds (8192 px per side and 64M px per page) and a document-wide
+//! strip budget are respected by lowering the effective DPI. Preserved pixels are never
+//! resampled: mixed imports render at their pixel scale or report an unsupported combination.
 //!
 //! The renderer is pure Rust and runs on every desktop platform: no shared library is loaded
 //! or shipped, and a malformed file is reported as an error rather than taking the process down.
@@ -30,9 +30,11 @@ use photocraft_raster::Surface;
 #[cfg(target_arch = "wasm32")]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    crate::pdf_layers::validate_pdf_size_len(bytes.len(), photocraft_doc::PdfImportMode::Auto).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
     let pdf = super::load(bytes, None)?;
-    let page_number = opts.pdf_pages.map_or(1, |(first, _)| first.max(1)) as usize;
+    let (page_number, last) = selected_pages(pdf.pages().len(), opts)?;
+    if page_number != last {
+        return Err(IoError::Unsupported("Importing several PDF artboards needs the desktop build; select one page to recover its editable layers".into()));
+    }
     let page = super::page_of(&pdf, page_number)?;
     match crate::pdf_layers::import_page(&super::page_name(name, None, page_number, pdf.pages().len()), page, opts, ctl) {
         Ok(result) => Ok(result),
@@ -68,33 +70,30 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
 
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let requested = if opts.pdf_dpi.is_finite() && opts.pdf_dpi > 0.0 { f64::from(opts.pdf_dpi) } else { 300.0 };
-    // Auto preserves tagged layers before any appearance-based shortcut or raster decoding.
-    crate::pdf_layers::validate_pdf_size_len(bytes.len(), photocraft_doc::PdfImportMode::Auto).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
     // Placement without page options must report the same password request as a page open.
     let pdf = super::load(bytes, None)?;
     let total = pdf.pages().len();
-    if total == 0 {
-        return Err(IoError::Unsupported("PDF has no pages".into()));
-    }
-    let (first, last) = match opts.pdf_pages {
-        Some((a, b)) => {
-            let a = a.max(1);
-            let b = if b == 0 { u32::MAX } else { b.max(a) };
-            if u64::from(a) > total as u64 {
-                return Err(IoError::Unsupported(format!("PDF page range starts at {a}, but the PDF has {total} pages")));
-            }
-            ((a as usize).min(total), (b as usize).min(total))
-        }
-        None => (1, total),
-    };
-    match crate::pdf_layers::import_page(&super::page_name(name, None, first, total), &pdf.pages()[first - 1], opts, ctl) {
-        Ok(result) => return Ok(result),
-        Err(crate::pdf_layers::LayeredPdfError::Absent) => {}
-        Err(error) => return Err(error.into_io()),
-    }
+    let (first, last) = selected_pages(total, opts)?;
     let page_count = last - first + 1;
     let count = page_count.min(MAX_PAGES);
     let budget = if opts.flat_max_pixel_bytes > 0 { opts.flat_max_pixel_bytes } else { DEFAULT_MAX_PIXEL_BYTES };
+    let mut warnings = Vec::new();
+    if first > 1 || last < total || count < page_count {
+        let shown_last = first + count - 1;
+        let reason = if count < page_count { " (the page limit is 16)" } else { "" };
+        warnings.push(format!("PDF has {total} pages; imported pages {first}-{shown_last}{reason}"));
+    }
+    // Keep the ordinary one-page preservation path intact (native size, depth and resources).
+    if count == 1 {
+        match crate::pdf_layers::import_page(&super::page_name(name, None, first, total), &pdf.pages()[first - 1], opts, ctl) {
+            Ok(mut result) => {
+                result.warnings.extend(warnings);
+                return Ok(result);
+            }
+            Err(crate::pdf_layers::LayeredPdfError::Absent) => {}
+            Err(error) => return Err(error.into_io()),
+        }
+    }
     if opts.pdf_own_flat
         && !opts.pdf_editable
         && opts.pdf_pages.is_none()
@@ -102,6 +101,23 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         && let Some(result) = super::own_flat::decode(super::file_name_of(name), flat, budget, ctl)?
     {
         return Ok(result);
+    }
+    // Probe every selected page, never only the first. Corrupt later preservation is terminal,
+    // and pages outside the selected range or page cap are deliberately not decoded.
+    let mut preserved = Vec::with_capacity(count);
+    let mut layered_budget = crate::psd_budget::PsdMemoryEstimate::default();
+    for index in 0..count {
+        let page_number = first + index;
+        let recovered = if count > 1 {
+            match crate::pdf_layers::import_artboard_page(name, &pdf.pages()[page_number - 1], opts, ctl, &mut layered_budget) {
+                Ok(result) => Some(result),
+                Err(crate::pdf_layers::LayeredPdfError::Absent) => None,
+                Err(error) => return Err(error.into_io()),
+            }
+        } else {
+            None
+        };
+        preserved.push(recovered);
     }
 
     // Page sizes in points first: the effective DPI must fit the renderer's bounds without
@@ -116,31 +132,85 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         sizes.push((f64::from(width), f64::from(height)));
         ctl.check().map_err(|_| IoError::Cancelled)?;
     }
-    let dpi = effective_dpi(requested, &sizes, u64::from(raster::MAX_SIDE), raster::MAX_PIXELS, MAX_UNION_PIXELS);
+    let has_rendered = preserved.iter().any(Option::is_none);
+    let template = preserved.iter().flatten().next().map(|result| &result.document);
+    let dpi = if let Some(template) = template {
+        let index = preserved.iter().position(Option::is_some).unwrap_or(0);
+        let dpi = f64::from(template.size.width) / sizes[index].0 * 72.0;
+        for (index, result) in preserved.iter().enumerate() {
+            if let Some(result) = result {
+                validate_preserved_geometry(&pdf.pages()[first - 1 + index], &result.document, sizes[index], dpi, first + index)?;
+                if result.document.mode != template.mode
+                    || result.document.depth != template.depth
+                    || result.document.icc_profile != template.icc_profile
+                    || result.document.resolution_dpi != template.resolution_dpi
+                    || result.document.global_light != template.global_light
+                    || result.document.text_styles != template.text_styles
+                {
+                    return Err(preservation_merge_error(first + index, "the pages have different colour, resolution, light or text-style settings"));
+                }
+            }
+        }
+        if has_rendered
+            && (template.mode != ColorMode::Rgb
+                || template.icc_profile.as_deref().is_some_and(|profile| profile.as_slice() != craft_cms::Builtin::Srgb.profile().to_bytes().as_slice()))
+        {
+            return Err(preservation_merge_error(first + index, "rendered pages cannot be combined with this preserved colour space"));
+        }
+        dpi
+    } else {
+        effective_dpi(requested, &sizes, u64::from(raster::MAX_SIDE), raster::MAX_PIXELS, MAX_UNION_PIXELS)
+    };
+    let depth = template.map_or(SampleType::U8, |document| document.depth);
 
     let mut doc_width: u64 = 0;
     let mut doc_height: u64 = 0;
+    let mut union_pixels: u64 = 0;
     let mut retained: u64 = 0;
     for (index, &(width_pt, height_pt)) in sizes.iter().enumerate() {
         let width = page_pixels(width_pt, dpi);
         let height = page_pixels(height_pt, dpi);
         doc_width = doc_width.saturating_add(u64::from(width)).saturating_add(if index + 1 < count { u64::from(GAP) } else { 0 });
         doc_height = doc_height.max(u64::from(height));
-        let tiles_x = (u64::from(width)).div_ceil(256);
-        let tiles_y = (u64::from(height)).div_ceil(256);
-        retained = retained.saturating_add(tiles_x.saturating_mul(tiles_y).saturating_mul(256 * 256 * 4));
+        union_pixels = union_pixels.saturating_add(u64::from(width).saturating_mul(u64::from(height)));
+        if union_pixels > MAX_UNION_PIXELS {
+            return Err(preservation_merge_error(first + index, "the selected artboards exceed the document pixel limit at their preserved pixel scale"));
+        }
+        if preserved[index].is_none() {
+            if width > raster::MAX_SIDE || height > raster::MAX_SIDE || u64::from(width) * u64::from(height) > raster::MAX_PIXELS {
+                return Err(preservation_merge_error(first + index, "rendering this page at the preserved pages' pixel scale exceeds the render limits"));
+            }
+            // A strip position can split each local tile across two destination columns.
+            let rect = Rect::from_xywh(255, 0, width, height);
+            retained = retained.saturating_add(photocraft_raster::tile_storage_bytes(rect, &PixelFormat::new(ColorMode::Rgb, depth, true)));
+        }
     }
     if doc_width == 0 || doc_height == 0 {
         return Err(IoError::Unsupported("PDF pages have no area".into()));
     }
-    if doc_width > u64::from(u32::MAX) || doc_height > u64::from(u32::MAX) {
+    if doc_width > i32::MAX as u64 || doc_height > i32::MAX as u64 {
         return Err(IoError::Unsupported("PDF import is too large at this DPI; lower the import DPI".into()));
     }
     // Retained tiles plus the converting page's raster (4 B/px); the f32 conversion runs in
     // 256-row bands, so it adds only a constant-sized buffer rather than a second full page.
-    let max_page = sizes.iter().map(|&(w, h)| u64::from(page_pixels(w, dpi)) * u64::from(page_pixels(h, dpi))).max().unwrap_or(0);
-    let estimate = retained.saturating_add(max_page.saturating_mul(4));
-    if estimate > budget {
+    let render_workspace = sizes
+        .iter()
+        .zip(&preserved)
+        .filter(|(_, recovered)| recovered.is_none())
+        .map(|(&(w, h), _)| {
+            let width = u64::from(page_pixels(w, dpi));
+            let height = u64::from(page_pixels(h, dpi));
+            width.saturating_mul(height).saturating_mul(4).saturating_add(width.saturating_mul(height.min(256)).saturating_mul(16))
+        })
+        .max()
+        .unwrap_or(0);
+    let previous_total = layered_budget.total_bytes;
+    layered_budget.retained_bytes = layered_budget.retained_bytes.saturating_add(retained);
+    layered_budget.tile_bytes = layered_budget.tile_bytes.saturating_add(retained);
+    layered_budget.workspace_bytes = layered_budget.workspace_bytes.max(render_workspace);
+    layered_budget.total_bytes = layered_budget.retained_bytes.saturating_add(layered_budget.workspace_bytes);
+    let estimate = layered_budget.total_bytes;
+    if has_rendered && estimate > budget {
         return Err(IoError::Unsupported(format!(
             "PDF import needs about {} MB of pixel memory; the limit is {} MB (lower the import DPI)",
             estimate >> 20,
@@ -148,18 +218,20 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         )));
     }
 
-    let mut warnings = Vec::new();
-    if first > 1 || last < total || count < page_count {
-        let shown_last = first + count - 1;
-        let reason = if count < page_count { " (the page limit is 16)" } else { "" };
-        warnings.push(format!("PDF has {total} pages; imported pages {first}-{shown_last}{reason}"));
-    }
-    if dpi + 0.5 < requested {
-        warnings.push(format!("PDF was rendered at {:.0} dpi to fit the import limits", dpi.max(1.0)));
+    let _admission = if template.is_some() { Some(crate::pdf_layers::admit_artboard_budget(&layered_budget, previous_total, opts, ctl)?) } else { None };
+    if has_rendered && (dpi - requested).abs() > 0.5 {
+        let reason = if template.is_some() { "keep the preserved layers' pixel scale" } else { "fit the import limits" };
+        warnings.push(format!("PDF was rendered at {:.0} dpi to {reason}", dpi.max(1.0)));
     }
 
-    let mut doc = Document::new(super::page_name(name, None, 1, 1), Size::new(doc_width as u32, doc_height as u32), ColorMode::Rgb, SampleType::U8);
-    doc.resolution_dpi = dpi as f32;
+    let mode = template.map_or(ColorMode::Rgb, |document| document.mode);
+    let mut doc = Document::new(super::page_name(name, None, 1, 1), Size::new(doc_width as u32, doc_height as u32), mode, depth);
+    doc.resolution_dpi = template.map_or(dpi as f32, |document| document.resolution_dpi);
+    if let Some(template) = template {
+        doc.icc_profile = template.icc_profile.clone();
+        doc.global_light = template.global_light;
+        doc.text_styles = template.text_styles.clone();
+    }
     #[cfg(feature = "pdf-editable")]
     let mut editable_text = false;
     let mut x: u32 = 0;
@@ -169,12 +241,14 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         let page = &pdf.pages()[page_number - 1];
         let width = page_pixels(width_pt, dpi);
         let height = page_pixels(height_pt, dpi);
-        // The DPI solve keeps these inside the renderer's bounds; re-check rather than panic if
-        // rounding on an edge moves one pixel past them.
-        if width > raster::MAX_SIDE || height > raster::MAX_SIDE || u64::from(width) * u64::from(height) > raster::MAX_PIXELS {
-            return Err(IoError::Unsupported(format!("PDF page {page_number} is too large at {dpi:.0} dpi; lower the import DPI")));
-        }
         let rect = Rect::new(x as i32, 0, (x + width) as i32, height as i32);
+        if let Some(mut recovered) = preserved[index].take() {
+            merge_preserved_page(&mut doc, &mut recovered.document, rect, page_number, &mut warnings, ctl)?;
+            warnings.extend(recovered.warnings.into_iter().map(|warning| format!("PDF page {page_number}: {warning}")));
+            x = x.saturating_add(width).saturating_add(GAP);
+            ctl.progress((index + 1) as f32 / count as f32);
+            continue;
+        }
         #[cfg(feature = "pdf-editable")]
         if opts.pdf_editable {
             match crate::pdf_editable::page(page, rect, ctl) {
@@ -220,7 +294,7 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         super::render_warnings(&mut warnings, page_number, rendered.diagnostics);
         ctl.check().map_err(|_| IoError::Cancelled)?;
 
-        let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, depth, true));
         let bytes = rendered.bytes();
         // Convert and write in row bands: the f32 buffer stays bounded instead of a second
         // 16-bytes-per-pixel copy of the whole page, and cancellation is polled per band.
@@ -228,7 +302,7 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         let row_bytes = width as usize * 4;
         let band_bytes = row_bytes.saturating_mul(BAND_ROWS);
         let mut data: Vec<f32> = Vec::new();
-        if data.try_reserve_exact(band_bytes).is_err() {
+        if data.try_reserve_exact(band_bytes.min(bytes.len())).is_err() {
             return Err(IoError::Unsupported(format!("PDF page {page_number} needs more memory than is available")));
         }
         for (band, rows) in bytes.chunks(band_bytes).enumerate() {
@@ -251,6 +325,329 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
     }
 
     Ok(ImportResult { warnings, document: doc, source_read_only: true, preview_only: false })
+}
+
+/// Validates the one-based artboard range before either preservation or appearance decoding.
+fn selected_pages(total: usize, opts: &ImportOptions) -> Result<(usize, usize), IoError> {
+    if total == 0 {
+        return Err(IoError::Unsupported("PDF has no pages".into()));
+    }
+    let Some((first, last)) = opts.pdf_pages else {
+        return Ok((1, total));
+    };
+    let first = first.max(1) as usize;
+    if first > total {
+        return Err(IoError::Unsupported(format!("PDF page range starts at {first}, but the PDF has {total} pages")));
+    }
+    let last = if last == 0 { total } else { (last as usize).max(first).min(total) };
+    Ok((first, last))
+}
+
+/// A combination that cannot retain the pages' native editable appearance must fail, not flatten.
+#[cfg(not(target_arch = "wasm32"))]
+fn preservation_merge_error(page: usize, reason: &str) -> IoError {
+    IoError::Pdf(format!("PDF page {page}: {reason}; select this page alone to recover its editable layers, or choose PDF render mode"))
+}
+
+/// Preserved canvases must share one pixel scale; crop/rotation would require a lossless canvas
+/// transform, not the renderer's scale-down or an assumed mapping from arbitrary PDF content.
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_preserved_geometry(
+    page: &craft_pdf::syntax::page::Page<'_>,
+    document: &Document,
+    points: (f64, f64),
+    dpi: f64,
+    page_number: usize,
+) -> Result<(), IoError> {
+    let info = super::page_info(page);
+    if info.rotation != 0 || info.media != info.crop {
+        return Err(preservation_merge_error(page_number, "cropped or rotated preserved pages cannot be combined as editable artboards"));
+    }
+    if !dpi.is_finite() || dpi <= 0.0 || page_pixels(points.0, dpi) != document.size.width || page_pixels(points.1, dpi) != document.size.height {
+        return Err(preservation_merge_error(page_number, "the preserved canvas does not match the other pages' pixel scale"));
+    }
+    Ok(())
+}
+
+/// Moves a page's layers into an isolated artboard and carries the resources those layers use.
+/// Document-wide editing state has no single meaning across independent pages and is reported.
+#[cfg(not(target_arch = "wasm32"))]
+fn merge_preserved_page(
+    document: &mut Document,
+    page: &mut Document,
+    rect: Rect,
+    page_number: usize,
+    warnings: &mut Vec<String>,
+    ctl: &Interrupt,
+) -> Result<(), IoError> {
+    if page.channels.iter().any(|channel| channel.spot.is_some()) {
+        return Err(preservation_merge_error(page_number, "spot channels cannot be combined across editable artboards"));
+    }
+    for pattern in page.patterns.drain(..) {
+        if let Some(existing) = document.patterns.iter().find(|existing| existing.id == pattern.id || existing.name == pattern.name) {
+            if existing != &pattern {
+                return Err(preservation_merge_error(page_number, "the pages contain conflicting pattern resources"));
+            }
+        } else {
+            document.patterns.push(pattern);
+        }
+    }
+    for block in page.metadata.psd_global_blocks.drain(..) {
+        // These blocks are regenerated from the imported layers/resources on export. Retaining
+        // independent source copies would introduce duplicate smart-object or text indices.
+        if matches!(&block.1, b"Patt" | b"Pat2" | b"Pat3" | b"lnk2" | b"lnk3" | b"lnkD" | b"Txt2") {
+            continue;
+        }
+        if let Some(existing) = document.metadata.psd_global_blocks.iter().find(|existing| existing.1 == block.1) {
+            if existing != &block {
+                return Err(preservation_merge_error(page_number, "the pages contain conflicting Photoshop global resources"));
+            }
+        } else {
+            document.metadata.psd_global_blocks.push(block);
+        }
+    }
+    if page.metadata != photocraft_doc::Metadata::default()
+        || !page.channels.is_empty()
+        || !page.paths.is_empty()
+        || page.work_path.is_some()
+        || page.clipping_path.is_some()
+        || page.selection.is_some()
+        || page.quick_mask.is_some()
+        || !page.notes.is_empty()
+        || page.measurement != photocraft_doc::Measurement::default()
+        || page.slices != photocraft_doc::Slices::default()
+        || page.guides != photocraft_doc::Guides::default()
+        || !page.layer_comps.is_empty()
+        || page.timeline.is_some()
+        || page.variables != photocraft_doc::Variables::default()
+    {
+        warnings.push(format!("PDF page {page_number}: document-level metadata, channels, paths and saved editing state are not combined across artboards"));
+    }
+    let placement = PreservedPlacement { dx: rect.x0, page: page_number, dpi: page.resolution_dpi, source: page.bounds(), destination: document.bounds() };
+    let mut links = std::collections::HashMap::new();
+    for layer in &mut page.layers {
+        move_preserved_layer(layer, &placement, 0, &mut links, ctl)?;
+    }
+    let children = std::mem::take(&mut *page.layers);
+    let group = Group { children, expanded: true, artboard: Some(page_artboard(rect, true)), frame_stroke: None };
+    document.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
+    Ok(())
+}
+
+/// Translates encoded surfaces without converting samples; validates even off-canvas pixels.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_preserved_surface(surface: &mut Surface, dx: i32, page: usize) -> Result<(), IoError> {
+    if dx == 0 {
+        return Ok(());
+    }
+    let bounds = surface.tile_bounds();
+    if !bounds.is_empty() && (bounds.x0.checked_add(dx).is_none() || bounds.x1.checked_add(dx).is_none()) {
+        return Err(preservation_merge_error(page, "moving preserved pixels exceeds the coordinate range"));
+    }
+    *surface = surface.translated(dx, 0, bounds);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PreservedPlacement {
+    dx: i32,
+    page: usize,
+    dpi: f32,
+    source: Rect,
+    destination: Rect,
+}
+
+/// Shape and frame paints use their outline as the linked frame, or the document otherwise.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_preserved_paint(fill: &mut photocraft_doc::Fill, dx: i32, page: usize) -> Result<(), IoError> {
+    match fill {
+        photocraft_doc::Fill::Gradient { align: false, .. } => {
+            return Err(preservation_merge_error(page, "canvas-aligned shape gradients cannot be combined as editable artboards"));
+        }
+        photocraft_doc::Fill::Pattern { link: false, phase, .. } => phase.0 += dx as f32,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Translate canvas-relative pattern origins. A canvas-aligned gradient would change
+/// scale on the wider document, so it cannot be preserved with a translation.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_preserved_effects(layer: &mut Layer, dx: i32, page: usize) -> Result<(), IoError> {
+    use photocraft_doc::{Effect, FxPaint};
+
+    if let Some(reference) = &mut layer.effects.reference {
+        reference.0 += f64::from(dx);
+    }
+    for effect in &mut layer.effects.items {
+        let gradient = match effect {
+            Effect::GradientOverlay { gradient, .. } => Some(gradient),
+            Effect::OuterGlow(glow) | Effect::InnerGlow(glow) => match &mut glow.paint {
+                FxPaint::Gradient(gradient) => Some(gradient),
+                _ => None,
+            },
+            Effect::Stroke(stroke) => {
+                if !stroke.fill.link {
+                    stroke.fill.phase.0 += dx as f32;
+                }
+                match &mut stroke.paint {
+                    FxPaint::Gradient(gradient) => Some(gradient),
+                    _ => None,
+                }
+            }
+            Effect::PatternOverlay { link: false, phase, .. } => {
+                phase.0 += dx as f32;
+                None
+            }
+            Effect::BevelEmboss(bevel) => {
+                if let Some(texture) = &mut bevel.texture
+                    && !texture.link
+                {
+                    texture.phase.0 += dx as f32;
+                }
+                None
+            }
+            _ => None,
+        };
+        if gradient.is_some_and(|gradient| !gradient.align) {
+            return Err(preservation_merge_error(page, "canvas-aligned gradient effects cannot be combined as editable artboards"));
+        }
+    }
+    Ok(())
+}
+
+/// Every coordinate-bearing part of an editable layer follows its cached pixels. Features with
+/// unmodelled document-coordinate payloads are rejected instead of keeping a misleading cache.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_preserved_layer(
+    layer: &mut Layer,
+    placement: &PreservedPlacement,
+    depth: usize,
+    links: &mut std::collections::HashMap<u64, u64>,
+    ctl: &Interrupt,
+) -> Result<(), IoError> {
+    use photocraft_doc::{Fill, LayerId, LiveShape};
+    use photocraft_geom::Affine;
+
+    let PreservedPlacement { dx, page, dpi, source, destination } = *placement;
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    let fill_frame = matches!(layer.content, LayerContent::Fill(_)).then(|| photocraft_compose::fill_frame(layer, source));
+    move_preserved_effects(layer, dx, page)?;
+    if layer.video.is_some() || layer.generative.is_some() {
+        return Err(preservation_merge_error(page, "video or generative layers cannot be combined as editable artboards"));
+    }
+    layer.psd_id = None;
+    if let Some(link) = &mut layer.link_group {
+        *link = *links.entry(*link).or_insert_with(|| LayerId::fresh().0);
+    }
+    if let Some(bounds) = &mut layer.psd_rect {
+        *bounds = Rect::new(
+            bounds.x0.checked_add(dx).ok_or_else(|| preservation_merge_error(page, "moving a preserved layer exceeds the coordinate range"))?,
+            bounds.y0,
+            bounds.x1.checked_add(dx).ok_or_else(|| preservation_merge_error(page, "moving a preserved layer exceeds the coordinate range"))?,
+            bounds.y1,
+        );
+    }
+    let shift = Affine::translate(f64::from(dx), 0.0);
+    if let Some(mask) = &mut layer.mask {
+        move_preserved_surface(&mut mask.surface, dx, page)?;
+    }
+    if let Some(mask) = &mut layer.vector_mask {
+        mask.path = mask.path.transform(&shift);
+    }
+    if let Some(frame) = &mut layer.frame {
+        frame.transform = shift.mul(&frame.transform);
+        if !frame.valid() {
+            return Err(preservation_merge_error(page, "moving the preserved frame exceeds its geometry limits"));
+        }
+    }
+    if let Some(cache) = &mut layer.fill_cache {
+        move_preserved_surface(&mut cache.surface, dx, page)?;
+    }
+    match &mut layer.content {
+        LayerContent::Raster(surface) => move_preserved_surface(surface, dx, page)?,
+        LayerContent::Group(group) => {
+            if let Some(stroke) = &mut group.frame_stroke {
+                move_preserved_paint(&mut stroke.paint, dx, page)?;
+            }
+            if group.artboard.is_some() || depth + 1 >= photocraft_doc::MAX_GROUP_DEPTH {
+                return Err(preservation_merge_error(page, "nested artboards or maximum-depth groups cannot be wrapped in another artboard"));
+            }
+            for child in &mut group.children {
+                move_preserved_layer(child, placement, depth + 1, links, ctl)?;
+            }
+        }
+        LayerContent::Text(text) => {
+            text.transform = shift.mul(&text.transform);
+            if dx != 0 && text.psd_raw.is_some() {
+                text.psd_raw = Some(std::sync::Arc::new(
+                    photocraft_text::psd::rebuild_tysh(text, dpi)
+                        .ok_or_else(|| preservation_merge_error(page, "the preserved text placement could not be updated"))?,
+                ));
+            }
+            if let Some(cache) = &mut text.cache {
+                move_preserved_surface(cache, dx, page)?;
+            }
+        }
+        LayerContent::Shape(shape) => {
+            shape.path = shape.path.transform(&shift);
+            if let Some(live) = &mut shape.live {
+                match live {
+                    LiveShape::Rect { rect, .. } | LiveShape::Ellipse { rect } | LiveShape::Polygon { rect, .. } | LiveShape::Triangle { rect, .. } => {
+                        rect[0] += f64::from(dx);
+                    }
+                    LiveShape::Line { from, to, .. } | LiveShape::ArrowLine { from, to, .. } => {
+                        from[0] += f64::from(dx);
+                        to[0] += f64::from(dx);
+                    }
+                }
+            }
+            for fill in shape.fill.iter_mut().chain(shape.stroke.iter_mut().map(|stroke| &mut stroke.paint)) {
+                move_preserved_paint(fill, dx, page)?;
+            }
+            if let Some(cache) = &mut shape.cache {
+                move_preserved_surface(cache, dx, page)?;
+            }
+        }
+        LayerContent::Smart(smart) => {
+            if !smart.smart_filters.is_empty() {
+                return Err(preservation_merge_error(page, "smart filters with document-coordinate data cannot be combined as editable artboards"));
+            }
+            smart.transform = shift.mul(&smart.transform);
+            if let Some(matrix) = &mut smart.perspective {
+                for column in 0..3 {
+                    matrix[column] += f64::from(dx) * matrix[6 + column];
+                }
+            }
+            if let Some(mask) = &mut smart.filter_mask {
+                move_preserved_surface(&mut mask.surface, dx, page)?;
+            }
+            if let Some(cache) = &mut smart.cache {
+                move_preserved_surface(cache, dx, page)?;
+            }
+        }
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Filter(_) => return Err(preservation_merge_error(page, "filter layers cannot be combined as editable artboards")),
+    }
+    if let Some(original) = fill_frame {
+        let moved = photocraft_compose::fill_frame(layer, destination);
+        if let LayerContent::Fill(fill) = &mut layer.content {
+            match fill {
+                Fill::Gradient { align, .. } if !*align || moved != original.translate(dx, 0) => {
+                    return Err(preservation_merge_error(page, "canvas-sized gradient fills cannot be combined as editable artboards"));
+                }
+                Fill::Pattern { link, phase, .. } => {
+                    phase.0 += if *link { original.x0 as f32 + dx as f32 - moved.x0 as f32 } else { dx as f32 };
+                    phase.1 += if *link { original.y0 as f32 - moved.y0 as f32 } else { 0.0 };
+                    if let Some(cache) = &mut layer.fill_cache {
+                        cache.fill = fill.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One premultiplied RGBA8 pixel from craft-pdf as straight-alpha floats in 0..=1. A fully clear

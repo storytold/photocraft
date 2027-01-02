@@ -382,7 +382,7 @@ impl std::fmt::Debug for PdfSnapshot {
 /// Share the verified buffer with Import PDF unless the file reopens directly as an image.
 pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<PdfSnapshot>, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    crate::pdf_layers::validate_pdf_size_len(bytes.len(), PdfImportMode::Auto).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
+    crate::pdf_layers::validate_pdf_size_len(bytes.len()).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
     let info = match craft_pdf::open(Arc::clone(bytes), None).map_err(|e| load_error(e, None)) {
         Ok(pdf) => {
             let direct = direct_image(&pdf, ctl);
@@ -400,9 +400,7 @@ pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<P
 
 /// Would `bytes` open as a plain image, without losing a page rotation or crop?
 pub fn opens_as_image(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> bool {
-    !ctl.cancelled()
-        && crate::pdf_layers::validate_pdf_size_len(bytes.len(), PdfImportMode::Auto).is_ok()
-        && load(bytes, password).is_ok_and(|pdf| direct_image(&pdf, ctl))
+    !ctl.cancelled() && load(bytes, password).is_ok_and(|pdf| direct_image(&pdf, ctl))
 }
 
 fn direct_image(pdf: &Pdf, ctl: &Interrupt) -> bool {
@@ -568,7 +566,6 @@ fn import_pdf_inner(
         return import_image(name, bytes, index, opts.name.as_deref(), opts.password.as_deref(), ctl);
     }
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    crate::pdf_layers::validate_pdf_size_len(bytes.len(), opts.layer_mode).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
     let pdf = load(bytes, opts.password.as_deref())?;
     let count = pdf.pages().len();
     let page = page_of(&pdf, opts.page)?;
@@ -749,6 +746,7 @@ pub fn image_thumbnail(bytes: &[u8], index: usize, max_side: u32, password: Opti
 // ------------------------------------------------------------------------------------- reading
 
 pub(crate) fn load(bytes: &[u8], password: Option<&str>) -> Result<Pdf, IoError> {
+    crate::pdf_layers::validate_pdf_size_len(bytes.len()).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
     craft_pdf::open_slice(bytes, password).map_err(|e| load_error(e, password))
 }
 

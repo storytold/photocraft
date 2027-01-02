@@ -5309,11 +5309,10 @@ fn bad_pdf_options_are_refused_before_opening_or_placing() {
     let mut s = session(100, 100, 8);
     let (count, revision, layers) = (s.documents().len(), s.active().unwrap().revision, doc(&s).layers.len());
     for (key, value) in bad {
-        let e = s.execute("file.openAs", json!({"path": pdf, key: value})).expect_err("openAs refuses");
-        assert!(e.to_string().starts_with(key), "openAs {key} = {value}: {e}");
-        for cmd in ["file.placeEmbedded", "file.placeLinked"] {
-            let e = s.execute(cmd, json!({"path": pdf, key: value})).expect_err("place refuses");
-            assert!(e.to_string().starts_with(key), "{cmd} {key} = {value}: {e}");
+        for cmd in ["file.openAs", "file.placeEmbedded", "file.placeLinked"] {
+            let e = s.execute(cmd, json!({"path": pdf, key: value})).expect_err("invalid PDF option");
+            assert_eq!(e.automation_code(), crate::error::AutomationErrorCode::InvalidParameters, "{cmd} {key} = {value}: {e}");
+            assert!(matches!(&e, EngineError::BadParams { cmd: id, msg } if id == cmd && msg.starts_with(key)), "{cmd} {key} = {value}: {e}");
         }
         assert_eq!(s.documents().len(), count, "{key}: nothing opened");
         assert_eq!(s.active_index(), Some(0));
@@ -5348,8 +5347,8 @@ fn pdf_password_is_not_journaled() {
 fn null_pdf_options_count_as_absent() {
     let keys = ["layers", "page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"];
     let all_null: serde_json::Map<String, Value> = keys.iter().map(|k| (k.to_string(), Value::Null)).collect();
-    assert!(pdf_options(&Value::Object(all_null)).unwrap().is_none(), "only nulls: no Import PDF answers");
-    let o = pdf_options(&json!({"page": null, "resolution": 72, "name": null, "image": null})).unwrap().expect("resolution was given");
+    assert!(pdf_options(&Value::Object(all_null), "file.openAs").unwrap().is_none(), "only nulls: no Import PDF answers");
+    let o = pdf_options(&json!({"page": null, "resolution": 72, "name": null, "image": null}), "file.openAs").unwrap().expect("resolution was given");
     assert_eq!((o.page, o.resolution, o.name, o.image), (1, 72.0, None, None));
     let dir = tmp("pdf-null-options");
     let pdf = pdf_file(&dir, "doc.pdf");
@@ -5381,16 +5380,16 @@ fn linked_pdf_placements_keep_import_options() {
 /// `usize` is refused rather than truncated (wasm32's `usize` is 32 bits).
 #[test]
 fn huge_pdf_numbers_clamp_or_are_refused_not_wrapped() {
-    let o = pdf_options(&json!({"resolution": 1e300})).unwrap().expect("given");
+    let o = pdf_options(&json!({"resolution": 1e300}), "file.openAs").unwrap().expect("given");
     assert_eq!(o.resolution, photocraft_io::pdf_import::MAX_RESOLUTION);
-    let o = pdf_options(&json!({"resolution": 1e-300})).unwrap().expect("given");
+    let o = pdf_options(&json!({"resolution": 1e-300}), "file.openAs").unwrap().expect("given");
     assert_eq!(o.resolution, photocraft_io::pdf_import::MIN_RESOLUTION);
     let past = u64::try_from(usize::MAX).map_or(None, |m| m.checked_add(1));
     if let Some(n) = past {
-        assert!(pdf_options(&json!({"page": n})).is_err());
-        assert!(pdf_options(&json!({"image": n})).is_err());
+        assert!(pdf_options(&json!({"page": n}), "file.openAs").is_err());
+        assert!(pdf_options(&json!({"image": n}), "file.openAs").is_err());
     }
-    assert_eq!(pdf_options(&json!({"page": 3})).unwrap().expect("given").page, 3);
+    assert_eq!(pdf_options(&json!({"page": 3}), "file.openAs").unwrap().expect("given").page, 3);
 }
 
 /// A page or an embedded image opened with Import PDF answers is untitled (not tied to the PDF
@@ -5484,6 +5483,29 @@ fn pdf_smart_projection_is_captured_and_cache_separates_pages() {
         crate::smart_cmds::source_image("pages.pdf", &bytes, doc(&s).pixel_format(), Some(photocraft_doc::PdfImportOptions { page: 1, ..expected })).unwrap();
     assert_eq!(selected.surface.pixel(0, 0), [0.0, 1.0, 0.0, 1.0]);
     assert_eq!(first.surface.pixel(0, 0), [1.0, 0.0, 0.0, 1.0]);
+}
+
+/// Decode counts use the same PDF projection identity as source rendering, including no selection.
+#[test]
+fn pdf_source_decode_counts_distinguish_selected_pages_and_unprojected_source() {
+    use photocraft_doc::{PdfBox, PdfImportMode, PdfImportOptions};
+
+    let mut bytes = smart_pdf_pages();
+    bytes.extend_from_slice(b"\n% source-decode-count-projection-regression\n");
+    let fmt = photocraft_color::PixelFormat::RGBA8;
+    let first = PdfImportOptions { mode: PdfImportMode::Render, dpi: 72.0, crop_box: PdfBox::Media, ..Default::default() };
+    let projections = [Some(first), Some(PdfImportOptions { page: 2, ..first }), None];
+    for (index, projection) in projections.iter().copied().enumerate() {
+        assert_eq!(crate::smart_cmds::source_decode_count(&bytes, fmt, projection), 0);
+        let image = crate::smart_cmds::source_image("decode-count.pdf", &bytes, fmt, projection).unwrap();
+        assert_eq!(crate::smart_cmds::source_decode_count(&bytes, fmt, projection), 1);
+        let cached = crate::smart_cmds::source_image("decode-count.pdf", &bytes, fmt, projection).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&image.surface, &cached.surface), "the repeated projection reuses its decoded source");
+        assert_eq!(crate::smart_cmds::source_decode_count(&bytes, fmt, projection), 1);
+        for unrendered in &projections[index + 1..] {
+            assert_eq!(crate::smart_cmds::source_decode_count(&bytes, fmt, *unrendered), 0, "one projection must not count another's decodes");
+        }
+    }
 }
 
 /// PSD export embeds the selected PDF page as PSB contents with its projected size and pixels.
@@ -5612,6 +5634,59 @@ fn saved_pdf_projection_editors_stay_distinct_after_parent_undo() {
     assert!(s.smart_links.iter().any(|link| link.matches(doc(&s).id, restored) && link.child == s.documents()[second_editor].doc.id));
     let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": second_page.0})).unwrap()["document"].as_u64().unwrap() as usize;
     assert_eq!(reopened, second_editor);
+}
+
+/// Parent undo may restore a PDF family after the editor's original layer has been deleted.
+#[test]
+fn pdf_projection_save_after_parent_undo_and_original_deletion_updates_surviving_duplicate_only() {
+    let mut s = session(40, 24, 8);
+    let original = place_smart_pdf(&mut s);
+    let duplicate = LayerId(s.execute("layer.duplicate", json!({"layer": original.0})).unwrap()["layer"].as_u64().unwrap());
+    let other_page = LayerId(s.execute("layer.duplicate", json!({"layer": original.0})).unwrap()["layer"].as_u64().unwrap());
+    let independent = LayerId(s.execute("layer.smartObjects.newSmartObjectViaCopy", json!({"layer": original.0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("select another projection", |document, _| {
+        let LayerContent::Smart(smart) = &mut document.layer_mut(other_page).unwrap().content else { return Err(EngineError::NoLayer(other_page)) };
+        std::sync::Arc::make_mut(smart.pdf_import.as_mut().unwrap()).page = 1;
+        Ok(())
+    })
+    .unwrap();
+    let family = pdf_smart(&s, original).contents_id;
+    let editor = s.execute("layer.smartObjects.editContents", json!({"layer": original.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    let edited_size = s.active().unwrap().doc.size;
+    let edited = photocraft_compose::flatten(&s.active().unwrap().doc);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.set_active(0);
+    assert_ne!(pdf_smart(&s, duplicate).contents_id, family);
+    assert!(s.undo());
+    assert_eq!(pdf_smart(&s, duplicate).contents_id, family);
+    assert_eq!(pdf_smart(&s, duplicate).pdf_selection().unwrap().page, 2);
+    s.execute("layer.delete", json!({"layer": original.0})).unwrap();
+    let kept_page = doc(&s).layer(other_page).unwrap().clone();
+    let kept_independent = doc(&s).layer(independent).unwrap().clone();
+
+    s.set_active(editor);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.set_active(0);
+    assert!(doc(&s).layer(original).is_none());
+    assert_ne!(pdf_smart(&s, duplicate).contents_id, family);
+    assert!(pdf_smart(&s, duplicate).pdf_import.is_none());
+    let (name, bytes) = crate::smart_cmds::contents_of(doc(&s), duplicate).unwrap();
+    let saved = crate::smart_cmds::decode_source(&name, &bytes, None).unwrap();
+    assert_eq!(saved.size, edited_size);
+    assert_eq!(photocraft_compose::flatten(&saved).px, edited.px);
+    assert_eq!(doc(&s).layer(other_page).unwrap(), &kept_page, "the other projection keeps its original PDF");
+    assert_eq!(doc(&s).layer(independent).unwrap(), &kept_independent, "an independent copy of the same page is not retargeted");
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": duplicate.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, editor);
+
+    // With no owned instances left, neither a different page nor an independent copy is a target.
+    s.set_active(0);
+    s.execute("layer.delete", json!({"layer": duplicate.0})).unwrap();
+    let error = crate::smart_cmds::commit_child(&mut s, editor).unwrap_err().to_string();
+    assert!(error.contains("instances were removed"), "{error}");
+    assert_eq!(doc(&s).layer(other_page).unwrap(), &kept_page);
+    assert_eq!(doc(&s).layer(independent).unwrap(), &kept_independent);
 }
 
 /// Loaded default and explicit PDF projections retain separate editors and contents families.

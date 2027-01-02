@@ -485,12 +485,12 @@ fn native_digest(bytes: &Arc<Vec<u8>>) -> [u8; 32] {
 }
 
 /// Preview data is untrusted after reload. Keep it on the bounded SVG path and
-/// never reuse it after a source replacement, even if a command retained the field.
+/// never reuse it after a source replacement or for an explicit PDF projection.
 pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<u8>> {
     sm.vector_preview
         .as_ref()
         .filter(|preview| {
-            if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
+            if sm.pdf_import.is_some() || bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
                 return false;
             }
             preview.source_hash == native_digest(bytes)
@@ -567,7 +567,7 @@ fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Op
 /// the frame PhotoCraft writes as the placed size, which can be fractional where
 /// [`source_box`]'s display canvas is rounded to whole pixels. `None` without a valid preview.
 pub(crate) fn preview_frame_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    if sm.vector_preview.is_none() || sm.stack_mode.is_some() {
+    if sm.vector_preview.is_none() || sm.pdf_import.is_some() || sm.stack_mode.is_some() {
         return None;
     }
     let (_, bytes) = source_bytes(&doc.metadata, &sm.source)?;
@@ -576,7 +576,7 @@ pub(crate) fn preview_frame_box(doc: &Document, sm: &SmartObject) -> Option<[f64
 
 /// [`preview_frame_box`] of the already read source `bytes`.
 fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
-    let preview = sm.vector_preview.as_ref().filter(|_| sm.stack_mode.is_none())?;
+    let preview = sm.vector_preview.as_ref().filter(|_| sm.pdf_import.is_none() && sm.stack_mode.is_none())?;
     if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
         return None;
     }

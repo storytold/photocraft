@@ -226,6 +226,7 @@ impl crate::DocState {
         self.path = Some(path);
         // A full Save As rebinds the document to the writable copy, not its imported source.
         self.source_read_only = false;
+        self.import_source_path = None;
         self.source_filename = None;
         self.saved_revision = self.revision;
         self.saved_channels = crate::doc_state::channels_by_name(&self.doc);

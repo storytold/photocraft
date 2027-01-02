@@ -53,6 +53,122 @@ fn open(app: &mut PhotocraftApp) {
     assert!(intercept(app, "layer.smartObjects.editContents", &json!({})).unwrap().unwrap()["deferred"].as_bool().unwrap());
 }
 
+/// Generate distinct pages through the existing PDF exporter, without external assets.
+fn two_page_pdf() -> Vec<u8> {
+    use photocraft_doc::{Artboard, Document, Group, Layer};
+    use photocraft_geom::{Rect, Size};
+
+    let mut doc = Document::new("pages", Size::new(16, 6), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    doc.resolution_dpi = 72.0;
+    for (rect, color) in [(Rect::new(0, 0, 8, 6), [1.0, 0.0, 0.0, 1.0]), (Rect::new(8, 0, 16, 6), [0.0, 0.0, 1.0, 1.0])] {
+        let mut pixels = Layer::raster("Pixels", doc.pixel_format());
+        pixels.surface_mut().unwrap().fill_rect(rect, &color);
+        let group = Group { children: vec![pixels], expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+        doc.layers.push(Layer::new("Page", LayerContent::Group(group)));
+    }
+    photocraft_io::export(&doc, "pages.pdf", &Default::default()).unwrap().bytes
+}
+
+#[test]
+fn projected_pdf_edit_contents_keeps_page_two_internal() {
+    let (mut app, _, calls) = fixture();
+    let placed = photocraft_engine::file_cmds::place_bytes(
+        &mut app.session,
+        "pages.pdf",
+        two_page_pdf(),
+        None,
+        &json!({"layers": "render", "page": 2, "resolution": 72, "fit": false}),
+    )
+    .unwrap();
+    app.sync_views();
+    let parent = app.session.active_index().unwrap();
+    let layer = LayerId(placed["layer"].as_u64().unwrap());
+    let params = json!({"layer": layer.0});
+    assert!(intercept(&mut app, "layer.smartObjects.editContents", &params).is_none());
+    app.run("layer.smartObjects.editContents", params.clone()).unwrap();
+    let child = app.session.active().unwrap();
+    assert_eq!(child.doc.size, photocraft_geom::Size::new(8, 6));
+    assert_eq!(photocraft_compose::render(&child.doc, child.doc.bounds()).get(4, 3), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(app.session.smart_links[0].pdf_import.unwrap().page, 2);
+    let child_id = child.doc.id;
+    app.session.set_active(parent);
+    app.run("layer.smartObjects.editContents", params).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.id, child_id);
+    assert_eq!(app.session.smart_links.len(), 1);
+    assert!(app.smart_svg.pending.is_none());
+    assert!(app.smart_svg.editing.is_empty());
+    assert!(calls.borrow().is_empty());
+}
+
+#[test]
+fn queued_external_save_waits_for_sibling_editor_and_unsupported_pdf_projection() {
+    for projected in [false, true] {
+        let (mut app, saves, _) = fixture();
+        let parent = app.session.active_index().unwrap();
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        let original = two_page_pdf();
+        {
+            let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+            let LayerContent::Smart(smart) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart object") };
+            smart.source = SmartSource::Embedded { file_name: "pages.pdf".into(), bytes: Arc::new(original.clone()) };
+        }
+        let queue = saves.clone();
+        app.services.open_external_svg = Some(Box::new(move |_, _| Ok(Box::new(NativeTestSession(queue.clone(), SVG)))));
+        open(&mut app);
+        confirm(&mut app).unwrap();
+        let sibling = {
+            let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+            let mut sibling = doc.layer(id).unwrap().duplicate();
+            let LayerContent::Smart(smart) = &mut sibling.content else { panic!("smart object") };
+            if projected {
+                smart.pdf_import =
+                    Some(Arc::new(photocraft_doc::PdfImportOptions { mode: photocraft_doc::PdfImportMode::Render, page: 2, dpi: 72.0, ..Default::default() }));
+            }
+            let sibling_id = sibling.id;
+            // Include nested instances, not just the parent's root layers.
+            doc.layers.push(photocraft_doc::Layer::group("Sibling", vec![sibling]));
+            sibling_id
+        };
+        // Automation bypasses the external chooser without ending its session.
+        app.automation_input = true;
+        app.run("layer.smartObjects.editContents", json!({"layer": sibling.0})).unwrap();
+        app.automation_input = false;
+        let child = app.session.active_index().unwrap();
+        app.session.set_active(parent);
+        let st = app.session.active().unwrap();
+        let LayerContent::Smart(target) = &st.doc.layer(id).unwrap().content else { panic!("smart object") };
+        assert_eq!(app.session.smart_links[0].matches(st.doc.id, target), !projected);
+        let before = st.doc.clone();
+        let fingerprint = app.smart_svg.editing[0].target.fingerprint.clone();
+        let mut saved = original.clone();
+        saved.extend_from_slice(b"\n% external save\n");
+        saves.borrow_mut().push_back(Ok(saved.clone()));
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            poll(&mut app, &ctx);
+            assert_eq!(app.session.active().unwrap().doc, before);
+            assert_eq!(app.smart_svg.editing[0].saved.as_ref().unwrap().bytes, saved);
+            assert_eq!(app.smart_svg.editing[0].target.fingerprint, fingerprint);
+            assert!(!app.ui.status_error, "{}", app.ui.status);
+        }
+        app.session.close(child).unwrap();
+        poll(&mut app, &ctx);
+        if projected {
+            // A family that gained a PDF projection after launch cannot safely consume
+            // an unscoped external preview, even after the internal editor closes.
+            assert_eq!(app.session.active().unwrap().doc, before);
+            assert_eq!(app.smart_svg.editing[0].saved.as_ref().unwrap().bytes, saved);
+            Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).remove(sibling).unwrap();
+            poll(&mut app, &ctx);
+        }
+        assert!(app.smart_svg.editing[0].saved.is_none());
+        let st = app.session.active().unwrap();
+        let LayerContent::Smart(smart) = &st.doc.layer(id).unwrap().content else { panic!("smart object") };
+        assert!(matches!(&smart.source, SmartSource::Embedded { bytes, .. } if bytes.as_slice() == saved));
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+    }
+}
+
 #[test]
 fn control_menu_invoke_preserves_svg_editor_choice_and_rejects_other_dialogs() {
     let (mut app, saves, calls) = fixture();

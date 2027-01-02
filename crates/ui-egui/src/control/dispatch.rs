@@ -1991,7 +1991,7 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
 fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool, params: &Value) -> Reply {
     let mut opts = photocraft_engine::jobs::import_options(app.session.prefs());
     opts.psd_high_memory_approved = approved;
-    opts.pdf = match photocraft_engine::file_cmds::pdf_options(params) {
+    opts.pdf = match photocraft_engine::file_cmds::pdf_options(params, "app.open") {
         Ok(options) => options,
         Err(error) => return control_error(error),
     };

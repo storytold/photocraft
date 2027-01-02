@@ -148,6 +148,9 @@ fn check_instances(s: &Session, id: LayerId) -> Result<Vec<LayerId>> {
         if s.smart_links.iter().any(|link| link.matches(doc.id, sm)) {
             return Err(EngineError::Other("these smart-object contents are already open in PhotoCraft".into()));
         }
+        if sm.pdf_import.is_some() {
+            return Err(EngineError::Other("selected PDF pages and images require PhotoCraft's internal editor".into()));
+        }
         let locks = doc.effective_locks(*id);
         if locks.all || locks.pixels {
             return Err(EngineError::Other("a shared smart-object instance is locked".into()));
@@ -475,6 +478,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod projection_tests;
 #[cfg(test)]
 mod source_cache_tests;
 #[cfg(test)]

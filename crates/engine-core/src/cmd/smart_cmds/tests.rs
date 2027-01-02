@@ -956,7 +956,7 @@ fn smart_filters_are_re_editable() {
         s.redo();
         assert_eq!(flat(&s), original);
         // All of that decoded the contents at most once (the conversion seeded the cache).
-        assert!(source_decode_count(bytes, s.active().unwrap().doc.pixel_format()) <= 1);
+        assert!(source_decode_count(bytes, s.active().unwrap().doc.pixel_format(), None) <= 1);
     }
 }
 

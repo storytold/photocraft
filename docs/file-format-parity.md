@@ -176,9 +176,8 @@ private streams. A typed channel-decoding failure rejects the editable import in
 silently publishing incomplete layers. Auto falls back only when editing data is absent.
 The optional `Private` entry may be absent even when the application dictionary exists:
 Auto renders that page, while Layers requires actual editing data. A present malformed
-entry still errors. The 512 MiB source-file cap applies to Auto/Layers preservation, not
-explicit Render; the renderer retains its own decoded-resource limits.
-Oversized preservation inputs report explicit Render as the page-appearance recovery path.
+entry still errors. Auto, Layers and Render all use the same reader and accept PDF files
+up to 512 MiB. Rendering also limits the size of decoded images and pages.
 
 Recovered layers use the PSD memory-admission policy, including decoded pattern charges,
 caller limits, high-memory approval and a capacity recheck after acquiring the decoder gate.
@@ -190,12 +189,20 @@ Closing an import or password dialog indirectly also releases its source without
 Extracted-image conversion reuses a 256-row floating-point scratch buffer for native Gray/RGB
 and alpha, rather than holding a full-image floating-point copy.
 
+Desktop artboard import checks each page in the selected range, up to 16 pages. It keeps
+authored layers at their native pixel scale and renders ordinary pages at that scale.
+Damaged editing data on any imported page stops the import. Open pages separately if their
+scale, colour settings or resources differ, or if their contents cannot move intact into
+an artboard. The web build supports one selected page at a time.
+
 Smart objects retain their page/image, layer choice, crop, resolution, colour mode, depth,
 anti-aliasing and explicit pixel size across native saves, cache regeneration, source updates
 and PSD export. Different projections of shared PDF bytes use separate Edit Contents documents.
 An absent selection uses the ordinary scan or artboard import. Even an explicit page selection
 with default settings is distinct. Saving the selected contents keeps them separate from the
 unselected source through subsequent edits and parent undo/redo.
+Use Edit Contents in PhotoCraft for a selected PDF page or image. External vector editors
+replace the whole source, so they are unavailable while any instance sharing it has a selection.
 Passwords remain transient; password-supplied embedded placement stores selected native contents,
 and linked placement is refused rather than saving a credential-dependent source.
 

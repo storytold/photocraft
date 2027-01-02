@@ -576,7 +576,9 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
-        if self.session.documents()[i].source_read_only && self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)) {
+        let state = &self.session.documents()[i];
+        let source = self.sources.get(&doc.id.0).map(PathBuf::as_path).or_else(|| state.import_source_path.as_deref().map(Path::new));
+        if state.source_read_only && source.is_some_and(|source| self.replaces_source(target_text, source)) {
             return Err(AutomationError::BadRequest(format!("not written: {} is a read-only input", target.display())));
         }
         let effective =

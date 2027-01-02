@@ -181,9 +181,9 @@ fn cache_put_within(key: CacheKey, image: SourceImage, limit: usize) {
     }
 }
 
-/// How many times these contents were decoded at this pixel format (0 = never / evicted).
-pub fn source_decode_count(bytes: &[u8], fmt: PixelFormat) -> u32 {
-    let key = cache_key(bytes, fmt, None);
+/// How many times this source projection was decoded at this pixel format (0 = never / evicted).
+pub fn source_decode_count(bytes: &[u8], fmt: PixelFormat, pdf_import: Option<super::PdfImportOptions>) -> u32 {
+    let key = cache_key(bytes, fmt, pdf_import);
     cache().iter().filter(|e| e.key.0 == key.0 && e.key.1 == fmt).fold(0u32, |total, e| total.saturating_add(e.decodes))
 }
 

@@ -149,7 +149,7 @@ impl Headless {
                 let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
                 opts.psd_high_memory_approved = approve;
                 opts.psd_approved_estimate = None;
-                opts.pdf = photocraft_engine::file_cmds::pdf_options(&p).map_err(|e| bad(e.to_string()))?;
+                opts.pdf = photocraft_engine::file_cmds::pdf_options(&p, "doc.open").map_err(|e| bad(e.to_string()))?;
                 self.open_with_options(&PathBuf::from(path), &opts)
             }
             "doc.place" => {

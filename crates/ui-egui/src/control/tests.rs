@@ -162,6 +162,15 @@ fn unknown_names_suggest_the_right_method_or_command() {
 }
 
 #[test]
+fn app_open_reports_invalid_pdf_options_before_reading_the_file() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let reply = call(&mut app, &ctx, "app.open", json!({"path":"doc.pdf", "page":0}));
+    assert_eq!(reply["errorCode"], "invalid_parameters", "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|msg| msg.contains("page")), "{reply}");
+}
+
+#[test]
 fn engine_execute_keeps_the_command_error_and_disable_reason() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();

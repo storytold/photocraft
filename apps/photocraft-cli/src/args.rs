@@ -186,7 +186,7 @@ impl PdfArgs {
         // JSON has no NaN or infinity: they would become `null`, which counts as absent, and the
         // PDF would silently open at the default resolution.
         if self.resolution.is_some_and(|r| !r.is_finite()) {
-            return Err(photocraft_engine::EngineError::Other("resolution: pixels per inch".into()));
+            return Err(photocraft_engine::EngineError::BadParams { cmd: "PDF input".into(), msg: "resolution: pixels per inch".into() });
         }
         let mut p = serde_json::Map::new();
         let mut put = |key: &str, v: Option<serde_json::Value>| {
@@ -202,7 +202,7 @@ impl PdfArgs {
         put("mode", self.mode.clone().map(Into::into));
         put("depth", self.depth.map(Into::into));
         put("antiAlias", self.no_antialias.then_some(false.into()));
-        photocraft_engine::file_cmds::pdf_options(&serde_json::Value::Object(p))
+        photocraft_engine::file_cmds::pdf_options(&serde_json::Value::Object(p), "PDF input")
     }
 }
 

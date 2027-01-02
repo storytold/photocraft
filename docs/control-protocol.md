@@ -213,10 +213,11 @@ The transport is the framework's control server (`craft::automation::server` in 
 
 ## PDF import
 
-The capability-scoped open and place methods take the PDF fields: `app.open` on the desktop
-control channel, and `doc.open` and `doc.place` on the headless JSON server (MCP `doc_open` and
-`doc_place`). The engine commands `file.openAs`, `file.placeEmbedded` and `file.placeLinked`
-take the same fields, but they read ambient paths, so the control channel refuses them (see
+Desktop `app.open` and headless JSON `doc.open` and `doc.place` accept the PDF fields below
+within the configured file roots. Of these PDF fields, MCP `doc_open` and `doc_place` accept
+only `layers`. For example, use the JSON methods to select a page by number.
+The engine commands `file.openAs`, `file.placeEmbedded` and `file.placeLinked` accept the full
+set of PDF fields but read ambient paths, so the control channel refuses them (see
 [Engine commands](#engine-commands)). `"layers":"auto|layers|render"` is independent of
 `"mode"`, which remains the raster colour model (`rgb`, `gray`, `cmyk`, `lab`). CLI `convert`
 and `info` expose `--layers`.
@@ -226,12 +227,13 @@ and `info` expose `--layers`.
 - `layers`: require Photoshop editing data; absence, malformed records or damaged channels fail.
 - `render`: deliberately rasterise the selected page through the existing renderer.
 
-The existing `page`, `resolution`, `crop`, `mode`, `depth`, `antiAlias`, `name`, `password`,
-`image` and `suppressWarnings` fields remain available. Explicit `image` extraction takes the
+The additional JSON fields are `page`, `resolution`, `crop`, `mode`, `depth`, `antiAlias`,
+`name`, `password`, `image` and `suppressWarnings`. Explicit `image` extraction takes the
 Images path, not the layer path. Raster size/colour choices do not reinterpret preserved layers.
 For example: `app.open {"path":"label.pdf","layers":"render","page":2,"resolution":144,"crop":"cropBox"}`.
 
-Without page settings, a one-page scan opens at the image's own pixel size and resolution.
+All modes accept PDF files up to 512 MiB. Without page settings, a one-page scan opens at
+the image's own pixel size and resolution unless the page rotates it or crops into it.
 Explicit page settings or `"layers":"render"` render the page instead. Preserved Photoshop layers
 take priority in `auto` and `layers` modes. Pass `image` to extract an image explicitly.
 

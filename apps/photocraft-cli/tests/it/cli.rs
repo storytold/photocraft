@@ -2987,6 +2987,65 @@ fn convert_and_run_never_overwrite_pdf_sources_even_in_place() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Open As retains import-only provenance, also when action playback opens the document.
+#[test]
+fn run_open_as_never_overwrites_pdf_sources() {
+    let d = tmp("run-open-as-pdf-source");
+    let source = d.join("source.pdf");
+    ok(bin().args(["run", "--new", r#"{"width":4,"height":2,"background":"white"}"#, "--out"]).arg(&source));
+    let original = std::fs::read(&source).unwrap();
+    std::fs::hard_link(&source, d.join("hard.pdf")).unwrap();
+    let mut targets = vec![PathBuf::from("source.pdf"), PathBuf::from("./source.pdf"), source.clone(), PathBuf::from("hard.pdf")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&source, d.join("soft.pdf")).unwrap();
+        targets.push(PathBuf::from("soft.pdf"));
+    }
+    for nested in [false, true] {
+        let run = |target: &Path, in_place: bool| {
+            let mut command = bin();
+            command.current_dir(&d).args(["run", "--new", r#"{"width":4,"height":4}"#]);
+            let import = json!({"path": "source.pdf", "layers": "render"});
+            if nested {
+                let insert = json!({"action": "Import PDF", "id": "file.openAs", "params": import, "at": 0}).to_string();
+                command
+                    .args(["--cmd", "actions.record", "--params", r#"{"name":"Import PDF"}"#, "--cmd", "actions.stop"])
+                    .args(["--cmd", "actions.insert", "--params", &insert])
+                    .args(["--cmd", "actions.play", "--params", r#"{"action":"Import PDF"}"#]);
+            } else {
+                command.args(["--cmd", "file.openAs", "--params", &import.to_string()]);
+            }
+            command.arg("--out").arg(target).args(["--format", "png"]);
+            if in_place {
+                command.arg("--in-place");
+            }
+            command.output().unwrap()
+        };
+        for target in &targets {
+            let result = run(target, false);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "nested={nested}, {}: {stderr}", target.display());
+            assert!(stderr.contains("read-only input"), "nested={nested}, {}: {stderr}", target.display());
+            assert_eq!(std::fs::read(&source).unwrap(), original, "nested={nested}, {}", target.display());
+            assert_eq!(std::fs::read(d.join(target)).unwrap(), original, "the output alias must remain unchanged");
+        }
+        let result = run(Path::new("source.pdf"), true);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "nested={nested}: {stderr}");
+        assert!(stderr.contains("read-only input"), "nested={nested}: {stderr}");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        let output = d.join(format!("result-{nested}.png"));
+        let result = run(&output, false);
+        assert!(result.status.success(), "nested={nested}: {}", String::from_utf8_lossy(&result.stderr));
+        let written = std::fs::read(&output).unwrap();
+        assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let (width, height) = photocraft_codecs::decode(&written).unwrap().dimensions();
+        assert!(width > height, "export the imported page, not the initial square document");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// Recursive batches discover nested PDFs, export them and leave their source bytes intact.
 #[test]
 fn recursive_batch_includes_pdf_inputs() {

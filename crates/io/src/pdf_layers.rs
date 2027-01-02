@@ -6,8 +6,7 @@
 //! module supplies the header, image resources and composite metadata that
 //! PSD's importer normally reads from the surrounding file.
 //!
-//! Auto and Layers modes limit the source PDF to 512 MiB before loading it.
-//! Explicit Render mode uses the renderer's own resource guards instead.
+//! All modes use the same PDF reader and its 512 MiB source limit.
 //! A valid AdobePhotoshop dictionary without the optional Private entry has
 //! no preserved layers; a present but malformed Private entry is corruption.
 
@@ -79,17 +78,49 @@ impl LayeredPdfError {
 /// back only when this reports [`LayeredPdfError::Absent`].
 pub(crate) fn import_page(name: &str, page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt) -> Result<ImportResult, LayeredPdfError> {
     ctl.check().map_err(|_| LayeredPdfError::Cancelled)?;
-    layered_page(page, options, ctl).map(|(mut document, warnings)| {
+    layered_page(page, options, ctl, None).map(|(mut document, warnings)| {
         document.name = name.to_owned();
         ImportResult { document, warnings, source_read_only: true, preview_only: false }
     })
+}
+
+/// Recovers a page while charging previously retained artboards and tile-translation workspace
+/// to the same PSD allowance. The caller must keep this estimate for the whole import.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_artboard_page(
+    name: &str,
+    page: &Page<'_>,
+    options: &crate::ImportOptions,
+    ctl: &Interrupt,
+    retained: &mut crate::psd_budget::PsdMemoryEstimate,
+) -> Result<ImportResult, LayeredPdfError> {
+    ctl.check().map_err(|_| LayeredPdfError::Cancelled)?;
+    layered_page(page, options, ctl, Some(retained)).map(|(mut document, warnings)| {
+        document.name = name.to_owned();
+        ImportResult { document, warnings, source_read_only: true, preview_only: false }
+    })
+}
+
+/// Admits the cumulative artboard peak, charging only its increase to an enclosing PSD attempt.
+pub(crate) fn admit_artboard_budget(
+    estimate: &crate::psd_budget::PsdMemoryEstimate,
+    previous_total: u64,
+    options: &crate::ImportOptions,
+    ctl: &Interrupt,
+) -> Result<crate::psd_gate::AdmissionGuard, IoError> {
+    if crate::psd_gate::in_enclosing_attempt() && estimate.total_bytes != u64::MAX {
+        crate::memory::nested_import_local_bound(estimate.total_bytes, options.psd_max_pixel_bytes, options.psd_approved_estimate)?;
+        let incremental = crate::psd_budget::PsdMemoryEstimate { total_bytes: estimate.total_bytes.saturating_sub(previous_total), ..*estimate };
+        crate::admit_psd(&incremental, ctl, options)
+    } else {
+        crate::admit_psd(estimate, ctl, options)
+    }
 }
 
 /// Loads a size-checked PDF and imports a one-based page's preserved layers with default import settings.
 #[cfg(test)]
 fn layered_result(name: &str, bytes: &[u8], page: usize, password: Option<&str>, ctl: &Interrupt) -> Result<ImportResult, LayeredPdfError> {
     ctl.check().map_err(|_| LayeredPdfError::Cancelled)?;
-    validate_pdf_size_len(bytes.len(), photocraft_doc::PdfImportMode::Layers)?;
     let pdf = crate::pdf_import::load(bytes, password).map_err(|error| LayeredPdfError::pdf(error.to_string()))?;
     let page = pdf
         .pages()
@@ -100,7 +131,12 @@ fn layered_result(name: &str, bytes: &[u8], page: usize, password: Option<&str>,
 
 /// Reconstructs an editable document from Photoshop private streams after validation and PSD memory admission.
 /// Returns combined import warnings, rejecting damaged editable channels rather than substituting a rendered page.
-fn layered_page(page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt) -> Result<(photocraft_doc::Document, Vec<String>), LayeredPdfError> {
+fn layered_page(
+    page: &Page<'_>,
+    options: &crate::ImportOptions,
+    ctl: &Interrupt,
+    retained: Option<&mut crate::psd_budget::PsdMemoryEstimate>,
+) -> Result<(photocraft_doc::Document, Vec<String>), LayeredPdfError> {
     let private = photoshop_private(page)?;
     ctl.check().map_err(|_| LayeredPdfError::Cancelled)?;
     let mut image_source = decode_private_stream(private_stream(&private, b"StandardImageFileData")?, "StandardImageFileData")?;
@@ -129,8 +165,23 @@ fn layered_page(page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt
     let file = layers.into_psd(header, resources, ImageData::new(Compression::Raw, Vec::new()));
     check_group_depth(&file).map_err(|error| LayeredPdfError::corrupt(error.to_string()))?;
     ctl.check().map_err(|_| LayeredPdfError::Cancelled)?;
-    let estimate = crate::psd_budget::estimate(&file).map_err(LayeredPdfError::Import)?;
-    let _admission = crate::admit_psd(&estimate, ctl, options).map_err(LayeredPdfError::Import)?;
+    let mut estimate = crate::psd_budget::estimate(&file).map_err(LayeredPdfError::Import)?;
+    if let Some(previous) = retained.as_deref() {
+        // A whole-pixel move can split one tile across four destination tiles. Keep the
+        // source tiles alive as workspace until that page has moved; no page is resampled.
+        let translated_tiles = estimate.tile_bytes.saturating_mul(4);
+        estimate.workspace_bytes = estimate.workspace_bytes.saturating_add(estimate.tile_bytes).max(previous.workspace_bytes);
+        estimate.retained_bytes =
+            estimate.retained_bytes.saturating_sub(estimate.tile_bytes).saturating_add(translated_tiles).saturating_add(previous.retained_bytes);
+        estimate.tile_bytes = translated_tiles.saturating_add(previous.tile_bytes);
+        estimate.total_bytes = estimate.retained_bytes.saturating_add(estimate.workspace_bytes);
+    }
+    let _admission = if let Some(previous) = retained.as_deref() {
+        admit_artboard_budget(&estimate, previous.total_bytes, options, ctl)
+    } else {
+        crate::admit_psd(&estimate, ctl, options)
+    }
+    .map_err(LayeredPdfError::Import)?;
     let txt2 = file.global_blocks.iter().find(|block| &block.key == b"Txt2").and_then(|block| photocraft_text::psd::parse_txt2(&block.data));
     let (mut document, psd_warnings, damaged, fatal_error) = psd_to_document_owned(file, ctl, None, true).ok_or(LayeredPdfError::Cancelled)?;
     if let Some(error) = fatal_error {
@@ -141,6 +192,9 @@ fn layered_page(page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt
     }
     crate::text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| LayeredPdfError::Cancelled)?;
     warnings.extend(psd_warnings);
+    if let Some(retained) = retained {
+        *retained = estimate;
+    }
     Ok((document, warnings))
 }
 
@@ -239,15 +293,10 @@ fn composite_icc_profile(composite: &Stream<'_>) -> Result<Option<Vec<u8>>, Laye
     decode_private_stream(profile, "CompositeImage ICC profile").map(Some)
 }
 
-/// Validates the preservation-path input size without inspecting the bytes,
-/// keeping the allocation boundary and Render exemption testable without a
-/// huge PDF. Call before loading; Render retains its own resource guards.
-pub(crate) fn validate_pdf_size_len(len: usize, mode: photocraft_doc::PdfImportMode) -> Result<(), LayeredPdfError> {
-    if mode != photocraft_doc::PdfImportMode::Render && len > MAX_PDF_BYTES {
-        return Err(LayeredPdfError::pdf(format!(
-            "PDF is larger than the {} MiB limit for preserved Photoshop layers; choose PDF render mode to open its page appearance",
-            MAX_PDF_BYTES >> 20
-        )));
+/// Check the reader's source limit before either the dialog or the importer opens the bytes.
+pub(crate) fn validate_pdf_size_len(len: usize) -> Result<(), LayeredPdfError> {
+    if len > MAX_PDF_BYTES {
+        return Err(LayeredPdfError::pdf(format!("PDF is larger than the {} MiB input limit", MAX_PDF_BYTES >> 20)));
     }
     Ok(())
 }

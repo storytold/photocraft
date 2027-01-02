@@ -51,8 +51,10 @@ pub struct DocState {
     /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
     /// its own: relative links inside resolve against it (#12239). It is not a Save path.
     pub link_base: Option<String>,
-    /// An Affinity document (or its preview) must not acquire the native source as its Save path.
+    /// An import-only document (or its preview) must not acquire the source as its Save path.
     pub source_read_only: bool,
+    /// The filesystem source of an import-only Open As document. Never a Save path or read authority.
+    pub import_source_path: Option<String>,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
@@ -387,6 +389,7 @@ impl DocState {
             opening_raw_source: None,
             link_base: None,
             source_read_only: false,
+            import_source_path: None,
             revision: 1,
             saved_revision: 1,
             saved_channels,
