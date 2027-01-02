@@ -13,7 +13,7 @@ fn fixture() -> Session {
 }
 
 fn marker() -> Value {
-    json!({"length": 5, "displayText": true, "fontSize": 4})
+    json!({"length": 1, "displayText": true, "fontSize": 4})
 }
 
 fn doc(s: &Session) -> Arc<Document> {

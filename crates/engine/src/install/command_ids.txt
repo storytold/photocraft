@@ -594,6 +594,7 @@ type.convertToPointText
 type.togglePointParagraph
 type.dynamicText.block
 type.dynamicText.off
+type.dynamicText.release
 type.dynamicText.set
 type.warpText
 type.attachToPath
@@ -863,6 +864,7 @@ layer.layerContentOptions
 layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
+layer.cleanup
 layer.copyCSS
 layer.copySvg
 layer.copyShapeAttributes
@@ -911,6 +913,7 @@ layer.new.artboardFromLayers
 layer.artboard.set
 view.clearSelectedArtboardGuides
 layer.artboard.addBeside
+layer.artboard.autoSizeCanvas
 view.show.artboardNames
 file.export.artboardsToFiles
 file.export.artboardsToPdf
@@ -973,6 +976,7 @@ gradient.presets.list
 gradient.presets.select
 gradient.presets.stop
 gradient.presets.apply
+gradient.fill.nextPreset
 gradient.presets.new
 gradient.presets.edit
 gradient.presets.reset
@@ -1031,6 +1035,8 @@ slice.promote
 slice.delete
 slice.combine
 slice.divide
+slice.align
+slice.distribute
 slice.arrange
 slice.list
 layer.newLayerBasedSlice
@@ -1138,3 +1144,14 @@ curves.presets.delete
 levels.presets.save
 levels.presets.load
 levels.auto
+library.list
+library.get
+library.create
+library.rename
+library.delete
+library.add
+library.renameItem
+library.duplicateItem
+library.removeItem
+library.applyItem
+library.setColor
