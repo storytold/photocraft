@@ -34,6 +34,8 @@ pub const FOOTER_DELETE: &str = "trash";
 pub const TYPE_ORIENTATION_VERTICAL: &str = "type-orientation-vertical";
 /// The Dynamic Text toggle of the type task bar and the Type options bar.
 pub const TYPE_DYNAMIC: &str = "type-dynamic";
+/// The Layers panel's thumbnail glyph of a warped type layer: a T over an arc (#32431).
+pub const TYPE_WARPED: &str = "type-warped";
 
 /// The Slice tool's pointer over the canvas: our own knife, its blade tip at the lower left. The toolbar's
 /// `slice_knife` differs per icon set (one set draws scissors), so the pointer has one drawing of its own (#26608).
