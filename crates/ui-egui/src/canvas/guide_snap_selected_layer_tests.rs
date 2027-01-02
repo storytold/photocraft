@@ -68,6 +68,9 @@ fn horizontal_guides(h: &AppHarness) -> Vec<f64> {
 #[test]
 fn a_ruler_guide_snaps_to_the_selected_layer_edge_with_the_move_tool() {
     let mut h = harness();
+    let st = h.state().session.active().unwrap();
+    let a = st.doc.layers.iter().find(|layer| layer.name == "A").expect("layer A").id;
+    assert_eq!(st.selected_layers(), &[a], "A stays the selected layer before the drag");
     let rect = testing::view(h.state()).expect("the canvas showed").rect;
     let from = pos2(canvas_at(&h, 200.0, 263.0).x, rect.top() - 4.0);
     let to = canvas_at(&h, 200.0, 263.0);

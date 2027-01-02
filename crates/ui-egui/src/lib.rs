@@ -955,6 +955,9 @@ pub struct PhotocraftApp {
     /// began this one: the Move tool then drags no layer and the box marquees draw none, so the selected layers stay snap
     /// targets (`snap_ui::moving_pixels`, `snap_ui::options`).
     pub(crate) guide_dragging: bool,
+    /// The canvas whose pass reported the guide drag last: only it clears `guide_dragging`, so another view of the
+    /// active document does not overwrite the flag while the drag runs (#34367).
+    pub(crate) guide_drag_view: Option<canvas::document_display::CanvasHost>,
     /// What the chrome derives from each open document, kept per document revision (`app::doc_queries`).
     pub(crate) doc_queries: app::doc_queries::DocQueries,
     /// The saved workspaces and the one shown (`workspace_ui`).

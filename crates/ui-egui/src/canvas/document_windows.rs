@@ -627,6 +627,11 @@ pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
     if let Some(host) = host_of(app, key) {
         let ctx = app.ctx().clone();
         super::tools::cancel_canvas_gesture(app, &ctx, host);
+        // The closed view can no longer report the drag's end, so its guide state ends here (#34367).
+        if app.guide_drag_view == Some(host) {
+            app.guide_dragging = false;
+            app.guide_drag_view = None;
+        }
     }
     if app.ui.extra_views.front(key.doc) == key {
         make_front(app, other);
