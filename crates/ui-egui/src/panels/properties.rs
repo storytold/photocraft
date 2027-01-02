@@ -74,6 +74,10 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "align_distribute_rows_tests.rs"]
+mod align_distribute_rows_tests;
+
+#[cfg(test)]
 #[path = "embedded_smart_object_header_tests.rs"]
 mod embedded_smart_object_header_tests;
 
