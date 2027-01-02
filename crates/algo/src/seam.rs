@@ -699,7 +699,7 @@ fn resample_protection(w: usize, h: usize, p: &[f32], new_w: usize) -> Vec<f32> 
     out
 }
 
-/// Plain bilinear resize (the non-content-aware part of the Amount blend).
+/// Plain bilinear resize.
 pub fn resize_bilinear(w: usize, h: usize, ch: usize, img: &[f32], nw: usize, nh: usize) -> Vec<f32> {
     let Some(len) = nw.checked_mul(nh).and_then(|n| n.checked_mul(ch)) else {
         return Vec::new();

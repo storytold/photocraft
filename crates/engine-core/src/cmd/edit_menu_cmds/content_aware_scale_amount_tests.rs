@@ -89,6 +89,24 @@ fn amount_50_leaves_one_copy_of_each_object() {
     assert_one_image(&row_of(&s, id, 290), &[(SKIN, 1), (BLUE, 1)], "y 290");
 }
 
+/// The same at other Amounts, and for a height change: the column through the red square stays one sky, one red
+/// square and one grass, with blends only at the edges.
+#[test]
+fn other_amounts_and_a_height_change_leave_one_copy_too() {
+    for amount in [25, 75] {
+        let (mut s, id) = session();
+        s.execute(SCALE, json!({"scaleX": 50, "scaleY": 100, "amount": amount, "x": 150})).unwrap();
+        assert_one_image(&row_of(&s, id, 180), &[(RED, 1), (YELLOW, 2)], &format!("amount {amount}, y 180"));
+    }
+    for amount in [25, 75] {
+        let (mut s, id) = session();
+        s.execute(SCALE, json!({"scaleX": 100, "scaleY": 50, "amount": amount})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        let column: Vec<[f32; 4]> = (0..200).map(|y| surface.rgba(300, y)).collect();
+        assert_one_image(&column, &[(SKY, 1), (RED, 1), (GRASS, 1)], &format!("amount {amount}, column 300"));
+    }
+}
+
 /// The live preview shares the computation: at full size it shows the same one image.
 #[test]
 fn the_preview_at_amount_50_shows_one_copy_too() {
