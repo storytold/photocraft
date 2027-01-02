@@ -167,6 +167,20 @@ fn drop_on_base_with_clipped_layer_above_keeps_active_placement() {
 }
 
 #[test]
+fn drop_under_an_adjustment_layer_keeps_active_placement() {
+    let mut app = app();
+    let background = active(&app);
+    let shape = made(app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap());
+    let adjustment = made(app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap());
+    let pixels = paint_corner(&mut app, Rect::from_xywh(120, 80, 30, 30));
+    assert_eq!(order(&app), [background, shape, adjustment, pixels]);
+
+    // The adjustment stops the hit search: neither above it nor above the shape, but above the active layer.
+    let placed = place_at(&mut app, [25, 25]);
+    assert_eq!(order(&app), [background, shape, adjustment, pixels, placed]);
+}
+
+#[test]
 fn shape_create_rejects_a_malformed_or_unknown_above() {
     let mut app = app();
     let top = paint_corner(&mut app, Rect::from_xywh(10, 10, 40, 40));

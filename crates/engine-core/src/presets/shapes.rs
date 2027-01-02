@@ -558,12 +558,15 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Whether placing a dropped shape directly above `id` stays unclipped (`id` is not clipped and no
-/// clipped layer sits right above it) and out of locked groups (#31955).
+/// clipped layer sits right above it), out of locked groups, and is a real hit (`id` is not an
+/// artboard or an adjustment layer) (#31955).
 fn drop_target_editable(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
     let Some(layer) = doc.layer(id) else {
         return false;
     };
-    if layer.artboard().is_some() || layer.clipped {
+    // `drop_target` stops at an adjustment layer wherever the pointer is (not measured, #17723): keep
+    // the earlier placement above the active layer, as a gradient drop does.
+    if layer.artboard().is_some() || layer.clipped || matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_)) {
         return false;
     }
     let Some(path) = doc.path_of(id) else {
