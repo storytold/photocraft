@@ -195,7 +195,7 @@ fn engine_execute_keeps_the_command_error_and_disable_reason() {
 
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.paste", "params": {"as": "text"}}));
-    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path or shape", "errorCode": "invalid_parameters"}));
+    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path, shape or smart", "errorCode": "invalid_parameters"}));
 }
 
 #[test]
@@ -1345,6 +1345,74 @@ fn preferences_apply_respects_the_automation_command_policy() {
 }
 
 #[test]
+fn confirming_delete_styles_over_a_replaced_style_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let id = app.session.active().unwrap().doc.text_styles.paragraph[0].id;
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    // The highest id is free again, and the same name is taken by another style.
+    app.session.execute("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    app.session.execute("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 40}, "fromSelection": false})).unwrap();
+    let replaced = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    assert_eq!(replaced[0].id, id, "the replacement has the id the question asked about");
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "The document changed. Please request deletion again.");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, replaced, "the replacement is kept");
+    assert!(app.dialog_open(), "the question stays open");
+    assert!(!crate::dialogs::alerts::dismissed(&app, "type.paragraphStyle.delete.confirmation"));
+}
+
+#[test]
+fn confirming_delete_styles_that_the_automation_policy_denies_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let services = crate::Services {
+        automation_command: Some(Box::new(|id, _| {
+            if id == "type.paragraphStyle.delete" { Err(photocraft_engine::EngineError::Other("style deletion denied".into())) } else { Ok(()) }
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let styles = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(styles[0].id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "style deletion denied");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, styles, "nothing is deleted");
+    assert!(app.dialog_open(), "the question stays open");
+}
+
+/// The reply has the policy's own code, as for the command itself (#30677).
+#[test]
+fn discard_on_restore_all_frames_that_the_policy_denies_answers_with_its_code() {
+    let mut app = crate::menus::restore_all_frames_confirm_tests::app();
+    let ctx = app.ctx().clone();
+    let command = "layer.videoLayers.restoreAllFrames";
+    crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+    app.services.automation_command = Some(Box::new(move |id, _| {
+        let denied = || photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: "restore denied".into(),
+        };
+        if id == command { Err(denied()) } else { Ok(()) }
+    }));
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "discard"}));
+    assert_eq!((&reply["ok"], &reply["error"]), (&json!(false), &json!("restore denied")), "{reply}");
+    assert_eq!(reply["errorCode"], json!(photocraft_engine::error::AutomationErrorCode::PathNotAuthorized), "{reply}");
+    assert!(app.dialog_open(), "the question stays open");
+    assert!(app.session.is_enabled(command), "the paint is kept");
+}
+
+#[test]
 fn synthetic_shortcuts_use_the_automation_command_policy() {
     let services = crate::Services {
         automation_command: Some(Box::new(|id, _| {
@@ -2082,7 +2150,7 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
     let ctx = app.ctx().clone();
 
     let r = call(&mut app, &ctx, "app.open", json!({"path": "native.pcraft"}));
-    assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": []}), "{r}");
+    assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": [], "profile": {"action": "untagged"}}), "{r}");
     assert_eq!(app.session.active().unwrap().doc.name, "Native");
     let r = call(&mut app, &ctx, "app.open", json!({"path": "missing.png"}));
     assert_eq!(r["errorCode"], "file_not_found");
@@ -2988,6 +3056,32 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     // Magic Eraser has no menu.
     shift_right(&mut app, "magicEraser");
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
+}
+
+/// The Open SVG dialog's file and measured size are fixed when it opens: `ui.dialog.set` can change
+/// its Width and Height, but not the file a person's OK would then open.
+#[test]
+fn automation_cannot_retarget_an_open_svg_dialog() {
+    let dir = std::env::temp_dir().join(format!("pc-svg-retarget-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("icon.svg");
+    std::fs::write(&path, br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>"#).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    let ctx = egui::Context::default();
+    crate::svg_open_ui::ask(&mut app, &path.to_string_lossy(), None).unwrap();
+    let id = craft::ui::dialog::dialog_id(crate::svg_open_ui::KEY);
+    assert!(app.framework.dialogs.stack().contains(id), "the Open SVG dialog opened");
+    let dialog = id.value().to_string();
+    for (field, value) in [("path", json!("/b/other.svg")), ("naturalWidth", json!(1.0)), ("naturalHeight", json!(1.0)), ("source", json!("other"))] {
+        let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": dialog, "field": field, "value": value}));
+        assert!(r.get("error").is_some(), "{field}: {r}");
+    }
+    let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": dialog, "field": "width", "value": 40.0}));
+    assert!(r.get("error").is_none(), "{r}");
+    let fields = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).unwrap().fields();
+    assert_eq!((fields.number("width"), fields.number("height")), (Some(40.0), Some(20.0)), "Height follows Width");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #13165: `ui.window.open` names a document, which would become the active one under an open modal dialog.

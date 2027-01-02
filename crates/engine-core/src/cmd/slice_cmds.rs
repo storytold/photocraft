@@ -8,6 +8,7 @@
 //! without a history step of their own (the change is implied by the edit that moved the layer).
 //! Slices are addressed by stored id (`"slice"`) or by their displayed number (`"number"`).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use photocraft_doc::slices::{self, ResolvedSlice, Slice, SliceKind, SliceOrigin};
@@ -32,9 +33,29 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+impl Session {
+    /// Whether View › Lock Slices is on for the active document.
+    pub fn slices_locked(&self) -> bool {
+        self.active().is_some_and(|d| self.slices_locked_in(d.doc.id))
+    }
+
+    /// Whether View › Lock Slices is on for `document`.
+    pub fn slices_locked_in(&self, document: photocraft_doc::DocId) -> bool {
+        self.file_menu.slices_locked.contains(&document)
+    }
+
+    /// The documents with View › Lock Slices on.
+    pub fn documents_with_locked_slices(&self) -> &craft_tracked::Tracked<Vec<photocraft_doc::DocId>> {
+        &self.file_menu.slices_locked
+    }
+}
+
+/// The refusal the slice tools and New Layer Based Slice explain with the same alert.
+pub const SLICES_LOCKED: &str = "slices are locked (View › Lock Slices)";
+
 fn unlocked(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.file_menu.slices_locked { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
+    if s.slices_locked() { Err(SLICES_LOCKED.into()) } else { Ok(()) }
 }
 
 fn has_slices(s: &Session) -> std::result::Result<(), String> {
@@ -42,8 +63,13 @@ fn has_slices(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| !d.doc.slices.is_empty()) { Ok(()) } else { Err("the document has no user or layer-based slices".into()) }
 }
 
+/// The lock refusal for New Layer Based Slice in automation listings and command execution.
+/// The menu stays available on eligible layers so it can explain how to unlock slices (#30831).
+pub(crate) fn layer_slice_lock_reason(s: &Session, id: &str) -> Option<&'static str> {
+    (id == "layer.newLayerBasedSlice" && s.slices_locked()).then_some(SLICES_LOCKED)
+}
+
 fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
-    unlocked(s)?;
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
@@ -487,7 +513,7 @@ pub(crate) fn arrange_enabled(s: &Session, id: &str, p: &Value) -> Option<std::r
 /// Whether a valid Arrange Slice call changes nothing (the slice is already at that end): dispatch keeps a floating
 /// selection floating for it, as the call neither edits the document nor adds a History step.
 pub(crate) fn arrange_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
-    id == "slice.arrange" && !s.file_menu.slices_locked && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
+    id == "slice.arrange" && !s.slices_locked() && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
 }
 
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
@@ -723,6 +749,233 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"slices": ids, "count": n}))
 }
 
+/// Which edge or centre of the selected slices Align and Distribute line up, on which axis.
+#[derive(Clone, Copy)]
+struct Anchor {
+    /// `true` for left, horizontal centre and right (moves along x).
+    horizontal: bool,
+    /// 0 the start edge (left, top), 1 the centre, 2 the end edge (right, bottom).
+    at: i64,
+}
+
+impl Anchor {
+    fn parse(edge: &str) -> Option<Anchor> {
+        let (horizontal, at) = match edge {
+            "left" => (true, 0),
+            "horizontalCenter" => (true, 1),
+            "right" => (true, 2),
+            "top" => (false, 0),
+            "verticalCenter" => (false, 1),
+            "bottom" => (false, 2),
+            _ => return None,
+        };
+        Some(Anchor { horizontal, at })
+    }
+
+    /// The slice's extent along the anchor's axis.
+    fn span(self, r: Rect) -> (i64, i64) {
+        if self.horizontal { (i64::from(r.x0), i64::from(r.x1)) } else { (i64::from(r.y0), i64::from(r.y1)) }
+    }
+
+    /// Twice the anchor's coordinate on `r`, so centres stay whole numbers.
+    fn key2(self, r: Rect) -> i64 {
+        let (lo, hi) = self.span(r);
+        match self.at {
+            0 => 2 * lo,
+            1 => lo + hi,
+            _ => 2 * hi,
+        }
+    }
+
+    /// `r` moved along the axis so twice its anchor coordinate is `num / den` (`den > 0`); half
+    /// pixels round down, as the reference application does (112.5 becomes 112). How it rounds a
+    /// negative position that is not a whole pixel was not measured, so that move is refused.
+    fn moved(self, r: Rect, num: i64, den: i64) -> std::result::Result<Rect, Unmoved> {
+        let (lo, hi) = self.span(r);
+        let offset = self.key2(r) - 2 * lo;
+        let n = num.checked_sub(offset.checked_mul(den).ok_or(Unmoved::Range)?).ok_or(Unmoved::Range)?;
+        let q = den.checked_mul(2).ok_or(Unmoved::Range)?;
+        if n < 0 && n % q != 0 {
+            return Err(Unmoved::NegativeFraction);
+        }
+        let new_lo = n.div_euclid(q);
+        let new_hi = new_lo.checked_add(hi - lo).ok_or(Unmoved::Range)?;
+        let (a, b) = (i32::try_from(new_lo).map_err(|_| Unmoved::Range)?, i32::try_from(new_hi).map_err(|_| Unmoved::Range)?);
+        Ok(if self.horizontal { Rect::new(a, r.y0, b, r.y1) } else { Rect::new(r.x0, a, r.x1, b) })
+    }
+}
+
+/// Why a slice could not be moved to its aligned or distributed place.
+#[derive(Clone, Copy)]
+enum Unmoved {
+    /// The new rectangle leaves the 32-bit coordinate range.
+    Range,
+    /// The exact new place is a negative coordinate that is not a whole pixel (a half, or a third
+    /// when four slices are distributed), whose rounding was not measured in the reference
+    /// application.
+    NegativeFraction,
+}
+
+impl Unmoved {
+    fn error(self, cmd: &str, what: &str) -> EngineError {
+        match self {
+            Unmoved::Range => bad(cmd, format!("the {what} slices leave the 32-bit coordinate range")),
+            Unmoved::NegativeFraction => {
+                bad(cmd, "unsupported: rounding a negative position that is not a whole pixel is not supported yet; the slices are unchanged")
+            }
+        }
+    }
+}
+
+/// The stored user slices `"slices"` names, at least `min` of them, with their rectangles, in the
+/// order given (repeats dropped). An unknown id, an auto slice or a layer-based slice is an error:
+/// how the reference application aligns those was not measured, so they stay as they are.
+fn user_slices(s: &Session, p: &Value, cmd: &str, min: usize) -> Result<Vec<(u32, Rect)>> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let a = p.get("slices").and_then(Value::as_array).ok_or_else(|| bad(cmd, "give \"slices\":[id…] (the selected user slices)"))?;
+    let mut by_id = HashMap::new();
+    for slice in &d.doc.slices.list {
+        by_id.entry(slice.id).or_insert(slice);
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for v in a {
+        let id = crate::commands::u32_id(cmd, "slices", v)?;
+        let sl = by_id.get(&id).ok_or_else(|| bad(cmd, format!("no slice with id {id}")))?;
+        if sl.origin != SliceOrigin::User {
+            return Err(bad(cmd, format!("slice {id} is not a user slice; promote it first")));
+        }
+        if seen.insert(id) {
+            out.push((id, sl.rect));
+        }
+    }
+    if out.len() < min {
+        return Err(bad(cmd, format!("select at least {min} user slices (got {})", out.len())));
+    }
+    Ok(out)
+}
+
+/// The new rectangles, unless one leaves the canvas (as with `slice.set`): then nothing moves.
+fn on_canvas(s: &Session, moved: Vec<(u32, Rect)>, cmd: &str) -> Result<Vec<(u32, Rect)>> {
+    let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
+    match moved.iter().find(|(_, r)| r.intersect(&canvas).is_empty()) {
+        Some((id, _)) => Err(bad(cmd, format!("slice {id} would leave the canvas; the slices are unchanged"))),
+        None => Ok(moved),
+    }
+}
+
+/// Writes the new rectangles as one history step named `label`; reports each slice's rectangle.
+fn apply_rects(s: &mut Session, label: &str, moved: Vec<(u32, Rect)>, cmd: &str) -> Result<Value> {
+    let report: Vec<Value> = moved.iter().map(|(id, r)| json!({"slice": id, "rect": [r.x0, r.y0, r.width(), r.height()]})).collect();
+    s.edit(label, |doc, _| {
+        let mut pending: HashMap<_, _> = moved.into_iter().collect();
+        for slice in &mut doc.slices.list {
+            if let Some(rect) = pending.remove(&slice.id) {
+                slice.rect = rect;
+            }
+        }
+        if !pending.is_empty() {
+            return Err(bad(cmd, "slice vanished"));
+        }
+        Ok(())
+    })?;
+    Ok(json!({"slices": report}))
+}
+
+fn edge_param<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
+    p.get("edge").and_then(Value::as_str).ok_or_else(|| bad(cmd, "give \"edge\""))
+}
+
+/// Align: every selected slice's edge or centre goes to the same edge or centre of their union.
+fn align(s: &mut Session, p: &Value) -> Result<Value> {
+    let moved = aligned(s, p)?;
+    apply_rects(s, "Align Slices", moved, "slice.align")
+}
+
+/// Where Align puts each selected slice, or why the call is refused; changes nothing.
+fn aligned(s: &Session, p: &Value) -> Result<Vec<(u32, Rect)>> {
+    let cmd = "slice.align";
+    let edge = edge_param(p, cmd)?;
+    let anchor = Anchor::parse(edge).ok_or_else(|| bad(cmd, format!("unknown edge `{edge}` (left|horizontalCenter|right|top|verticalCenter|bottom)")))?;
+    let sel = user_slices(s, p, cmd, 2)?;
+    let union = sel.iter().map(|(_, r)| *r).fold(Rect::EMPTY, |a, b| a.union(&b));
+    let target = anchor.key2(union);
+    let moved = sel
+        .into_iter()
+        .map(|(id, r)| anchor.moved(r, target, 1).map(|m| (id, m)))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| e.error(cmd, "aligned"))?;
+    on_canvas(s, moved, cmd)
+}
+
+/// Distribute: the outermost selected slices stay; the others move so their edges or centres are
+/// evenly spaced between them.
+fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
+    let moved = distributed(s, p)?;
+    apply_rects(s, "Distribute Slices", moved, "slice.distribute")
+}
+
+/// Where Distribute puts each selected slice, or why the call is refused; changes nothing.
+fn distributed(s: &Session, p: &Value) -> Result<Vec<(u32, Rect)>> {
+    let cmd = "slice.distribute";
+    let edge = edge_param(p, cmd)?;
+    let Some(anchor) = Anchor::parse(edge) else {
+        // The options bar's two Distribute buttons and the Distribute Spacing icons changed
+        // nothing in the reference application; until that is understood they are refused, never
+        // reported as done.
+        return Err(match edge {
+            "vertical" | "horizontal" | "spacingVertical" | "spacingHorizontal" => {
+                bad(cmd, format!("unsupported: distributing slices by `{edge}` is not supported yet; the slices are unchanged"))
+            }
+            _ => bad(
+                cmd,
+                format!(
+                    "unknown edge `{edge}` (top|verticalCenter|bottom|left|horizontalCenter|right; vertical|horizontal|spacingVertical|spacingHorizontal are not supported yet)"
+                ),
+            ),
+        });
+    };
+    let mut sel = user_slices(s, p, cmd, 3)?;
+    // Stable: slices with the same edge keep the order they were given in.
+    sel.sort_by_key(|(_, r)| anchor.key2(*r));
+    let (Some(first), Some(last)) = (sel.first().map(|(_, r)| anchor.key2(*r)), sel.last().map(|(_, r)| anchor.key2(*r))) else {
+        return Err(bad(cmd, "select at least 3 user slices"));
+    };
+    let gaps = i64::try_from(sel.len() - 1).map_err(|_| bad(cmd, "too many slices"))?;
+    let moved = sel
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, r))| {
+            // Twice the i-th evenly spaced coordinate is `num / gaps`.
+            let i = i64::try_from(i).map_err(|_| Unmoved::Range)?;
+            let num = first.checked_mul(gaps).and_then(|f| f.checked_add((last - first).checked_mul(i)?)).ok_or(Unmoved::Range)?;
+            anchor.moved(r, num, gaps).map(|m| (id, m))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| e.error(cmd, "distributed"))?;
+    on_canvas(s, moved, cmd)
+}
+
+/// Align Slices and Distribute Slices are planned with the params, before dispatch drops a floating
+/// piece: a call the plan refuses (no `"slices"`, an unknown edge or slice, a move that is not
+/// supported or leaves the canvas) fails here as the parameter error the plan gives and leaves the
+/// piece floating. Locked slices and a document without slices are left to `has_slices`, which
+/// refuses them as a disabled command.
+pub(crate) fn precheck_position(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let plan = match id {
+        "slice.align" => aligned,
+        "slice.distribute" => distributed,
+        _ => return Ok(()),
+    };
+    if has_slices(s).is_err() {
+        return Ok(());
+    }
+    if !p.get("slices").is_some_and(Value::is_array) {
+        return Err(bad(id, "give \"slices\":[id…] (the selected user slices)"));
+    }
+    plan(s, p).map(|_| ())
+}
+
 fn list(s: &mut Session) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // One entry per slice, in reading order of its first piece: auto slices as they resolve, a
@@ -742,7 +995,7 @@ fn list(s: &mut Session) -> Result<Value> {
         all.extend(stored_json(&d.doc, sl.id, &resolved));
     }
     let warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
-    Ok(json!({"slices": all, "locked": s.file_menu.slices_locked, "warnings": warnings}))
+    Ok(json!({"slices": all, "locked": s.slices_locked(), "warnings": warnings}))
 }
 
 fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
@@ -795,8 +1048,14 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn lock(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.file_menu.slices_locked);
-    s.file_menu.slices_locked = on;
+    let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
+    let was = s.slices_locked();
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
+    if on && !was {
+        s.file_menu.slices_locked.push(id);
+    } else if was && !on {
+        s.file_menu.slices_locked.retain(|locked| *locked != id);
+    }
     Ok(json!({"locked": on}))
 }
 
@@ -878,6 +1137,22 @@ pub fn specs() -> Vec<CommandSpec> {
             divide
         ),
         spec!(
+            "slice.align",
+            "Align Slices",
+            &[],
+            r##"{"slices":[id…] (at least 2 user slices),"edge":"left|horizontalCenter|right|top|verticalCenter|bottom"} (each slice's edge or centre goes to that of their union; a positive fractional start position rounds down; a negative fractional start position is refused and no slices move) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
+            has_slices,
+            align
+        ),
+        spec!(
+            "slice.distribute",
+            "Distribute Slices",
+            &[],
+            r##"{"slices":[id…] (at least 3 user slices),"edge":"top|verticalCenter|bottom|left|horizontalCenter|right"} (the outer slices stay, the others' edges or centres are evenly spaced; a positive fractional start position (a half, or a third when four or more slices are distributed) rounds down; a negative fractional start position is refused and no slices move; "vertical", "horizontal", "spacingVertical" and "spacingHorizontal" are refused as not supported yet) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
+            has_slices,
+            distribute
+        ),
+        spec!(
             "slice.arrange",
             "Arrange Slice",
             &[],
@@ -929,6 +1204,10 @@ mod matte_background_tests;
 mod select_history_names_tests;
 
 #[cfg(test)]
+#[path = "slice_cmds/align_tests.rs"]
+mod align_tests;
+
+#[cfg(test)]
 #[path = "slices_from_layers_tests.rs"]
 mod slices_from_layers_tests;
 
@@ -947,3 +1226,7 @@ mod arrange_tests;
 #[cfg(test)]
 #[path = "slice_cmds/flatten_keeps_slices_tests.rs"]
 mod flatten_keeps_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/lock_per_document_tests.rs"]
+mod lock_per_document_tests;

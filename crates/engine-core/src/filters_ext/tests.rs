@@ -156,6 +156,14 @@ fn new_filters_work_at_16_and_32_bit() {
         })
         .unwrap();
         for id in IDS {
+            // #32466: Wind is refused in 16-bit and 32-bit RGB documents.
+            if mode == "rgb" && id == "filter.stylize.wind" {
+                continue;
+            }
+            if id == "filter.blur.smartBlur" && depth != 8 {
+                assert!(!s.is_enabled(id));
+                continue;
+            }
             // Reduce Noise is refused in RGB 32-bit documents (#31762); reduce_noise_modes_tests covers it.
             if id == "filter.noise.reduceNoise" && depth == 32 && mode == "rgb" {
                 continue;
@@ -163,6 +171,7 @@ fn new_filters_work_at_16_and_32_bit() {
             // Refused in these documents (#30255 and the like); `filter_document_modes_tests` checks where.
             let refused = match id {
                 "filter.stylize.extrude" => depth > 8,
+                "filter.stylize.tiles" => mode == "rgb" && depth > 8,
                 "filter.other.hsbHsl" => mode != "rgb" || depth == 32,
                 "filter.render.lensFlare" | "filter.stylize.oilPaint" | "filter.video.ntscColors" => mode != "rgb",
                 // CMYK documents refuse De-Interlace (#28024, `deinterlace_modes_tests`).
@@ -522,7 +531,7 @@ fn clouds_resolve_seed_zero_to_a_fresh_seed_and_keep_explicit_seeds() {
         }
     }
     // Other seeded filters keep seed 0 as a seed: Photoshop records and replays theirs.
-    for id in ["filter.render.fibers", "filter.stylize.diffuse", "filter.pixelate.crystallize"] {
+    for id in ["filter.render.fibers", "filter.stylize.diffuse"] {
         let mut p = json!({});
         resolve_render_seed(id, &mut p);
         assert_eq!(p, json!({}), "{id}");
@@ -625,5 +634,26 @@ fn clouds_refuse_seeds_out_of_range() {
             assert!(s.execute(id, p.clone()).is_err(), "{id}: {p}");
         }
         assert_eq!(pixels(&s), before, "{id}");
+    }
+}
+
+/// Only new ZigZag runs round their inputs. Re-rendering a saved smart filter still reads its fractions (#32476).
+#[test]
+fn zigzag_runs_and_records_the_whole_values_without_changing_saved_filters() {
+    const ID: &str = "filter.distort.zigZag";
+    for amount in [12.5_f64, -12.5] {
+        let fractional = json!({"amount": amount, "ridges": 2.5});
+        let whole = json!({"amount": amount.round(), "ridges": 3});
+        let mut actual = session();
+        let mut expected = session();
+        actual.execute(ID, fractional.clone()).unwrap();
+        expected.execute(ID, whole.clone()).unwrap();
+        assert_eq!(pixels(&actual), pixels(&expected));
+        let (_, recorded) = crate::filters::last_filter(&actual).unwrap();
+        for key in ["amount", "ridges"] {
+            assert_eq!(recorded[key].as_f64(), whole[key].as_f64());
+        }
+        let Some(FilterParams::ZigZag { amount: saved, ridges, .. }) = params_for(ID, &fractional) else { panic!("saved ZigZag") };
+        assert_eq!((saved, ridges), (amount as f32, 2.5));
     }
 }

@@ -10,6 +10,7 @@ use photocraft_doc::text::{CharStyle, DesiredSpacing, ListMarker, ParagraphStyle
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, MAX_REFUSED_LINES, SOFT_HYPHEN};
+use super::limits::Reach;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
@@ -399,7 +400,9 @@ pub(super) struct Para<'a> {
     /// Runs intersecting the paragraph: `si0..si_end`.
     si0: usize,
     si_end: usize,
-    roman: Vec<(Range<usize>, f32, f32, usize)>,
+    pub(super) roman: Vec<(Range<usize>, f32, f32, usize)>,
+    /// The characters tsume tightens, by offset, as the paragraph's last first shaping has them (see `tsume`).
+    pub(super) tightened: RefCell<Vec<super::tsume::Tightened>>,
     fallback: Vec<String>,
     pub(super) indent_start: f32,
     indent_end: f32,
@@ -422,6 +425,9 @@ pub(super) struct Para<'a> {
     pub(super) split_hyphens: bool,
     /// The paragraph's word and letter spacing (shares of a space).
     spacing: DesiredSpacing,
+    /// How far its justified lines may be squeezed and stretched.
+    pub(super) least: Reach,
+    pub(super) most: Reach,
 }
 
 /// Whether a list item's wrapped lines hang under its text (#31460) wherever it is set in a
@@ -488,10 +494,13 @@ impl<'a> Para<'a> {
         let (box_x, box_y, box_w, box_h) = env.box_rect;
         let (line_origin, line_len) = if env.vertical { (box_y, box_h) } else { (box_x, box_w) };
         let avail = if env.is_box { Some((line_len - indent_start - indent_end).max(1.0)) } else { None };
+        let (least, most) = Reach::both(&ps);
         let mut para = Self {
             env,
             index,
             spacing: ps.desired_spacing(),
+            least,
+            most,
             ps,
             start: range.start,
             content_end,
@@ -506,6 +515,7 @@ impl<'a> Para<'a> {
             si0,
             si_end,
             roman: Vec::new(),
+            tightened: RefCell::default(),
             fallback,
             indent_start,
             indent_end,
@@ -676,12 +686,13 @@ impl<'a> Para<'a> {
     /// line holds nothing but the soft hyphen: its hyphen would draw on no line) and whether the
     /// line has room for it.
     pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Vec<LineEnd> {
-        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li), layout.is_rtl())).collect()
+        let (squeezes, rtl) = (self.squeezes(layout), layout.is_rtl());
+        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li), rtl, squeezes)).collect()
     }
 
     /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one. `rtl`: the
-    /// paragraph runs right to left.
-    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>, rtl: bool) -> Option<LineEnd> {
+    /// paragraph runs right to left. `squeezes`: the line may be squeezed to the minimum spacing.
+    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>, rtl: bool, squeezes: bool) -> Option<LineEnd> {
         let end = line.text_range().end;
         let at = end.saturating_sub(SOFT_HYPHEN.len());
         if !self.is_soft_hyphen(&(at..end)) {
@@ -703,9 +714,24 @@ impl<'a> Para<'a> {
         let fits = self.hyphens.end_width(point).is_some() || {
             let m = line.metrics();
             let room = self.line_room(line, slot, rtl);
-            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            let hyphen = width.unwrap_or(0.0);
+            let (text, hyphen) = if squeezes {
+                (self.least_width(line) / self.break_scale, hyphen * self.squeezed_hyphen(point))
+            } else {
+                (m.advance - m.trailing_whitespace, hyphen)
+            };
+            text + hyphen <= room + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
+    }
+
+    /// The share of its shaped width that the hyphen at `point` takes of a squeezed line's room, which is divided by the
+    /// paragraph's largest horizontal scale.
+    fn squeezed_hyphen(&self, point: usize) -> f32 {
+        // The hyphen belongs to the letter before it.
+        let run = self.env.style_at(point.saturating_sub(1).max(self.start));
+        let scale = self.env.styles.get(run).map_or(1.0, effective_horizontal_scale);
+        (1.0 + self.least.glyph) * scale / self.break_scale
     }
 
     /// The width `line` (area type: in `slot`) may be, shaped px, with the mark that hangs off its
@@ -721,24 +747,26 @@ impl<'a> Para<'a> {
     /// `refused` has been moved for the limits before. `no_room` is whether to look for the first
     /// kind.
     fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)], refused: &[usize], no_room: bool) -> Option<TightLine> {
-        let rtl = layout.is_rtl();
+        let (squeezes, rtl) = (self.squeezes(layout), layout.is_rtl());
         let mut in_row = 0u32;
         for (li, line) in layout.lines().enumerate() {
             let slot = slots.get(li);
-            let Some(end) = self.hyphen_end(&line, slot, rtl) else {
+            let Some(end) = self.hyphen_end(&line, slot, rtl, squeezes) else {
                 in_row = 0;
                 continue;
             };
             if refused.len() < MAX_REFUSED_LINES
                 && !refused.contains(&li)
-                && let Some(before) = self.before_word(&line, end.at, rtl)
+                && let Some(before) = self.before_word(&line, end.at, rtl, squeezes)
                 && (self.over_limit(in_row) || self.inside_zone(self.line_room(&line, slot, rtl) - before.text + before.hang))
             {
                 // Wide enough for the text before the word, and no more.
                 let narrower = self.line_room(&line, slot, rtl) - before.with_spaces - HYPHEN_ROOM_SLACK;
                 return Some(TightLine { line: li, narrower, no_room: None });
             }
-            if let Some(width) = end.width.filter(|w| no_room && !end.fits && tight_room(tight, li) < *w) {
+            // A squeezed line needs less room for its hyphen.
+            let width = end.width.map(|w| w * if squeezes { self.squeezed_hyphen(end.at) } else { 1.0 });
+            if let Some(width) = width.filter(|w| no_room && !end.fits && tight_room(tight, li) < *w) {
                 return Some(TightLine { line: li, narrower: width, no_room: Some(end.at) });
             }
             in_row = in_row.saturating_add(1);
@@ -760,18 +788,19 @@ impl<'a> Para<'a> {
 
     /// The text of `line` before the word it hyphenates at layer offset `at`: up to the last place
     /// the line could break without hyphenating. `None` when there is none, so the word fills the line.
-    /// `rtl`: the paragraph runs right to left.
-    fn before_word(&self, line: &parley::Line<'_, RunBrush>, at: usize, rtl: bool) -> Option<BeforeWord> {
+    /// `rtl`: the paragraph runs right to left. `squeezes`: measured at the minimum spacing, as such lines are broken.
+    fn before_word(&self, line: &parley::Line<'_, RunBrush>, at: usize, rtl: bool, squeezes: bool) -> Option<BeforeWord> {
         // In text order; a line's runs are in visual order.
         let mut clusters: Vec<(Range<usize>, f32, bool, bool)> =
             line.runs().flat_map(|run| run.clusters().map(|c| (c.text_range(), c.advance(), c.is_space_or_nbsp(), c.is_rtl())).collect::<Vec<_>>()).collect();
         clusters.sort_by_key(|c| c.0.start);
+        let least = if squeezes { self.least_ends(line) } else { Vec::new() };
         let (mut width, mut text, mut hang) = (0.0f32, 0.0f32, 0.0f32);
         let mut before = None;
         let mut previous: Option<char> = None;
         // The mark that starts the line hangs there (see `leading_hang`), not at its end too.
         let mut starts = true;
-        for (range, advance, space, is_rtl) in clusters {
+        for (i, (range, advance, space, is_rtl)) in clusters.into_iter().enumerate() {
             if self.map_offset(range.start) >= at {
                 break;
             }
@@ -785,7 +814,7 @@ impl<'a> Para<'a> {
             }
             // A hyphenation point is no other place to break.
             previous = drawn.chars().next_back().filter(|_| !self.is_soft_hyphen(&range));
-            width += advance;
+            width = least.get(i).map_or(width + advance, |end| end / self.break_scale);
             let stands = super::hanging::stands(drawn, advance);
             if !space {
                 text = width;
@@ -804,13 +833,14 @@ impl<'a> Para<'a> {
         if self.ps.hyphenate_limit == 0 {
             return None;
         }
+        let squeezes = self.squeezes(layout);
         let mut in_row = 0u32;
         for (li, line) in layout.lines().enumerate() {
-            let Some(end) = self.hyphen_end(&line, slots.get(li), layout.is_rtl()) else {
+            let Some(end) = self.hyphen_end(&line, slots.get(li), layout.is_rtl(), squeezes) else {
                 in_row = 0;
                 continue;
             };
-            if self.over_limit(in_row) && self.before_word(&line, end.at, layout.is_rtl()).is_none() {
+            if self.over_limit(in_row) && self.before_word(&line, end.at, layout.is_rtl(), squeezes).is_none() {
                 return Some(self.map_offset(line.text_range().start)..end.at + 1);
             }
             in_row = in_row.saturating_add(1);
@@ -830,9 +860,14 @@ impl<'a> Para<'a> {
             })
     }
 
+    /// Whether a style of the paragraph sets tsume.
+    fn has_tsume(&self) -> bool {
+        self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| super::tsume::share(st.tsume) > 0.0))
+    }
+
     /// What the paragraph's spacing adds after each character of run `ri`, and to each of its word spaces (px, before
     /// horizontal scale).
-    fn added_spacing(&self, ri: usize) -> (f32, f32) {
+    pub(super) fn added_spacing(&self, ri: usize) -> (f32, f32) {
         let space = self.env.space_px.get(ri).copied().unwrap_or(0.0);
         (self.spacing.letter * space, (self.spacing.word - 1.0) * space)
     }
@@ -845,11 +880,12 @@ impl<'a> Para<'a> {
         (self.spacing.letter != 0.0 || self.spacing.word != 1.0).then_some([StyleProperty::LetterSpacing(own + letter), StyleProperty::WordSpacing(word)])
     }
 
-    /// Whether a run of the paragraph has letter spacing: its own, tracking, or faux bold's widening. The
+    /// Whether a run of the paragraph has letter spacing: its own, tracking, faux bold's widening or tsume. The
     /// shaper starts a new run where letter spacing changes, so such a word is shaped in pieces
     /// around its soft hyphens.
     pub(super) fn is_letter_spaced(&self) -> bool {
         self.spacing.letter != 0.0
+            || self.has_tsume()
             || self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
     }
 
@@ -897,8 +933,9 @@ impl<'a> Para<'a> {
         if scale > 0.0 { scale } else { 1.0 }
     }
 
-    /// Shapes the paragraph, each tab widened by its letter spacing in `tab_spacing` (px).
-    fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32], roman_spacing: &[f32]) -> Layout<RunBrush> {
+    /// Shapes the paragraph, each tab widened by its letter spacing in `tab_spacing` (px), the other characters by
+    /// theirs in `spacing`.
+    fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32], spacing: &Spacing) -> Layout<RunBrush> {
         let env = self.env;
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
@@ -969,7 +1006,10 @@ impl<'a> Para<'a> {
             b.push(StyleProperty::LetterSpacing(spacing), at..at + 1);
             b.push(StyleProperty::WordSpacing(0.0), at..at + 1);
         }
-        for ((range, _, _, ri), &spacing) in self.roman.iter().zip(roman_spacing) {
+        for (range, width) in &spacing.tsume {
+            b.push(StyleProperty::LetterSpacing(*width), range.clone());
+        }
+        for ((range, _, _, ri), &spacing) in self.roman.iter().zip(&spacing.roman) {
             b.push(StyleProperty::LetterSpacing(spacing), range.clone());
             let mut feats = feature_list(&env.styles[*ri], env.small_caps[*ri]);
             feats.extend(["kern", "liga", "clig", "dlig"].map(|f| format!("\"{f}\" 0")));
@@ -1057,7 +1097,12 @@ impl<'a> Para<'a> {
         }
         let Some(a) = &env.area else {
             let max = self.avail.map(|a| a / self.break_scale);
+            let squeezes = self.may_squeeze() && {
+                layout.break_all_lines(None);
+                self.squeezes(layout)
+            };
             match max {
+                Some(max) if squeezes => self.break_squeezed(layout, max, tight),
                 Some(max) if self.hangs_punctuation() => self.break_hanging(layout, max, tight),
                 Some(max) if !tight.is_empty() => break_tight(layout, max, tight),
                 _ => layout.break_all_lines(max),
@@ -1089,22 +1134,39 @@ impl<'a> Para<'a> {
     /// that layout gives until they agree; if they don't settle, keep the safe layout.
     pub(super) fn break_paragraph(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, flow: &Flow) -> (Layout<RunBrush>, Vec<Slot>, bool) {
         let wide = if self.env.wraps { self.tab_px } else { 0.0 };
-        let mut roman_spacing: Vec<f32> = self.roman.iter().map(|r| r.1).collect();
-        let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+        let mut spacing = Spacing { roman: self.roman.iter().map(|r| r.1).collect(), tsume: Vec::new() };
+        let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
         // Only the layout returned counts the points found without room for their hyphen and the
         // re-breaks spent on them: those of a layout thrown away are given back.
         let start = self.tight_state();
-        if !self.roman.is_empty() {
+        let tsume = self.has_tsume();
+        if tsume {
+            let starts = self.line_starts(&mut layout);
+            // Without a width every character is on a line, also one an area shape has no room for.
+            layout.break_all_lines(None);
+            spacing.tsume = self.measure_tsume(&layout, &starts);
+        } else if !self.roman.is_empty() {
             let _ = self.break_lines(&mut layout, flow);
             self.restore_tight_state(&start);
+        }
+        if !self.roman.is_empty() || tsume {
             let advances = cluster_advances(&layout, &self.roman);
-            roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
-            layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+            spacing.roman = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
+            for (roman, (range, ..)) in spacing.roman.iter_mut().zip(&self.roman) {
+                *roman -= self.tightened_at(range.start).map_or(0.0, |t| t.cut);
+            }
+            layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
+            if tsume {
+                layout.break_all_lines(None);
+                if self.correct_spacing(&layout, &mut spacing.tsume) {
+                    layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
+                }
+            }
         }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
         if self.env.wraps && !self.tabs.is_empty() {
             let safe = self.tight_state();
-            if let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing, &start) {
+            if let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &spacing, &start) {
                 layout = settled;
                 slots = settled_slots;
                 full = settled_full;
@@ -1135,19 +1197,19 @@ impl<'a> Para<'a> {
         fcx: &mut parley::FontContext,
         layout: &Layout<RunBrush>,
         flow: &Flow,
-        roman_spacing: &[f32],
+        spacing: &Spacing,
         start: &(Vec<usize>, usize),
     ) -> Option<(Layout<RunBrush>, Vec<Slot>, bool)> {
         let first = self.tab_widths(layout);
         let mut want: Vec<f32> = first.iter().map(|t| t.width).collect();
         for _ in 0..4 {
-            let spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
+            let tab_spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
             // A tab in a run at 0 % horizontal scale divides by zero (#17962): shape no further and
             // keep the safe layout, so no non-finite spacing reaches the glyph positions.
-            if spacing.iter().any(|s| !s.is_finite()) {
+            if tab_spacing.iter().any(|s| !s.is_finite()) {
                 return None;
             }
-            let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
+            let mut next = self.shape(lcx, fcx, &tab_spacing, spacing);
             self.restore_tight_state(start);
             let (next_slots, next_full) = self.break_lines(&mut next, flow);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
@@ -1175,6 +1237,14 @@ impl<'a> Para<'a> {
     pub(super) fn align_options(&self) -> AlignmentOptions {
         AlignmentOptions { align_when_overflowing: !self.env.wraps }
     }
+}
+
+/// The letter spacing (px) the first shaping of a paragraph gives its characters.
+struct Spacing {
+    /// Of each of the paragraph's upright roman characters (`Para::roman`).
+    roman: Vec<f32>,
+    /// Of the words tsume tightens and the spaces between them.
+    tsume: Vec<(Range<usize>, f32)>,
 }
 
 /// A line to break again narrower (see `Para::tight_line`).
@@ -1215,7 +1285,7 @@ fn break_tight(layout: &mut Layout<RunBrush>, max: f32, tight: &[(usize, f32)]) 
 
 /// Whether vertical type sets `c` upright when its style doesn't rotate roman text (#9470): the
 /// rotating class except half-width katakana and Hangul, which keep their rotated setting.
-fn upright_roman(c: char) -> bool {
+pub(super) fn upright_roman(c: char) -> bool {
     vertical_class(c) == VClass::Rotate && !(0xFF61..=0xFFDC).contains(&(c as u32))
 }
 

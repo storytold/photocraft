@@ -50,7 +50,7 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
-pub(crate) use session::{PropertiesAdjust, layer_key};
+pub(crate) use session::{PropertiesAdjust, layer_key, show_live};
 pub use session::{layer_editor, layer_reset};
 
 /// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has
@@ -201,6 +201,12 @@ pub enum AdjustAsk {
     /// The Vibrance Properties' White balance button was toggled (#18838): the host arms (`true`) or disarms its
     /// canvas eyedropper.
     WhiteBalance(bool),
+    /// The Levels dialog's Options… (#25743): the host opens Auto Color Correction Options and runs Auto with what
+    /// it answers.
+    AutoOptions,
+    /// The Levels dialog's Auto button set its rows: the host takes the error of an earlier Auto that could not run
+    /// out of the status bar (#25743).
+    AutoRan,
 }
 
 /// Which row of the Curves dialog's gear menu was picked (#14379).
@@ -508,11 +514,14 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events.map(|value| reset_legacy_toggle(value, legacy, reset)), |value| AdjustValue::BrightnessContrast { value })
         }
         ("levels", AdjustValue::Levels { levels }) => {
-            let mut panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
+            let panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
                 .histograms(&setup.histograms)
-                .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
                 .context(context);
+            // The dialog has Auto, Options… (#25743) and the point pickers in its button column (#25727,
+            // `adjust_dialog::levels_column`), and the levels in a group box; Properties keeps the pickers in the panel
+            // and has no Options… (a Levels layer has it in the Properties menu).
+            let mut panel = if context.is_dialog() { panel.footer_auto(cx.pressed == Some(0)).framed() } else { panel.pickers(Bind::bound(&mut *cx.picker)) };
             if let Some(canvas) = cx.canvas {
                 panel = panel.canvas(canvas);
             }
@@ -523,6 +532,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 panel = panel.picker_enabled(craft::imaging::ui::adjust::TonePicker::Gray, false);
             }
             let out = panel.show(ui);
+            // Options… is the column's second footer button, read like Auto (the first); Properties shows none.
+            let in_dialog = context.is_dialog();
+            let options = in_dialog && cx.pressed == Some(1);
             // The panel reports `Some` only while Alt-dragging an input end and `None` as
             // soon as that gesture ends. Keep the previous report in shared setup state:
             // setup is cloned for each pass, and a per-clone Cell loses the release edge.
@@ -547,7 +559,8 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 Some(row) => levels_auto_events(out.edit, out.channel, row),
                 None => out.edit,
             };
-            lifted(edit, |levels| AdjustValue::Levels { levels })
+            let ask = if options { Some(AdjustAsk::AutoOptions) } else { (auto && in_dialog).then_some(AdjustAsk::AutoRan) };
+            AdjustOut { ask, ..lifted(edit, |levels| AdjustValue::Levels { levels }) }
         }
         ("curves", AdjustValue::Curves { curves }) => {
             // The Preset gear at the top of the dialog, where the reference puts it right of the
@@ -592,19 +605,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |values| AdjustValue::Exposure { values })
         }
         ("vibrance", AdjustValue::Vibrance { values, use_legacy }) => {
-            // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
-            // Tint, Vibrance, Saturation; the values vector is in the same order.
-            let words = Env::of(ui).words::<AdjustWords>();
-            // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and
-            // unitless in Properties, percent in the dialog. So they start from those rows.
-            let rows = || if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) };
-            let mut fields = rows();
-            let names = [("temperature", crate::i18n::t("Temperature").to_string().into()), ("tint", words.tint.clone())];
-            for (field, (key, label)) in fields.iter_mut().zip(names) {
-                field.key = key;
-                field.label = label;
-            }
-            fields.extend(rows());
+            let fields = vibrance_fields(ui, context.is_dialog());
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
@@ -754,6 +755,30 @@ pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool
     side_dialog_rows(ui, tl!("Exposure"), &fields, values, "exposure")
 }
 
+fn vibrance_fields(ui: &Ui, dialog: bool) -> Vec<AdjustField> {
+    // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
+    // Tint, Vibrance, Saturation; the values vector is in the same order.
+    let words = Env::of(ui).words::<AdjustWords>();
+    // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and
+    // unitless in Properties, percent in the dialog. So they start from those rows.
+    let rows = || if dialog { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) };
+    let mut fields = rows();
+    let names = [("temperature", crate::i18n::t("Temperature").to_string().into()), ("tint", words.tint.clone())];
+    for (field, (key, label)) in fields.iter_mut().zip(names) {
+        field.key = key;
+        field.label = label;
+    }
+    fields.extend(rows());
+    fields
+}
+
+pub(crate) fn vibrance_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
+    let AdjustValue::Vibrance { values, .. } = value else { return false };
+    let fields = vibrance_fields(ui, true);
+    let edit = AdjustSliders::new(tl!("Vibrance"), &fields, Bind::bound(values)).show(ui);
+    edit.submitted && !edit.unparsed
+}
+
 /// The modal Posterize controls: the Levels field and slider, as in Properties.
 pub(crate) fn posterize_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Posterize { values } = value else { return false };
@@ -792,7 +817,13 @@ fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], val
 mod exposure_layout_tests;
 
 #[cfg(test)]
+mod levels_dialog_layout_tests;
+
+#[cfg(test)]
 mod posterize_layout_tests;
+
+#[cfg(test)]
+mod vibrance_layout_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
