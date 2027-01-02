@@ -52,6 +52,18 @@ fn a_square_of_the_flat_gray_has_no_relief_in_cmyk() {
     }
 }
 
+/// A float layer stores the flat gray unrounded, through its colour model: in CMYK that is inks whose
+/// brightness need not be 0.5, and a square of it still has no relief.
+#[test]
+fn a_square_of_the_flat_gray_has_no_relief_in_float_cmyk() {
+    let format = PixelFormat::new(photocraft_color::ColorMode::Cmyk, photocraft_color::SampleType::F32, true);
+    let flat = photocraft_raster::from_rgba(&format, [0.5, 0.5, 0.5, 1.0]);
+    let out = embossed(format, &[0.0; 5], &flat);
+    for x in [16, 47] {
+        assert_eq!(out.pixel(x, 30), out.pixel(30, 30), "x {x}");
+    }
+}
+
 /// Not measured: a partly transparent pixel keeps counting with its stored colour.
 #[test]
 fn a_partly_transparent_neighbour_counts_with_its_colour() {

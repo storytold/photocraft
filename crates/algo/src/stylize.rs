@@ -155,13 +155,15 @@ fn mosaic_sum4(src: &Image, r: Rect, alpha: bool) -> Option<([f32; 4], f32)> {
 }
 
 /// The brightness of the gray that Emboss gives a flat area, as a layer of `sample` depth stores it: 128 of 255 in 8 bit.
+/// A float layer stores it unrounded, but still through the layer's colour model (CMYK inks).
 fn flat_relief_luma(ctx: &Ctx, sample: SampleType) -> f32 {
+    let stored = from_rgba(&fmt(ctx), [0.5, 0.5, 0.5, 1.0]);
     let steps = match sample {
         SampleType::U8 => 255.0,
         SampleType::U16 => 65535.0,
-        _ => return 0.5,
+        _ => return luma(ctx, &stored),
     };
-    let stored: Vec<f32> = from_rgba(&fmt(ctx), [0.5, 0.5, 0.5, 1.0]).iter().map(|v| (v * steps).round() / steps).collect();
+    let stored: Vec<f32> = stored.iter().map(|v| (v * steps).round() / steps).collect();
     luma(ctx, &stored)
 }
 
