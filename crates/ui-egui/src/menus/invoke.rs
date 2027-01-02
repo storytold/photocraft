@@ -957,6 +957,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
+    if let Some(result) = crate::panels::clone_source_menu_ui::run_marked(app, id, &params) {
+        return result;
+    }
     if id == "layer.selectUnderCursor" {
         return select_layer_under_cursor(app, ctx).map_err(EngineError::Other);
     }

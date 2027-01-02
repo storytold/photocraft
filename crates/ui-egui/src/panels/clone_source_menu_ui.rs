@@ -3,7 +3,8 @@
 //! the panel has that setting. Every entry runs the `cloneSource.*` command the panel's own control runs.
 //!
 //! A row fires its command with a `from` param, so that the same command fired from elsewhere (the control channel,
-//! a script) is not taken for the menu's; the param is dropped before the engine sees it.
+//! a script) is not taken for the menu's; the param is dropped before the engine sees it. `ui.menu.invoke` of a row
+//! with the params `ui.inspect` lists for it runs the row the same way (`run_marked`).
 
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
@@ -69,8 +70,9 @@ struct StatesFacts {
 fn facts(app: &PhotocraftApp) -> StatesFacts {
     let clone = &app.session.presets().clone;
     let slot = clone.active();
-    // `is_identity` also takes 360 degrees for none; the command still sets it to 0.
-    let resets = !slot.is_identity() || slot.rotation != 0.0;
+    // The command rewrites W, H, the angle and the flips to their defaults, so any difference counts, however small
+    // (`is_identity` allows 1e-9 and takes 360 degrees for none).
+    let resets = slot.scale != [100.0, 100.0] || slot.rotation != 0.0 || slot.flip_h || slot.flip_v;
     let o = &clone.overlay;
     StatesFacts { active: clone.active, resets, overlay: [o.show, o.clipped, o.auto_hide, o.invert] }
 }
@@ -90,27 +92,40 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &facts, || states(&facts))
 }
 
-/// Runs the entry `command` as the panel's control does, and reports whether it is one of this menu's.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    if command.params.get("from").and_then(Value::as_str) != Some(FROM) {
-        return false;
+/// The engine command and params a row of this menu runs, read from the row's `command`; `None` for a command that
+/// is not one of the menu's rows.
+fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<(&'static str, Value)> {
+    if params.get("from").and_then(Value::as_str) != Some(FROM) {
+        return None;
     }
-    let (id, params) = match command.id.as_str() {
-        SELECT => (SELECT, json!({ "index": command.params.get("index").cloned().unwrap_or(Value::Null) })),
+    Some(match id {
+        SELECT => (SELECT, json!({ "index": params.get("index").cloned().unwrap_or(Value::Null) })),
         RESET => (RESET, json!({})),
         OVERLAY => {
             let overlay = &app.session.presets().clone.overlay;
-            let current = match command.params.get("toggle").and_then(Value::as_str) {
+            let current = match params.get("toggle").and_then(Value::as_str) {
                 Some("show") => (overlay.show, "show"),
                 Some("clipped") => (overlay.clipped, "clipped"),
                 Some("autoHide") => (overlay.auto_hide, "autoHide"),
                 Some("invert") => (overlay.invert, "invert"),
-                _ => return false,
+                _ => return None,
             };
             (OVERLAY, json!({ current.1: !current.0 }))
         }
-        _ => return false,
-    };
+        _ => return None,
+    })
+}
+
+/// Runs the entry `command` as the panel's control does, and reports whether it is one of this menu's.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some((id, params)) = target(app, command.id.as_str(), &command.params) else { return false };
     super::preset_panels::run(app, id, params);
     true
+}
+
+/// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it (the `from` marker included): runs the row as
+/// the panel does and returns the engine's answer. `None` for any other call, which goes on as before.
+pub(crate) fn run_marked(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<photocraft_engine::Result<Value>> {
+    let (id, params) = target(app, id, params)?;
+    Some(app.run_typed(id, params))
 }

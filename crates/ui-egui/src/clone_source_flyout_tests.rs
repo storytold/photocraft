@@ -7,7 +7,7 @@ use craft::ui::runtime::commands::{CommandRef, CommandState};
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
@@ -18,7 +18,7 @@ use crate::panels::registry;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The entries in the reference order, with `None` for a separator.
-const ENTRIES: [Option<&str>; 13] = [
+const ENTRIES: [Option<&str>; 12] = [
     Some("Source 1"),
     Some("Source 2"),
     Some("Source 3"),
@@ -31,7 +31,6 @@ const ENTRIES: [Option<&str>; 13] = [
     Some("Clip to Brush Tip"),
     Some("Auto Hide Overlay"),
     Some("Invert Overlay"),
-    None,
 ];
 
 fn app(with_document: bool) -> Box<PhotocraftApp> {
@@ -84,7 +83,7 @@ fn the_registry_lists_the_entries_in_order_with_separators() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let app = app(false);
     let shown: Vec<Option<String>> = rows(&app).into_iter().map(|row| row.map(|(label, _)| label)).collect();
-    let expected: Vec<Option<String>> = ENTRIES.iter().take(12).map(|e| e.map(str::to_owned)).collect();
+    let expected: Vec<Option<String>> = ENTRIES.iter().map(|e| e.map(str::to_owned)).collect();
     assert_eq!(shown, expected);
     assert!(registry::entry("cloneSource").unwrap().closing_rows_only, "the dock adds only Close and Close Tab Group");
 }
@@ -160,6 +159,13 @@ fn reset_transform_is_greyed_at_the_default_transform_and_enabled_when_anything_
     // 360 degrees reads as an angle the command still changes.
     app.run("cloneSource.set", json!({"rotation": 360})).unwrap();
     assert!(enabled(&app));
+    // So does a W or H a hair off 100 %: the command would still rewrite it.
+    fire(&mut app, "Reset Transform");
+    app.run("cloneSource.set", json!({"linked": false, "width": 100.000000000001})).unwrap();
+    assert!(app.session.presets().clone.active().scale[0] > 100.0, "the setting keeps the small difference");
+    assert!(enabled(&app), "enabled for a W a hair off 100 %");
+    fire(&mut app, "Reset Transform");
+    assert!(!enabled(&app));
 }
 
 #[test]
@@ -242,6 +248,17 @@ fn the_group_shows_the_menu_button_and_the_menu_lists_the_entries_then_only_the_
         assert!(at.y > last, "{label} follows the one before");
         last = at.y;
     }
+    // The dock passes the rows' states on: the current source is checked, the others are not, and Reset Transform is
+    // greyed at the default transform.
+    let node = |label: &'static str| {
+        [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio]
+            .into_iter()
+            .find_map(|role| h.query_by_role_and_label(role, label))
+            .unwrap_or_else(|| panic!("{label}"))
+    };
+    assert_eq!(node("Source 1").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "the current source is checked");
+    assert_ne!(node("Source 2").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "another source is not");
+    assert!(node("Reset Transform").accesskit_node().is_disabled(), "Reset Transform is greyed at the default transform");
     let close = entry(&h, "Close").expect("Close");
     let group = entry(&h, "Close Tab Group").expect("Close Tab Group");
     assert!(close.y > last && group.y > close.y, "Close and Close Tab Group end the menu");
@@ -265,4 +282,16 @@ fn the_menu_opens_by_keyboard() {
     h.key_press(egui::Key::Escape);
     h.run_steps(12);
     assert!(entry(&h, "Source 2").is_none(), "Escape closes it");
+}
+
+#[test]
+fn a_row_runs_through_ui_menu_invoke_with_the_params_the_inspection_lists_for_it() {
+    let mut app = app(false);
+    let ctx = app.ctx().clone();
+    for label in ["Source 3", "Show Overlay", "Reset Transform"] {
+        let command = command(&app, label);
+        let result = crate::menus::invoke(&mut app, &ctx, command.id.as_str(), command.params.clone());
+        assert!(result.is_ok(), "{label} with {}: {result:?}", command.params);
+    }
+    assert_eq!(app.session.presets().clone.active, 2, "Source 3 was selected");
 }
