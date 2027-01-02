@@ -297,6 +297,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::restore_all_frames_prompt::RestoreAllAsk, &[("discard", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::dialogs::delete_channel_prompt::Pending, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_text_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
@@ -394,7 +395,9 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     // question holds (a choice the request gave is set by now, one it left out is the one set before). So is the
     // deletion that Yes on the Layer Comps question runs.
     if !answers_cancel(app, id)
-        && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id).or_else(|| crate::dialogs::delete_layer_comp_prompt::command_of(app, id))
+        && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id)
+            .or_else(|| crate::dialogs::delete_layer_comp_prompt::command_of(app, id))
+            .or_else(|| crate::dialogs::delete_channel_prompt::command_of(app, id))
     {
         return Some(command);
     }
@@ -696,6 +699,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     if !answers_cancel(app, id)
         && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
             .or_else(|| crate::dialogs::delete_layer_comp_prompt::refusal(app, id))
+            .or_else(|| crate::dialogs::delete_channel_prompt::refusal(app, id))
             .or_else(|| crate::workspace_ui::delete_question_refusal(app, id))
     {
         return err(refusal);

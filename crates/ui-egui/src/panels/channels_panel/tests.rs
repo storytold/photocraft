@@ -148,7 +148,10 @@ fn channel_events_run_their_commands() {
     apply_footer(&mut app, &ctx, ChannelsFooterButton::SaveSelection, &[], Mods::default());
     assert_eq!(alpha_names(&app).len(), count + 1, "the selection is saved");
     apply_footer(&mut app, &ctx, ChannelsFooterButton::Delete, &[Row::Alpha(0)], Mods::default());
-    assert_eq!(alpha_names(&app).len(), count, "the footer's trash deletes the targeted alpha");
+    let id = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::delete_channel_prompt::Pending>(&app).expect("the trash asks before deleting");
+    assert_eq!(alpha_names(&app).len(), count + 1, "nothing deleted while it asks");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(alpha_names(&app).len(), count, "Yes deletes the targeted alpha");
 
     // The mask row on the trash asks first and deletes nothing.
     apply_footer_drop(&mut app, ChannelsFooterButton::Delete, &[Row::LayerMask]);
