@@ -97,9 +97,14 @@ const JPEG_MAX_SIDE: u32 = 65_535;
 /// set is several times the image: [`codecs::JpegInfo::whole_coefficients`]) and 32-bit targets
 /// keep the default limits, and so does every file where free memory isn't known: the decoder
 /// allocates its output infallibly, so a decode the machine can't hold would end the process.
-fn jpeg_limits(bytes: &[u8], opts: &crate::ImportOptions, available: impl FnOnce() -> Option<u64>) -> Result<codecs::Limits, IoError> {
+fn jpeg_limits(
+    bytes: &[u8],
+    info: Option<codecs::JpegInfo>,
+    opts: &crate::ImportOptions,
+    available: impl FnOnce() -> Option<u64>,
+) -> Result<codecs::Limits, IoError> {
     let limits = decode_limits(opts);
-    let Some(info) = codecs::jpeg_info(bytes) else { return Ok(limits) };
+    let Some(info) = info else { return Ok(limits) };
     let (w, h) = (info.width, info.height);
     if info.whole_coefficients || !cfg!(target_pointer_width = "64") || !needs_memory_check(w, h, info.layout, CSample::U8) {
         return Ok(limits);
@@ -183,19 +188,22 @@ fn import_flat_impl_with_options(
         ctl.check().map_err(|_| IoError::Cancelled)?;
         return Ok(r);
     }
+    // jpeg_info also assembles multi-segment metadata. Share that work between the
+    // streaming decision and the whole-image limits when a JPEG falls back (#9611).
+    let jpeg = if format == Some(Format::Jpeg) { codecs::jpeg_info(bytes) } else { None };
     // A PNG whose rows come in final order is decoded straight into the tiles.
-    let streamed = match stream_min {
-        Some(min) if format == Some(Format::Png) => {
+    let streamed = match (stream_min, jpeg) {
+        (Some(min), _) if format == Some(Format::Png) => {
             import_png_streamed(name, bytes, opts, ctl, min).map_err(|e| crate::png_size::refusal(bytes, &decode_limits(opts), e))?
         }
         // A baseline JPEG is decoded straight into the tiles too, a few lines of MCUs at a time.
-        Some(min) if format == Some(Format::Jpeg) => import_jpeg_streamed(name, bytes, opts, ctl, min)?,
+        (Some(min), Some(info)) => stream_jpeg(name, bytes, info, opts, ctl, min, crate::memory::available)?,
         _ => None,
     };
     let (mut r, img) = match streamed {
         Some(r) => (r, None),
         None => {
-            let limits = if format == Some(Format::Jpeg) { jpeg_limits(bytes, opts, crate::memory::available)? } else { decode_limits(opts) };
+            let limits = if format == Some(Format::Jpeg) { jpeg_limits(bytes, jpeg, opts, crate::memory::available)? } else { decode_limits(opts) };
             let decode = codecs::DecodeOptions { limits, keep_orientation: keeps_stored_orientation(format, bytes, opts) };
             let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &decode)
                 .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
@@ -1264,7 +1272,7 @@ fn import_png_streamed(name: &str, bytes: &[u8], opts: &crate::ImportOptions, ct
 /// Decoded rows becoming the tiles of their layer as they are decoded: the surface, and what turns
 /// a decoded row into its pixels. A PNG's (in [`import_png_streamed`], all at once, and in the
 /// stepped import, [`crate::PngImport`], a bounded piece at a time, which give the same document)
-/// and a baseline JPEG's ([`import_jpeg_streamed`]).
+/// and a baseline JPEG's ([`stream_jpeg`]).
 pub(crate) struct RowStream {
     surface: Surface,
     header: Shape,
@@ -1464,14 +1472,10 @@ fn import_png_streamed_with(
 /// whole-image decode applies it. On 64-bit targets where free memory is known (Linux) the sides
 /// are the format's own (65,535 px); elsewhere the default cap holds. The tiles, and for a size
 /// past the default cap the decoder's buffers too, are checked against free memory first.
-fn import_jpeg_streamed(name: &str, bytes: &[u8], opts: &crate::ImportOptions, ctl: &Interrupt, min_bytes: u64) -> Result<Option<ImportResult>, IoError> {
-    import_jpeg_streamed_with(name, bytes, opts, ctl, min_bytes, crate::memory::available)
-}
-
-/// [`import_jpeg_streamed`], with the memory the machine can still use given.
-fn import_jpeg_streamed_with(
+fn stream_jpeg(
     name: &str,
     bytes: &[u8],
+    info: codecs::JpegInfo,
     opts: &crate::ImportOptions,
     ctl: &Interrupt,
     min_bytes: u64,
@@ -1480,7 +1484,6 @@ fn import_jpeg_streamed_with(
     if cfg!(target_arch = "wasm32") {
         return Ok(None);
     }
-    let Some(info) = codecs::jpeg_info(bytes) else { return Ok(None) };
     let decoded = u64::from(info.width).saturating_mul(u64::from(info.height)).saturating_mul(info.layout.channels() as u64);
     if decoded < min_bytes {
         return Ok(None);
@@ -1511,6 +1514,25 @@ fn import_jpeg_streamed_with(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let codecs::JpegBands { icc, meta, warnings, .. } = bands;
     stream.into_document_with(name, icc, &meta, &warnings).map(Some)
+}
+
+/// Exercise the streaming path on its own, including files without a readable frame.
+#[cfg(test)]
+fn import_jpeg_streamed(name: &str, bytes: &[u8], opts: &crate::ImportOptions, ctl: &Interrupt, min_bytes: u64) -> Result<Option<ImportResult>, IoError> {
+    import_jpeg_streamed_with(name, bytes, opts, ctl, min_bytes, crate::memory::available)
+}
+
+#[cfg(test)]
+fn import_jpeg_streamed_with(
+    name: &str,
+    bytes: &[u8],
+    opts: &crate::ImportOptions,
+    ctl: &Interrupt,
+    min_bytes: u64,
+    available: impl FnOnce() -> Option<u64>,
+) -> Result<Option<ImportResult>, IoError> {
+    let Some(info) = codecs::jpeg_info(bytes) else { return Ok(None) };
+    stream_jpeg(name, bytes, info, opts, ctl, min_bytes, available)
 }
 
 /// The pixels of a decoded image as a surface of the target layout and sample type, converted
@@ -4003,6 +4025,10 @@ mod bilevel_tiff_tests {
 #[cfg(test)]
 mod jpeg_limits_tests {
     use super::*;
+
+    fn jpeg_limits(bytes: &[u8], opts: &crate::ImportOptions, available: impl FnOnce() -> Option<u64>) -> Result<codecs::Limits, IoError> {
+        super::jpeg_limits(bytes, codecs::jpeg_info(bytes), opts, available)
+    }
 
     /// A JPEG of markers only: SOI, one frame (`marker`, `precision` bits, `w` × `h`, `n`
     /// components), EOI. Its header is all [`jpeg_limits`] reads.
