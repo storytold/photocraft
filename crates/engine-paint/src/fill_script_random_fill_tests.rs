@@ -124,25 +124,20 @@ fn density_sets_how_thickly_the_tiles_lie() {
 
 #[test]
 fn with_a_selected_path_every_tile_stays_within_max_distance_of_it() {
-    // A line along the top edge, so the canvas shows how far down a large distance reaches. Density 10 leaves no gap
-    // along it by chance.
-    let fill = |distance: f64, seed: u64| {
-        let mut s = session();
-        s.execute("path.set", json!({"name": "Top", "path": {"subpaths": [{"closed": false, "knots": [[10, 2], [110, 2]]}]}})).unwrap();
-        s.execute("edit.fill", random(json!({"path": "Top", "maxDistanceFromPath": distance, "density": 10, "seed": seed}))).unwrap();
-        let px = painted(&s);
-        let far = px.iter().map(|&p| from_line(p, 2.0)).fold(0.0, f64::max);
-        (px, far)
-    };
     // A tile reaches at most half its diagonal (at the largest scale) past its centre.
     let half_diagonal = 0.5 * 20f64.hypot(15.0);
     let mut reached = Vec::new();
-    for (distance, seed) in [(0.0, 1), (5.0, 1), (5.0, 9), (50.0, 5)] {
-        let (px, far) = fill(distance, seed);
-        assert!(!px.is_empty(), "d {distance}: painted");
+    // Lines across the middle show both sides, one along the top edge how far down a large distance reaches.
+    for (line, distance, seed) in [(40, 0.0, 1), (40, 5.0, 1), (40, 5.0, 9), (2, 50.0, 5)] {
+        let mut s = session();
+        s.execute("path.set", json!({"name": "Across", "path": {"subpaths": [{"closed": false, "knots": [[10, line], [110, line]]}]}})).unwrap();
+        // Density 10, so no gap along the line comes from chance.
+        s.execute("edit.fill", random(json!({"path": "Across", "maxDistanceFromPath": distance, "density": 10, "seed": seed}))).unwrap();
+        let px = painted(&s);
+        let far = px.iter().map(|&p| from_line(p, f64::from(line))).fold(0.0, f64::max);
         assert!(far <= distance + half_diagonal + 1.0, "d {distance} seed {seed}: a pixel {far:.1} px from the path");
         // Tiles along the whole path, start to end.
-        assert!(px.iter().any(|p| p.0 < 17) && px.iter().any(|p| p.0 > 102), "d {distance}: along the whole path");
+        assert!((10..110).all(|x| px.iter().any(|p| p.0 == x)), "d {distance} seed {seed}: along the whole path");
         reached.push(far);
     }
     // A larger Max distance spreads the tiles further from the path.
@@ -252,7 +247,9 @@ fn bad_values_are_errors_and_extreme_ones_never_panic() {
         target_surface(&s).read_region(Rect::new(0, 0, WIDTH, HEIGHT))
     };
     // By colour: from Density 10 on every pixel may be painted, so the positions alone could not tell them apart.
-    assert!(fill(1e12) == fill(10.0), "the same pixels");
+    let most = fill(10.0);
+    assert!(most.iter().any(|v| *v > 0.0), "painted");
+    assert!(fill(1e12) == most, "the same pixels");
     // A path without length (one point, or none) places no tiles but still fills without error.
     let mut s = session();
     s.execute("path.set", json!({"name": "Dot", "path": {"subpaths": [{"closed": false, "knots": [[60, 40]]}]}})).unwrap();
