@@ -104,7 +104,9 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
     // Channel visibility and the active mask can change without a document revision, and so can a tile that fails
     // to read and recovers (`crate::scratch_reads`). Both the original (press-and-hold) and filtered textures must
     // follow the canvas's current view.
-    let view = (st.channel_view.clone(), app.session.prefs().interface.show_channels_in_color, st.active_layer, crate::scratch_reads::generation());
+    let overlay_key = app.session.active_index().and_then(|idx| crate::channel_view::Overlay::of(app, idx, &st.doc, None)).map_or(0, |o| o.key);
+    let view =
+        (st.channel_view.clone(), app.session.prefs().interface.show_channels_in_color, st.active_layer, crate::scratch_reads::generation() ^ overlay_key);
     if cache.view.as_ref() != Some(&view) {
         cache = Cache { view: Some(view), ..Default::default() };
     }
@@ -203,9 +205,10 @@ fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document, 
         let (display, _) = crate::canvas::canvas_display(app, doc, None);
         crate::canvas::display_image(display.as_deref(), buf)
     };
+    // The view as the canvas draws it, through the same display (the Quick Mask's linear mix, printed spot inks).
+    let overlay = app.session.active_index().and_then(|idx| crate::channel_view::Overlay::of(app, idx, doc, None));
     if let Some(st) = app.session.active()
-        && let Some(mut pixels) =
-            crate::channel_view::render(doc, &st.channel_view, doc.bounds(), factor, crate::channel_view::Look::of(&app.session, st), st.active_layer)
+        && let Some(mut pixels) = overlay.and_then(|overlay| overlay.render(doc, doc.bounds(), factor))
     {
         // A tint the canvas draws over the composite goes over it here too: the pane is the whole picture.
         if crate::channel_view::is_tint_over_composite(doc, &st.channel_view) {
@@ -335,6 +338,29 @@ mod tests {
         assert!(pixels.iter().all(|p| p.a() == 255), "the pane is opaque: the ink shows under the tint");
         let composite = crate::canvas::display_image(None, &photocraft_compose::flatten(doc));
         assert_eq!(pixels[0], composite.pixels[0], "inside the selection the composite shows as it is");
+    }
+
+    /// Review of #34188: the pane draws the Quick Mask through the canvas's display, so a masked pixel is what the
+    /// canvas shows (with Desaturate Monitor Colors By on, the translucent tint, not an opaque mix that skips it).
+    #[test]
+    fn uploaded_preview_draws_the_quick_mask_as_the_canvas_does() {
+        use photocraft_engine::color_cmds::ColorExt as _;
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 8, "height": 4, "background": "white"})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        let settings = &mut app.session.color_mut().settings;
+        (settings.desaturate_monitor_colors, settings.desaturate_monitor_colors_on) = (50, true);
+        let ctx = app.ctx().clone();
+        let idx = app.session.active_index().unwrap();
+        let doc = &app.session.active().unwrap().doc;
+        let texture = upload(&ctx, &app, "quick-mask-preview", doc, None);
+        let mut delta = ctx.tex_manager().write().take_delta();
+        let egui::ImageData::Color(image) = &delta.set.get(&texture.id()).unwrap()[0].image;
+        let pixels = image.pixels.clone();
+        delta.clear();
+        let canvas = crate::channel_view::Overlay::of(&app, idx, doc, None).and_then(|o| o.render(doc, doc.bounds(), 1)).unwrap();
+        assert_eq!(pixels[7], canvas[7], "a masked pixel reads as on the canvas");
     }
 
     #[test]
