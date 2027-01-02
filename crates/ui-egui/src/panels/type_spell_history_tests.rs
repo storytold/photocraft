@@ -89,7 +89,8 @@ fn a_run_without_changes_adds_no_state_and_one_with_changes_adds_one_for_every_l
 
     reopen(h.state_mut());
     h.run_steps(3);
-    change(&mut h, "Change", "The");
+    change(&mut h, "Change All", "The");
+    assert_eq!((text(h.state(), top), text(h.state(), bottom)), ("The brwon brwon".into(), BOTTOM.into()), "the other layer keeps its \"Teh\" (#14176)");
     change(&mut h, "Change All", "brown");
     change(&mut h, "Change", "The");
     press(&mut h, "OK");
@@ -186,10 +187,7 @@ fn a_stale_run_edits_neither_document_and_records_the_current_all_layers_checkbo
     assert!(h.state().ui.status_error, "the stale spelling run is refused");
     assert_eq!(h.state().ui.status, "The active document changed while Check Spelling was open", "relisting must preserve the real refusal");
     (h.state_mut().ui.status, h.state_mut().ui.status_error) = (String::new(), false);
-    let ctx = h.ctx.clone();
-    let id = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().id();
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "allLayers", json!(false)).unwrap();
-    h.run_steps(3);
+    press(&mut h, "Check All Layers");
     assert!(h.state().ui.status_error);
     assert_eq!(h.state().ui.status, "The active document changed while Check Spelling was open");
     assert!(!h.state().ui.type_panels.spell.as_ref().unwrap().all_layers, "Done must record the current checkbox despite refusing the stale relist");
