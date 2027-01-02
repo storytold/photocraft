@@ -536,7 +536,7 @@ pub(crate) fn drawn_frame(doc: &Document, sm: &SmartObject) -> Option<(Rect, Hom
 fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Option<[f64; 4]> {
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000).ok()?,
+        None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::canvas_bounds(bytes, 24_000_000).ok()?,
         Some(mode) => {
             stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, name, bytes)), Some(&raster_profile(doc))).ok()?.bounds
         }
@@ -654,8 +654,8 @@ impl<'a> WarningRenderSources<'a> {
                 && crate::color_cmds::document_profile(doc).to_bytes().as_ref() == craft_cms::Builtin::Srgb.profile().to_bytes().as_ref()
         });
         record(|statistics| statistics.svg_decodes = statistics.svg_decodes.saturating_add(1));
-        let (buf, warnings) = photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000)
-            .map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+        let (buf, warnings) =
+            photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("{}{e}", super::UNREADABLE_SVG)))?;
         // Charge owned native tiles, entry and warning storage, not borrowed encoded bytes.
         // This is a soft memo budget: oversize entries retain the existing uncached path.
         let cost = usize::try_from(photocraft_raster::tile_storage_bytes(buf.rect, &doc.pixel_format()))
@@ -985,7 +985,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     let bytes = display_source(&sm, &original);
     let is_svg = is_vector_svg(&sm, &name, &bytes);
     let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
-    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
+    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
     // Contents stored in the PSD itself can't have been edited since: their size is the one the
     // record's stored size stands for, as on any other redraw.
