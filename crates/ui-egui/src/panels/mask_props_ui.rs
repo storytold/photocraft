@@ -278,6 +278,8 @@ fn mask_section(
     let document = app.session.active().map(|s| s.doc.id.0)?;
     let mut picked = None;
     let layer_id = layer.id.0;
+    // Lock All greys and empties both fields of a vector mask; a pixel mask and a shape's path were not measured (#31392).
+    let fields_locked = section.key == "vector-mask" && layer.locks.all;
     // Apply, Disable/Enable and Delete go by `can_run`, as the Layers panel's mask controls do: the Layer › Layer Mask
     // menu greys as a whole with several layers selected or a Lock All (#30512), but each button names its layer and
     // its command still runs. Lock All (the layer's own or its group's) is refused by Apply and Delete alone, and Apply
@@ -330,6 +332,9 @@ fn mask_section(
                     let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
                     if section.tooltips {
                         slider = slider.controls_tooltip(tip);
+                    }
+                    if fields_locked {
+                        slider = slider.enabled(false).blank_when_disabled();
                     }
                     let out = slider.show(ui);
                     // A typed value past the range was clamped to its closest end and still lands below; text that is no
@@ -462,3 +467,6 @@ mod mask_button_row_tests;
 #[cfg(test)]
 #[path = "mask_thumbnail_row_tests.rs"]
 mod mask_thumbnail_row_tests;
+#[cfg(test)]
+#[path = "vector_mask_locked_fields_tests.rs"]
+mod vector_mask_locked_fields_tests;

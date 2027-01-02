@@ -121,6 +121,10 @@ fn edit_vector_mask(s: &mut Session, p: &Value, label: &str) -> Result<Value> {
     }
     s.edit(label, |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        // Only these two were measured, and only for the layer's own Lock All (#31392).
+        if l.locks.all && (density.is_some() || feather.is_some()) {
+            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+        }
         let vm = l.vector_mask.as_mut().ok_or_else(|| EngineError::Other("layer has no vector mask".into()))?;
         if let Some(pth) = path {
             vm.path = pth;

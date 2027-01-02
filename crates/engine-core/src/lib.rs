@@ -700,6 +700,8 @@ mod place_menu_mode_tests;
 mod pointillize_last_size_tests;
 #[cfg(test)]
 mod vector_mask_load_empty_tests;
+#[cfg(test)]
+mod vector_mask_lock_all_tests;
 
 #[cfg(test)]
 mod median_lock_transparency_tests;
