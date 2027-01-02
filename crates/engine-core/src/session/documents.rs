@@ -436,6 +436,7 @@ impl Session {
             st.snapshots_mut().clear();
             st.open_snapshot = None;
         }
+        crate::video_cmds::warm_painted_answers(&st.doc);
         self.pcraft_caches.insert(st.doc.id, Default::default());
         self.next_document_instance = self.next_document_instance.wrapping_add(1);
         self.document_instances.insert(st.doc.id, DocInstance(self.next_document_instance));

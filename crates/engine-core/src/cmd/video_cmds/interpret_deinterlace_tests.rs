@@ -594,3 +594,49 @@ fn a_content_aware_crop_keeps_the_pixels_it_filled_on_the_frame_shown() {
     assert_ne!(content.read_region(bounds), interpreted(&s, id, 1), "the content is not replaced by the footage");
     assert_eq!(v.frames.len(), 2);
 }
+
+#[test]
+fn a_layer_copied_to_another_document_keeps_unpainted_frames_following_the_setting() {
+    let mut s = session();
+    let (_dir, id) = load_two_frame_footage(&mut s, "copy-to-document");
+    s.execute(INTERPRET, json!({"deinterlace": true, "field": "upper", "method": "duplication"})).unwrap();
+    // Frame 0 is painted, frame 1 is not.
+    paint_pixel(&mut s, [1.0, 0.0, 0.0, 1.0]);
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("document.activate", json!({"document": 0})).unwrap();
+    // One row down: the field kept by the setting is the other one on the copy.
+    s.execute("layer.copyToDocument", json!({"layers": [id.0], "document": 1, "offset": [0, 1]})).unwrap();
+    s.execute("document.activate", json!({"document": 1})).unwrap();
+
+    let copy = s.active().unwrap().doc.layers.iter().find(|l| l.video.is_some()).map(|l| l.id).expect("the copy is in the destination");
+    s.execute(INTERPRET, json!({"deinterlace": false})).unwrap();
+    let st = s.active().unwrap();
+    let bounds = st.doc.bounds();
+    let v = st.doc.layer(copy).unwrap().video.as_ref().unwrap();
+    let originals = v.original_frames.as_ref().unwrap();
+    assert_eq!(v.frames[1].read_region(bounds), originals[1].read_region(bounds), "the unpainted frame shows the footage again");
+    assert_ne!(v.frames[0].read_region(bounds), originals[0].read_region(bounds), "the painted frame keeps its paint");
+}
+
+#[test]
+fn a_reopened_document_has_the_painted_state_of_its_de_interlaced_frames_worked_out_in_the_background() {
+    let (s, id) = deinterlaced_session("reopen", json!({"deinterlace": true, "field": "lower", "method": "interpolation"}));
+    let saved = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let loaded = photocraft_format::load_from_bytes(&saved).unwrap();
+    let mut s2 = crate::session();
+    s2.add_unsaved_document(loaded);
+
+    let known = |s: &Session| {
+        let st = s.active().unwrap();
+        let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+        let raws = v.original_frames.as_ref().unwrap();
+        v.frames.iter().zip(raws).all(|(frame, raw)| super::known_unpainted(frame, raw, v.deinterlace, st.doc.bounds()))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !known(&s2) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(known(&s2), "every frame's answer was kept without a menu check asking");
+    assert!(!s2.is_enabled("layer.videoLayers.restoreAllFrames"), "nothing is painted");
+}

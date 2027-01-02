@@ -304,7 +304,8 @@ type AnswerKey = (u64, u64, u8, [i32; 4]);
 /// unless tiles could not be read: those read as zeros until they recover.
 fn kept_answer(key: AnswerKey, ask: impl FnOnce() -> bool) -> bool {
     use photocraft_raster::spill;
-    if let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).copied()) {
+    let kept = answers().get(&key).copied();
+    if let Some(answer) = kept {
         return answer;
     }
     let reads = spill::read_error_generation();
@@ -313,8 +314,13 @@ fn kept_answer(key: AnswerKey, ask: impl FnOnce() -> bool) -> bool {
     answer
 }
 
-thread_local! {
-    static ANSWERS: std::cell::RefCell<std::collections::HashMap<AnswerKey, bool>> = std::cell::RefCell::default();
+type Answers = std::sync::Mutex<std::collections::HashMap<AnswerKey, bool>>;
+
+/// The kept answers, for every thread: [`warm_painted_answers`] works them out on another one.
+static ANSWERS: std::sync::LazyLock<Answers> = std::sync::LazyLock::new(Answers::default);
+
+fn answers() -> std::sync::MutexGuard<'static, std::collections::HashMap<AnswerKey, bool>> {
+    ANSWERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Keep `answer` under `key`, unless a tile failed or recovered since `reads` ([`spill::read_error_generation`]) was
@@ -323,12 +329,11 @@ fn keep_answer(key: AnswerKey, answer: bool, reads: u64) {
     use photocraft_raster::spill;
     const KEPT: usize = 1 << 14;
     if !spill::any_failed() && spill::check_since(reads).is_ok() {
-        ANSWERS.with_borrow_mut(|answers| {
-            if answers.len() >= KEPT {
-                answers.clear();
-            }
-            answers.insert(key, answer);
-        });
+        let mut answers = answers();
+        if answers.len() >= KEPT {
+            answers.clear();
+        }
+        answers.insert(key, answer);
     }
 }
 
@@ -349,8 +354,50 @@ fn interpret_kept(raw: &Surface, deinterlace: Option<photocraft_doc::video::Vide
 fn known_unpainted(frame: &Surface, raw: &Surface, deinterlace: Option<photocraft_doc::video::VideoDeinterlace>, bounds: photocraft_geom::Rect) -> bool {
     let tag = deinterlace_tag(deinterlace);
     let key = (frame.generation(), raw.generation(), tag, [bounds.x0, bounds.y0, bounds.x1, bounds.y1]);
-    tag != 0 && ANSWERS.with_borrow(|answers| answers.get(&key).copied()) == Some(false)
+    tag != 0 && answers().get(&key).copied() == Some(false)
 }
+
+/// Run when a document is opened. The kept answers are in memory, and a document that was saved has new surfaces, so
+/// none of them matches: the first check of whether Restore All Frames is enabled would de-interlace every frame of a
+/// layer with De-Interlace on on the calling thread. The answers for those layers' frames are worked out on a thread of
+/// their own instead, so the menu finds them kept (a check that comes first works its answer out itself). Not on the
+/// web, where there is no thread to do it, and the first check works them out.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn warm_painted_answers(doc: &Document) {
+    fn collect(layers: &[Layer], work: &mut Vec<(Surface, Surface, Option<photocraft_doc::video::VideoDeinterlace>)>) {
+        for l in layers {
+            if let Some(v) = &l.video
+                && v.deinterlace.is_some()
+                && let Some(footage) = &v.original_frames
+            {
+                for (frame, raw) in v.frames.iter().zip(footage) {
+                    // A clone takes the number the surface has now, so it has to have one: the answers are kept under it.
+                    frame.generation();
+                    raw.generation();
+                    work.push((frame.clone(), raw.clone(), v.deinterlace));
+                }
+            }
+            if let Some(children) = l.children() {
+                collect(children, work);
+            }
+        }
+    }
+    let mut work = Vec::new();
+    collect(&doc.layers, &mut work);
+    if work.is_empty() {
+        return;
+    }
+    let bounds = doc.bounds();
+    // A thread that can't start leaves the first check to work the answers out.
+    let _ = std::thread::Builder::new().name("video-painted-answers".into()).spawn(move || {
+        for (frame, raw, setting) in work {
+            pixels_differ_interpreted(&frame, &raw, setting, bounds);
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn warm_painted_answers(_doc: &Document) {}
 
 /// Run after every edit of a document, with the document as it was before it (`before`). A layer with De-Interlace on
 /// stores its unpainted frames as the interpreted footage, but an edit of the geometry (canvas size, crop, flip, turn,
@@ -431,6 +478,69 @@ fn refresh_layer(old: &Layer, l: &mut Layer, timeline: Option<&Timeline>, old_bo
         }
         v.frames[i] = fresh;
     }
+}
+
+/// The frames of the layers of a document that are plain interpreted footage, found by [`mark_unpainted`] before the
+/// layers are copied somewhere else ([`refresh_marked`]).
+#[derive(Default)]
+pub(crate) struct UnpaintedFrames(std::collections::HashMap<photocraft_doc::LayerId, Vec<bool>>);
+
+/// Which frames of each layer of `copies` with De-Interlace on are not painted, within the document's bounds, before
+/// the copies are converted to another document's depth and colour or moved there: a copy has an ID of its own, so
+/// [`refresh_interpreted_frames`] has no layer to compare it with.
+pub(crate) fn mark_unpainted(copies: &Document) -> UnpaintedFrames {
+    fn walk(layers: &[Layer], bounds: photocraft_geom::Rect, out: &mut UnpaintedFrames) {
+        for l in layers {
+            if let Some(v) = &l.video
+                && v.deinterlace.is_some()
+                && let Some(footage) = &v.original_frames
+            {
+                let unpainted = v.frames.iter().zip(footage).map(|(frame, raw)| !pixels_differ_interpreted(frame, raw, v.deinterlace, bounds)).collect();
+                out.0.insert(l.id, unpainted);
+            }
+            if let Some(children) = l.children() {
+                walk(children, bounds, out);
+            }
+        }
+    }
+    let mut out = UnpaintedFrames::default();
+    walk(&copies.layers, copies.bounds(), &mut out);
+    out
+}
+
+/// Interprets the marked frames of `copies` again from their footage, within `bounds` of the document they land in, so
+/// that they stay unpainted and follow the setting there. Run once the copies are converted and placed. A frame painted
+/// before, or a layer without a mark, is left as it is.
+pub(crate) fn refresh_marked(copies: &mut Document, marks: &UnpaintedFrames, bounds: photocraft_geom::Rect) {
+    fn walk(layers: &mut [Layer], marks: &UnpaintedFrames, bounds: photocraft_geom::Rect) {
+        for l in layers.iter_mut() {
+            if let (Some(unpainted), Some(v)) = (marks.0.get(&l.id), &mut l.video)
+                && let Some(footage) = &v.original_frames
+                && unpainted.len() == v.frames.len()
+                && footage.len() == v.frames.len()
+            {
+                let setting = v.deinterlace;
+                for (i, raw) in footage.iter().enumerate() {
+                    if !unpainted[i] {
+                        continue;
+                    }
+                    let fresh = interpret_kept(raw, setting, bounds);
+                    // The layer's content is a copy of a frame that moved with it: it follows while it is that frame.
+                    if v.show_altered
+                        && let LayerContent::Raster(content) = &mut l.content
+                        && content.same_pixels(&v.frames[i])
+                    {
+                        *content = fresh.clone();
+                    }
+                    v.frames[i] = fresh;
+                }
+            }
+            if let Some(children) = l.children_mut() {
+                walk(children, marks, bounds);
+            }
+        }
+    }
+    walk(&mut copies.layers, marks, bounds);
 }
 
 /// The commands that read the frames' pixels to refuse, which a floating piece can change as it drops (Reload Frame
