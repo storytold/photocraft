@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use photocraft_automation::AutomationError;
 
@@ -19,6 +19,9 @@ pub(crate) enum CliError {
     Actions(#[from] ActionsError),
     #[error("{}: {source}", path.display())]
     ReadDir { path: PathBuf, source: std::io::Error },
+    /// A `--commands` file starts a `run` that has no <FILE> or --new with something other than a merge.
+    #[error(transparent)]
+    RunSource(#[from] crate::args::RunSourceRequired),
     #[error("--params must follow a --cmd")]
     ParamsBeforeCmd,
     /// A `--cmd` value that carries its parameters (#8673); both parts are shortened already.
@@ -33,6 +36,18 @@ pub(crate) enum CliError {
     NestedFailure { id: String, message: String },
     #[error("{} is the input file, so the result would replace the original: choose another output, or pass --in-place to overwrite it", .0.display())]
     OutIsInput(PathBuf),
+    /// `run --preview`: nothing allows it to be an input file.
+    #[error("--preview {} is an input file, which a preview never replaces: choose another file", .0.display())]
+    PreviewIsInput(PathBuf),
+    /// Two of `run`'s `--out` and `--preview` name one file.
+    #[error("{} is named as an output more than once: each --out and the --preview needs a file of its own", .0.display())]
+    OutputTwice(PathBuf),
+    /// One of `run`'s several `--out` files, which the error then names. The path is boxed to keep this no larger
+    /// than [`Self::Command`].
+    #[error("--out {}: {source}", path.display())]
+    Output { path: Box<Path>, source: AutomationError },
+    #[error("--preview {}: {source}", path.display())]
+    Preview { path: Box<Path>, source: AutomationError },
     #[error("--out {} is the --in folder, so the results would replace the originals: choose another --out folder, or pass --in-place to overwrite them", .0.display())]
     OutIsIn(PathBuf),
     #[error("--naming: {0}")]

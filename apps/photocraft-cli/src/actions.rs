@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use photocraft_engine::actions_cmds::Action;
@@ -32,6 +33,9 @@ pub enum ActionsError {
     EmptyAtn { path: PathBuf },
     #[error("the set `{set}` holds {} actions: pick one with --action <name> ({})", names.len(), quoted(names))]
     PickOneAtn { set: String, names: Vec<String> },
+    /// `run --commands` couldn't read its file, or a step in it doesn't parse ([`read_commands`]).
+    #[error("--commands {path}: {source}")]
+    Commands { path: String, source: CommandsError },
 }
 
 /// `` `a`, `b` ``: the action names an error lists.
@@ -53,6 +57,148 @@ pub fn parse_actions(text: &str) -> Result<Vec<(String, Value)>, ActionsError> {
 
 fn steps_of(v: &Value) -> Result<Steps, ActionsError> {
     Ok(photocraft_engine::automate_cmds::parse_action(v.get("actions").unwrap_or(v), "batch --actions")?)
+}
+
+/// The most bytes `run --commands` reads: far above any command line, and a bound on untrusted input.
+const COMMANDS_MAX_BYTES: u64 = 64 << 20;
+/// The most steps one `run --commands` file holds.
+const COMMANDS_MAX_STEPS: usize = 100_000;
+
+/// Why a `run --commands` file can't be read or played ([`read_commands`]).
+#[derive(Debug, thiserror::Error)]
+pub enum CommandsError {
+    #[error("{0}")]
+    Read(#[source] std::io::Error),
+    #[error("larger than {} MiB", COMMANDS_MAX_BYTES >> 20)]
+    TooLarge,
+    #[error("not UTF-8 text: {0}")]
+    NotUtf8(#[source] std::string::FromUtf8Error),
+    /// A JSON Lines entry that isn't JSON.
+    #[error("line {line}: {source}")]
+    Line { line: usize, source: serde_json::Error },
+    /// Over the limit, as a whole-file array or as JSON Lines: counting or reading stops at the
+    /// first entry past it, so the total isn't known (and the rest of the file isn't checked).
+    #[error("more than the {COMMANDS_MAX_STEPS} steps one run takes")]
+    TooManySteps,
+    /// No entries at all: an empty file, only blank lines, or `[]`. Usually a generator that failed
+    /// before writing, so a run of nothing must not look like a success.
+    #[error("holds no steps")]
+    NoSteps,
+    /// An entry that isn't a step; `at` is `entry N` or `line N`.
+    #[error("{at}: {source}")]
+    Step { at: String, source: photocraft_engine::EngineError },
+}
+
+/// The steps of `run --commands`: a JSON file, or standard input for `-`, so a run isn't bound by
+/// the command-line length (Windows stops at 32,767 characters, #23840). It holds a JSON array of
+/// steps or JSON Lines, one step per line; each step is a `{"command", "params"}` object, an
+/// `[id, params]` pair or a bare id, as `batch` reads them (`batch --actions` reads a file whose
+/// only line is `[id, params]` as the bare id and a second entry; here that exact shape is one step,
+/// so put a bare id and a step object on separate lines, or in a multi-line array, to run both). A
+/// UTF-8 byte order mark and CRLF line ends are accepted. Errors name the entry or line; a file
+/// with no steps is an error.
+pub fn read_commands(path: &Path) -> Result<Steps, ActionsError> {
+    let fail = |source: CommandsError| ActionsError::Commands { path: path.display().to_string(), source };
+    let mut bytes = Vec::new();
+    let read = if path == Path::new("-") {
+        std::io::stdin().lock().take(COMMANDS_MAX_BYTES + 1).read_to_end(&mut bytes)
+    } else {
+        std::fs::File::open(path).and_then(|f| f.take(COMMANDS_MAX_BYTES + 1).read_to_end(&mut bytes))
+    };
+    read.map_err(|e| fail(CommandsError::Read(e)))?;
+    if bytes.len() as u64 > COMMANDS_MAX_BYTES {
+        return Err(fail(CommandsError::TooLarge));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| fail(CommandsError::NotUtf8(e)))?;
+    parse_commands(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(fail)
+}
+
+/// [`read_commands`] after reading: a whole-file JSON array is the list, anything else is JSON Lines.
+/// Either way the step limit is checked before the entries are collected or parsed further: an
+/// array's length is counted in a streaming pass that builds no values and stops at the first item
+/// past the limit, so a 64 MiB `[0,0,0,…]` is refused without allocating its tree, closed or not.
+fn parse_commands(text: &str) -> Result<Steps, CommandsError> {
+    if count_array_items(text).is_some_and(|count| count > COMMANDS_MAX_STEPS) {
+        return Err(CommandsError::TooManySteps);
+    }
+    let whole = serde_json::from_str::<Value>(text);
+    let entries: Vec<(String, Value)> = match whole {
+        Ok(Value::Array(list)) if !is_one_line_pair(text, &list) => list.into_iter().enumerate().map(|(i, v)| (format!("entry {}", i + 1), v)).collect(),
+        whole => {
+            let mut whole_error = whole.err();
+            let mut entries = Vec::new();
+            for (i, line) in text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+                if entries.len() == COMMANDS_MAX_STEPS {
+                    return Err(CommandsError::TooManySteps);
+                }
+                let value = match serde_json::from_str(line) {
+                    Ok(value) => value,
+                    // The first line opens an array and stops short of its end: the file is an array spread
+                    // over several lines (pretty-printed) that is not JSON, so the error of the whole-file
+                    // parse knows the line it is on; the first line alone would name line 1.
+                    Err(source) => {
+                        let opens_array = entries.is_empty() && source.is_eof() && line.trim_start().starts_with('[');
+                        return Err(match whole_error.take().filter(|_| opens_array) {
+                            Some(whole) => CommandsError::Line { line: whole.line(), source: whole },
+                            None => CommandsError::Line { line: i + 1, source },
+                        });
+                    }
+                };
+                entries.push((format!("line {}", i + 1), value));
+            }
+            entries
+        }
+    };
+    if entries.is_empty() {
+        return Err(CommandsError::NoSteps);
+    }
+    let mut steps = Steps::with_capacity(entries.len());
+    for (at, entry) in entries {
+        let step = photocraft_engine::automate_cmds::parse_action(&Value::Array(vec![entry]), "run --commands")
+            .map_err(|source| CommandsError::Step { at, source })?;
+        steps.extend(step);
+    }
+    Ok(steps)
+}
+
+/// The number of items of a text that is one JSON array, counted without building any of them, but
+/// never past [`COMMANDS_MAX_STEPS`] + 1: the count stops at the first item over the limit and the
+/// text after it is not read, so an array that never closes is refused as soon as it is over.
+/// `None` for anything else (JSON Lines, an object, a syntax error, an array that ends within the
+/// limit but isn't closed), which the caller then reads on.
+fn count_array_items(text: &str) -> Option<usize> {
+    struct Count<'a>(&'a std::cell::Cell<usize>);
+    impl<'de> serde::de::Visitor<'de> for Count<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an array")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                self.0.set(self.0.get() + 1);
+                if self.0.get() > COMMANDS_MAX_STEPS {
+                    return Err(serde::de::Error::custom("over the step limit"));
+                }
+            }
+            Ok(())
+        }
+    }
+    let count = std::cell::Cell::new(0);
+    let mut de = serde_json::Deserializer::from_str(text);
+    let counted = serde::Deserializer::deserialize_seq(&mut de, Count(&count));
+    if count.get() > COMMANDS_MAX_STEPS {
+        return Some(count.get());
+    }
+    counted.ok()?;
+    de.end().ok()?;
+    Some(count.get())
+}
+
+/// A one-line file that is a single `[id, params]` step: as a whole-file array it would read as the
+/// bare id and a second entry, the params object (#23845). Only that exact shape, a string then an
+/// object (or null), counts; any longer or multi-line array is the list of steps.
+fn is_one_line_pair(text: &str, list: &[Value]) -> bool {
+    matches!(list, [Value::String(_), Value::Object(_) | Value::Null]) && text.lines().filter(|l| !l.trim().is_empty()).count() == 1
 }
 
 /// Engine commands to run in order: `(id, params)`.
@@ -126,6 +272,95 @@ pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `run --commands` bounds its untrusted input: steps and bytes (#23840).
+    #[test]
+    fn commands_file_limits() {
+        let steps = Value::Array(vec![json!("layer.new.layer"); COMMANDS_MAX_STEPS]);
+        assert_eq!(parse_commands(&steps.to_string()).unwrap().len(), COMMANDS_MAX_STEPS);
+        let error = parse_commands(&Value::Array(vec![json!("layer.new.layer"); COMMANDS_MAX_STEPS + 1]).to_string()).unwrap_err();
+        assert!(matches!(error, CommandsError::TooManySteps), "{error}");
+        let folder = std::env::temp_dir().join(format!("photocraft-cli-commands-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let big = folder.join("big.json");
+        // Sparse: no 64 MiB written.
+        std::fs::File::create(&big).unwrap().set_len(COMMANDS_MAX_BYTES + 1).unwrap();
+        let error = read_commands(&big).unwrap_err().to_string();
+        assert!(error.contains("--commands") && error.contains("larger than 64 MiB"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A JSON Lines file over the step limit is rejected at the first line past it: later lines are
+    /// neither parsed nor kept, so a huge file of tiny steps can't build a million records (#23840).
+    #[test]
+    fn commands_lines_over_the_limit_stop_reading() {
+        let mut text = "\"layer.new.layer\"\n".repeat(COMMANDS_MAX_STEPS + 1);
+        text.push_str("not json at all\n");
+        let error = parse_commands(&text).unwrap_err();
+        // The invalid line after the limit is never reached, so the limit is what the error reports.
+        assert!(matches!(error, CommandsError::TooManySteps), "{error}");
+        // Blank lines don't count toward the limit.
+        let mut text = "\n\"layer.new.layer\"\n".repeat(COMMANDS_MAX_STEPS);
+        text.push_str("\r\n");
+        assert_eq!(parse_commands(&text).unwrap().len(), COMMANDS_MAX_STEPS);
+    }
+
+    /// A file holding one `[id, params]` step is that step, not the bare id plus a params object (#23845).
+    #[test]
+    fn commands_one_line_pair_is_one_step() {
+        let steps = parse_commands("[\"layer.new.layer\", {\"name\": \"x\", \"command\": \"layer.delete\"}]\n").unwrap();
+        assert_eq!(steps, vec![("layer.new.layer".to_string(), json!({"name": "x", "command": "layer.delete"}))]);
+        // The same pair among other lines was already one entry; a pretty-printed array is still the list.
+        let lines = parse_commands("[\"layer.new.layer\", {\"name\": \"x\"}]\n\"layer.delete\"\n").unwrap();
+        assert_eq!(lines.len(), 2);
+        // A pair with null params is one step too, as inside an outer array (CodeRabbit on #23845).
+        let null = parse_commands("[\"layer.new.layer\", null]\n").unwrap();
+        assert_eq!(null, vec![("layer.new.layer".to_string(), Value::Null)]);
+        let list = parse_commands("[\n\"layer.new.layer\",\n{\"command\": \"layer.delete\"}\n]").unwrap();
+        assert_eq!(list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["layer.new.layer", "layer.delete"]);
+    }
+
+    /// A file that is a pretty-printed or truncated array is judged as one value: the error is on the
+    /// line it is on, and a file with no steps is refused (#23845 review).
+    #[test]
+    fn commands_errors_name_their_line_and_an_empty_file_is_refused() {
+        let line = |text: &str| match parse_commands(text).unwrap_err() {
+            CommandsError::Line { line, .. } => line,
+            other => panic!("not a line error: {other}"),
+        };
+        assert_eq!(line("[\n  \"layer.new.layer\"\n  \"layer.new.layer\"\n]\n"), 3);
+        assert_eq!(line("[\n  \"layer.new.layer\",\n  \"layer.new.layer\"\n"), 4);
+        // JSON Lines keeps its own line numbers.
+        assert_eq!(line("\"layer.new.layer\"\n{\"command\"\n"), 2);
+        assert_eq!(line("{\"command\"\n\"layer.new.layer\"\n"), 1);
+        for text in ["", "  \n\n", "[]", "[\n]\n"] {
+            assert!(matches!(parse_commands(text), Err(CommandsError::NoSteps)), "{text:?}");
+        }
+    }
+
+    /// The step limit of an array is counted without building its values, and only for one whole array.
+    #[test]
+    fn commands_array_items_are_counted_without_building_them() {
+        assert_eq!(count_array_items("[0, 0, [1, 2], {\"a\": 1}]"), Some(4));
+        assert_eq!(count_array_items("[]"), Some(0));
+        assert_eq!(count_array_items("[1] \n"), Some(1));
+        // JSON Lines, an object, trailing text and a syntax error aren't counted.
+        assert_eq!(count_array_items("[1]\n[2]\n"), None);
+        assert_eq!(count_array_items("{\"a\": 1}"), None);
+        assert_eq!(count_array_items("[1, 2"), None);
+        let huge = format!("[{}0]", "0,".repeat(COMMANDS_MAX_STEPS));
+        assert_eq!(count_array_items(&huge), Some(COMMANDS_MAX_STEPS + 1));
+        assert!(matches!(parse_commands(&huge), Err(CommandsError::TooManySteps)));
+        // Counting stops at the first item past the limit: more items than that, or an array that
+        // never closes, still end in the limit error and not in a tree built to find the syntax error.
+        let more = format!("[{}0]", "0,".repeat(COMMANDS_MAX_STEPS * 3));
+        assert_eq!(count_array_items(&more), Some(COMMANDS_MAX_STEPS + 1));
+        let unclosed = format!("[{}0", "0,".repeat(COMMANDS_MAX_STEPS + 5));
+        assert_eq!(count_array_items(&unclosed), Some(COMMANDS_MAX_STEPS + 1));
+        assert!(matches!(parse_commands(&unclosed), Err(CommandsError::TooManySteps)), "{:?}", parse_commands(&unclosed).err());
+        // Within the limit an unclosed array is a syntax error as before, not counted.
+        assert_eq!(count_array_items("[1, 2"), None);
+    }
 
     /// An untrusted ATN file can carry a PhotoCraft command event for any command id. Loading it
     /// must not turn a command that changes the installation into a step Batch would play.

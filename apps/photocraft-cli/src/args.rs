@@ -12,6 +12,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 pub(crate) use crate::gpu::GpuArgs;
+use clap::builder::TypedValueParser as _;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{ArgAction, ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -208,19 +209,21 @@ pub(crate) struct InfoArgs {
 
 /// Open a file (or start a new document), run engine commands in order, save the result
 ///
-/// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd or --out.
-/// Photomerge and Merge to HDR Pro can start the command list with their own input paths.
+/// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd, --commands,
+/// --out or --preview. Photomerge and Merge to HDR Pro can start the command list with their own
+/// input paths. --out can be given several times: each file is written in the format of its
+/// extension, and if one of them is refused, none is written.
 /// An --out that is an input file is refused unless --in-place is given.
 /// With --control, <FILE> is a JSON-lines script for a running app, and the options of a
 /// local run are refused.
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
-#[command(group(ArgGroup::new("work").args(["cmd", "out", "control"]).required(true).multiple(true)))]
+#[command(group(ArgGroup::new("work").args(["cmd", "commands", "out", "preview", "control"]).required(true).multiple(true)))]
 #[command(after_help = "A series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open.")]
 pub(crate) struct RunArgs {
     /// Run a JSON-lines command file against the app on 127.0.0.1:PORT
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..), requires = "file",
-          conflicts_with_all = ["new", "cmd", "params", "out", "in_place", "approve_high_memory", "ExportArgs", "GpuArgs", "ScratchArgs", "FontArgs"])]
+          conflicts_with_all = ["new", "cmd", "params", "commands", "out", "preview", "in_place", "approve_high_memory", "ExportArgs", "GpuArgs", "ScratchArgs", "FontArgs"])]
     pub(crate) control: Option<u16>,
     /// Read the running app's control token from this file; requires --control
     #[arg(long, visible_alias = "token-file", value_name = "PATH", requires = "control")]
@@ -236,9 +239,22 @@ pub(crate) struct RunArgs {
     /// JSON parameters for the preceding --cmd, once per command (default {})
     #[arg(long, value_name = "JSON", action = ArgAction::Append, value_parser = json)]
     pub(crate) params: Vec<Value>,
-    /// Save the result to this file
+    /// Read commands from this JSON file, or from standard input with -, and run them where this
+    /// flag stands among the --cmd flags: a JSON array or JSON Lines of {"command": ID, "params":
+    /// {…}} steps, [ID, params] pairs or bare IDs, as `batch` reads them (a file whose only line is
+    /// [ID, params] is that one step; to run a bare ID and then a step object, put them on separate
+    /// lines or in a multi-line array). A file with no steps is an error. For runs too long for a
+    /// command line (Windows stops at 32,767 characters)
     #[arg(long, value_name = "FILE")]
-    pub(crate) out: Option<PathBuf>,
+    pub(crate) commands: Option<PathBuf>,
+    /// Save the result to this file. Repeat it to write several files, each in the format of its
+    /// extension: --format is then refused, and so is a file without an extension
+    #[arg(long, value_name = "FILE", action = ArgAction::Append)]
+    pub(crate) out: Vec<PathBuf>,
+    /// Also write a small PNG of the result to this file, its longest side at most 1,200 px. It
+    /// can't be an input file, also with --in-place
+    #[arg(long, value_name = "FILE.png", value_parser = clap::builder::PathBufValueParser::new().try_map(preview_file))]
+    pub(crate) preview: Option<PathBuf>,
     /// Allow --out to replace an input file
     #[arg(long)]
     pub(crate) in_place: bool,
@@ -249,7 +265,7 @@ pub(crate) struct RunArgs {
     pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) export: ExportArgs,
-    /// `--cmd` and `--params` values in command-line order, set by [`parse`].
+    /// `--cmd`, `--params` and `--commands` values in command-line order, set by [`parse`].
     #[arg(skip)]
     pub(crate) steps: Vec<Step>,
     #[command(flatten)]
@@ -258,18 +274,26 @@ pub(crate) struct RunArgs {
     pub(crate) fonts: FontArgs,
 }
 
-/// One `--cmd` or `--params` of `run`, in command-line order.
+/// One `--cmd`, `--params` or `--commands` of `run`, in command-line order.
 pub(crate) enum Step {
     Cmd(String),
     Params(Value),
+    /// The commands in this file (`-`: standard input), read when the run starts (#23840).
+    Commands(PathBuf),
 }
 
 #[derive(Debug, thiserror::Error)]
 enum RunOptionError {
     #[error("--params must follow a --cmd")]
     ParamsBeforeCommand,
+    #[error("--params must follow a --cmd: the commands from --commands carry their own \"params\"")]
+    ParamsAfterCommands,
     #[error("--params can be used only once per --cmd")]
     RepeatedParams,
+    #[error("--format names one format: with more than one --out, each file is written in the format of its extension")]
+    FormatForSeveralOuts,
+    #[error("--out {} has no extension: with more than one --out, each file is written in the format of its extension", .0.display())]
+    OutWithoutExtension(PathBuf),
 }
 
 /// Apply an action list to every image in a directory
@@ -462,6 +486,8 @@ enum ValueError {
     OnOff,
     #[error("expected a positive number")]
     PdfDpi,
+    #[error("expected a file named .png: the preview is always a PNG")]
+    Preview,
     /// Why a `--bridge` value, or a PHOTOCRAFT_CONTROL_PORT value for `mcp`, is refused.
     #[error("expected a port, 0-65535 (--bridge also takes 127.0.0.1:<PORT>)")]
     Bridge,
@@ -565,6 +591,11 @@ fn pdf_dpi(s: &str) -> Result<f32, ValueError> {
     s.parse::<f32>().ok().filter(|dpi| dpi.is_finite() && *dpi > 0.0).ok_or(ValueError::PdfDpi)
 }
 
+/// `run --preview`: the file is a PNG whatever it is called, so a name that says otherwise is refused.
+fn preview_file(path: PathBuf) -> Result<PathBuf, ValueError> {
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")) { Ok(path) } else { Err(ValueError::Preview) }
+}
+
 fn jpeg_format(s: &str) -> Result<JpegFormat, ValueError> {
     JpegFormat::parse(s).ok_or(ValueError::JpegFormat)
 }
@@ -618,8 +649,8 @@ fn json(s: &str) -> Result<Value, serde_json::Error> {
     serde_json::from_str(s)
 }
 
-/// `--cmd` and `--params` values back in command-line order: clap keeps each flag's values apart,
-/// their indices say how they interleave.
+/// `--cmd`, `--params` and `--commands` values back in command-line order: clap keeps each flag's
+/// values apart, their indices say how they interleave.
 fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Error> {
     let mut steps: Vec<(usize, Step)> = Vec::new();
     if let (Some(at), Ok(Some(ids))) = (m.indices_of("cmd"), m.try_get_many::<String>("cmd")) {
@@ -628,7 +659,15 @@ fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Err
     if let (Some(at), Ok(Some(params))) = (m.indices_of("params"), m.try_get_many::<Value>("params")) {
         steps.extend(at.zip(params).map(|(i, p)| (i, Step::Params(p.clone()))));
     }
+    if let (Some(mut at), Ok(Some(file))) = (m.indices_of("commands"), m.try_get_one::<PathBuf>("commands"))
+        && let Some(i) = at.next()
+    {
+        steps.push((i, Step::Commands(file.clone())));
+    }
     steps.sort_by_key(|s| s.0);
+    if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Commands(_)), (_, Step::Params(_))])) {
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::ParamsAfterCommands));
+    }
     if matches!(steps.first(), Some((_, Step::Params(_)))) {
         return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
     }
@@ -663,6 +702,23 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     match (&mut cli.command, matches.subcommand()) {
         (Command::Run(r), Some((name, m))) => {
             r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
+            // Among several outputs nothing but its extension names a file's format.
+            let refused = if r.out.len() < 2 {
+                None
+            } else if r.export.format.is_some() {
+                Some((ErrorKind::ArgumentConflict, RunOptionError::FormatForSeveralOuts))
+            } else {
+                r.out
+                    .iter()
+                    .find(|out| out.extension().is_none_or(|extension| extension.is_empty()))
+                    .map(|out| (ErrorKind::ValueValidation, RunOptionError::OutWithoutExtension(out.clone())))
+            };
+            if let Some((kind, error)) = refused {
+                return Err(match cmd.find_subcommand_mut(name) {
+                    Some(sub) => sub.error(kind, error),
+                    None => cmd.error(kind, error),
+                });
+            }
             if r.control.is_none() {
                 check_gpu_env(&mut cmd, m)?;
             } else {
@@ -756,6 +812,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     if let Command::Run(run) = &cli.command
         && run.file.is_none()
         && run.new.is_none()
+        // A --commands file that comes first is checked once it has been read.
+        && !matches!(run.steps.first(), Some(Step::Commands(_)))
         && !matches!(run.steps.first(), Some(Step::Cmd(id)) if is_photo_merge(id))
     {
         return Err(cmd.error(ErrorKind::MissingRequiredArgument, RunSourceRequired));
@@ -769,7 +827,7 @@ pub(crate) fn is_photo_merge(id: &str) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 #[error("give <FILE> or --new, or start with Photomerge or Merge to HDR Pro and supply its input paths")]
-struct RunSourceRequired;
+pub(crate) struct RunSourceRequired;
 
 fn check_gpu_env(cmd: &mut clap::Command, m: &ArgMatches) -> Result<(), clap::Error> {
     if m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine) {
