@@ -379,14 +379,27 @@ fn odd_values_do_not_panic() {
 }
 
 /// Dash rows keep to the band the layout allows: inside the canvas and off the middle, however many and however thick.
+/// Rendering clips to the canvas, so this looks at the primitives before they are clipped.
 #[test]
 fn deep_stacks_of_dashes_stay_in_the_frame_area() {
-    let spec = FrameSpec { frame: number("dashes"), lines: 30, thickness: 200.0, ..Default::default() };
-    let s = draw(&spec);
-    let b = s.content_bounds();
-    assert!(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= 400 && b.y1 <= 300, "{b:?}");
-    assert_eq!(alpha(&s, 200, 150), 0.0);
-    assert_eq!(alpha(&draw(&FrameSpec { lines: 15, ..spec }), 200, 150), 0.0);
+    for lines in [30, 15] {
+        let spec = FrameSpec { frame: number("dashes"), lines, thickness: 200.0, ..Default::default() };
+        let prims = picture_frame(&spec, CANVAS);
+        assert!(prims.len() > 8, "{} primitives", prims.len());
+        for p in &prims {
+            let Shape::Capsule { a, b, ra, rb } = p.shape else { continue };
+            let r = ra.max(rb);
+            for q in [a, b] {
+                assert!(q.0 - r >= 0.0 && q.1 - r >= 0.0 && q.0 + r <= 400.0 && q.1 + r <= 300.0, "{a:?}-{b:?} r {r} leaves the canvas ({lines} lines)");
+            }
+            // The middle of the picture is further from the stroke's axis than its radius.
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = (dx * dx + dy * dy).max(1e-6);
+            let t = (((200.0 - a.0) * dx + (150.0 - a.1) * dy) / len2).clamp(0.0, 1.0);
+            let (nx, ny) = (a.0 + t * dx - 200.0, a.1 + t * dy - 150.0);
+            assert!((nx * nx + ny * ny).sqrt() > r, "{a:?}-{b:?} r {r} covers the middle ({lines} lines)");
+        }
+    }
 }
 
 /// A Margin or Size too large for f32 is the largest one, not the smallest.
