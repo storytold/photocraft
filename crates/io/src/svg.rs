@@ -914,11 +914,18 @@ fn canvas(tree: &usvg::Tree, warnings: &mut Vec<String>) -> Canvas {
 
 /// [`canvas`] with `unit` pixels for each unit of the drawing.
 fn page(tree: &usvg::Tree, unit: f32, warnings: &mut Vec<String>) -> Canvas {
+    page_at(tree, unit, 1.0, warnings)
+}
+
+/// [`page`] for the drawing at `want` × its own size (#8910), scaled down further to fit
+/// [`MAX_SIDE`] when needed. A `want` that isn't a positive number is 1.
+fn page_at(tree: &usvg::Tree, unit: f32, want: f32, warnings: &mut Vec<String>) -> Canvas {
     let (w, h) = ((tree.size().width() * unit).max(1.0), (tree.size().height() * unit).max(1.0));
+    let want = if want.is_finite() && want > 0.0 { want } else { 1.0 };
     let limit = MAX_SIDE as f32;
-    let scale = (limit / w).min(limit / h).min(1.0);
-    if scale < 1.0 {
-        warnings.push(format!("SVG: the {w:.0} × {h:.0} px drawing was scaled down to fit {MAX_SIDE} px"));
+    let scale = want.min(limit / w).min(limit / h);
+    if scale < want {
+        warnings.push(format!("SVG: the {:.0} × {:.0} px drawing was scaled down to fit {MAX_SIDE} px", w * want, h * want));
     }
     let side = |v: f32| ((v * scale).round() as u32).clamp(1, MAX_SIDE);
     Canvas { size: Size::new(side(w), side(h)), scale: scale * unit }
@@ -935,14 +942,15 @@ pub fn import_svg_with_group_depth(name: &str, bytes: &[u8], max_group_depth: us
     on_svg_stack(|| import_svg_inner(name, bytes, max_group_depth, None, false))
 }
 
-/// [`import_svg_with_group_depth`] with the caller's import settings, [`ImportOptions::svg_unit_pixels`] included.
+/// [`import_svg_with_group_depth`] with the caller's import settings, [`ImportOptions::svg_unit_pixels`] and
+/// [`ImportOptions::svg_scale`] included.
 pub(crate) fn import_svg_with_options(name: &str, bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, IoError> {
     on_svg_stack(|| {
         let mut parsed = parse(bytes)?;
         if opts.svg_unit_pixels {
             parsed.page_scale = 1.0;
         }
-        import_parsed(name, parsed, opts.max_group_depth, None, false)
+        import_parsed_with_limits(name, parsed, opts.max_group_depth, None, false, MAX_PIXEL_BYTES, Policy { scale: opts.svg_scale, ..Policy::WARN })
     })
 }
 
@@ -961,6 +969,24 @@ pub fn physical_page_unit_size(bytes: &[u8]) -> Result<Option<Size>, IoError> {
         }
         let parsed = parse(bytes)?;
         Ok((parsed.page_scale != 1.0).then(|| canvas(&parsed.tree, &mut Vec::new()).size))
+    })
+}
+
+/// [`import_svg_with_group_depth`] with the drawing at `scale` × its own size (#8910; File › Open
+/// asks): shapes stay shapes, so a small icon opens large and sharp. A `scale` that isn't a
+/// positive number is 1.
+pub fn import_svg_scaled(name: &str, bytes: &[u8], max_group_depth: usize, scale: f32) -> Result<ImportResult, IoError> {
+    on_svg_stack(|| import_parsed_with_limits(name, parse(bytes)?, max_group_depth, None, false, MAX_PIXEL_BYTES, Policy { scale, ..Policy::WARN }))
+}
+
+/// The drawing's own size in px (its width and height, or its viewBox, each at least 1 px as the
+/// canvas is): the size it opens at with scale 1, before the [`MAX_SIDE`] limit. A page sized in
+/// inches or another physical unit is measured as [`import_svg`] opens it.
+pub fn drawing_size(bytes: &[u8]) -> Result<(f32, f32), IoError> {
+    on_svg_stack(|| {
+        let parsed = parse(bytes)?;
+        let unit = parsed.page_scale;
+        Ok(((parsed.tree.size().width() * unit).max(1.0), (parsed.tree.size().height() * unit).max(1.0)))
     })
 }
 
@@ -1042,7 +1068,7 @@ pub fn import_svg_bounded_shapes(name: &str, bytes: &[u8], max_cached_pixels: u6
             Some(max_cached_pixels),
             false,
             MAX_PIXEL_BYTES,
-            Policy { omission: OmissionPolicy::Warn, editable_gradients: true },
+            Policy { omission: OmissionPolicy::Warn, editable_gradients: true, scale: 1.0 },
         )
     })
 }
@@ -1087,9 +1113,8 @@ fn import_svg_bounded_images_strict_with_source_limit(name: &str, bytes: &[u8], 
 
 /// The pixel bounds [`import_svg_bounded`] gives the drawing, found without rendering any layer
 /// cache. It applies the same bounded parse (decoded-image and nested-SVG budgets) and the same
-/// canvas limit, so a canvas of exactly `max_cached_pixels` (at most 24 MP) fits and one more
-/// pixel does not. A smart object's warp frame needs only these bounds, so an SVG whose editable
-/// layer caches exceed the budget (rejected by [`import_svg_bounded_layers`]) still has one.
+/// canvas-area limit of `max_cached_pixels` (capped at 24 MP). A canvas at the limit passes the
+/// area check. Smart objects measure with [`canvas_bounds`], which has no canvas-area limit.
 pub fn bounded_canvas_bounds(bytes: &[u8], max_cached_pixels: u64) -> Result<Rect, IoError> {
     on_svg_stack(|| {
         let parsed = parse_bounded(bytes, max_cached_pixels)?;
@@ -1098,6 +1123,18 @@ pub fn bounded_canvas_bounds(bytes: &[u8], max_cached_pixels: u64) -> Result<Rec
         if cv.size.area() > limit {
             return Err(IoError::Svg(format!("{} × {} px exceeds the SVG layer cache budget of {limit} pixels", cv.size.width, cv.size.height)));
         }
+        Ok(Rect::from_size(cv.size))
+    })
+}
+
+/// The canvas bounds used by [`rasterize_bounded`], measured without rendering the drawing.
+/// The bounded parse keeps its source, XML and embedded image limits. Measurement skips the
+/// canvas-area limit and the canvas-size scratch-surface check used by [`bounded_canvas_bounds`].
+/// [`rasterize_bounded`] checks the scratch surfaces for embedded SVGs at the rendered size.
+pub fn canvas_bounds(bytes: &[u8], max_decoded_pixels: u64) -> Result<Rect, IoError> {
+    on_svg_stack(|| {
+        let (parsed, _) = parse_bounded_inner(bytes, max_decoded_pixels)?;
+        let cv = canvas(&parsed.tree, &mut Vec::new());
         Ok(Rect::from_size(cv.size))
     })
 }
@@ -1144,11 +1181,13 @@ struct Policy {
     /// Keep a linear gradient the shape model can't lay out as an approximated fill, instead of
     /// rasterising the shape, for callers that need its geometry and not its paint.
     editable_gradients: bool,
+    /// The drawing opens at this × its own size (#8910; File › Open asks): 1 is its own size.
+    scale: f32,
 }
 
 impl Policy {
-    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false };
-    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false };
+    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false, scale: 1.0 };
+    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false, scale: 1.0 };
 }
 
 /// Convert a parsed tree into a document. With `max_cached_pixels`, a canvas over the budget is
@@ -1172,8 +1211,7 @@ fn import_parsed_with_limits(
     if fontless_text {
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
-    let cv = page(&tree, page_scale, &mut warnings);
-    check_filter_cost(&tree, cv.scale)?;
+    let cv = page_at(&tree, page_scale, policy.scale, &mut warnings);
     let nodes = count_nodes(tree.root(), max_cached_pixels.is_some());
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
         let area = cv.size.area();
@@ -1193,6 +1231,27 @@ fn import_parsed_with_limits(
     if over_cache_budget && reject_cache_overflow {
         return Err(IoError::Svg("the source's editable layer caches exceed the SVG cache budget".into()));
     }
+    // One pixel layer renders at most [`MAX_RASTER_PIXELS`]: a drawing asked for larger opens at
+    // the largest size that renders, and says so, instead of as an empty document.
+    let collapse = nodes > MAX_NODES || over_cache_budget;
+    let cv = if collapse && cv.size.area() > MAX_RASTER_PIXELS {
+        let k = ((MAX_RASTER_PIXELS as f64 / cv.size.area() as f64).sqrt() * 0.999) as f32;
+        let fit = page_at(&tree, page_scale, cv.scale / page_scale * k, &mut Vec::new());
+        warnings.push(format!(
+            "SVG: a drawing opened as one pixel layer renders at most {} MP; opened at {} × {} px instead of {} × {} px",
+            MAX_RASTER_PIXELS / 1_000_000,
+            fit.size.width,
+            fit.size.height,
+            cv.size.width,
+            cv.size.height
+        ));
+        fit
+    } else {
+        cv
+    };
+    // The cost is judged at the scale that is rendered, after a single pixel layer has been
+    // fitted, and before any layer is allocated.
+    check_filter_cost(&tree, cv.scale)?;
     let mut doc = Document::new(name, cv.size, ColorMode::Rgb, SampleType::U8);
     let fmt = doc.pixel_format();
     let global = tiny_skia::Transform::from_scale(cv.scale, cv.scale);
@@ -1210,7 +1269,7 @@ fn import_parsed_with_limits(
         retained_pixel_bytes: 0,
         editable_gradients: policy.editable_gradients,
     };
-    if nodes > MAX_NODES || over_cache_budget {
+    if collapse {
         if over_cache_budget {
             conv.warnings.push("SVG: combined layer caches exceed the clipboard cache budget; opened as one pixel layer instead of editable shapes".into());
         } else {
@@ -1300,7 +1359,7 @@ fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, str
 }
 
 /// Render the whole tree at `scale` (clamped to 1/64–64) times its canvas size into a straight-alpha
-/// buffer at the origin; a result over the 24 MP rasterisation limit is an error.
+/// buffer at the origin. Rendering checks filter cost and peak pixel bytes at that scale.
 fn rasterize_tree(tree: &usvg::Tree, scale: f32) -> Result<photocraft_compose::Buffer, IoError> {
     let cv = canvas(tree, &mut Vec::new());
     let pixmap = render(tree, cv.scale * scale.clamp(1.0 / 64.0, 64.0))?;

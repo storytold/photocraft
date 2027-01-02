@@ -543,7 +543,7 @@ const HANDLE_REACH: f32 = 8.0;
 /// nothing.
 fn commits_at(app: &PhotocraftApp, at: egui::Pos2) -> bool {
     let (Some(view), Some(quad)) = (crate::canvas::document_display::active_view(app), quad(app)) else { return false };
-    if !view.rect.contains(at) {
+    if crate::canvas::document_display::doc_point_at(app, at).is_none() {
         return false;
     }
     let screen = quad.map(|[x, y]| view.to_screen(craft::behavior::kurbo::Point::new(x, y)));

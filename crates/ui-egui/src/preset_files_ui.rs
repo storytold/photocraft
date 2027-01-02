@@ -207,7 +207,7 @@ fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what
     }
     // A group of the same name with the user's presets: ask before importing (#10640).
     if matches!(what, "brushes" | "gradients") {
-        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p };
+        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p, dropped: crate::file_open::in_preset_drop() };
         return match crate::preset_group_prompt::intercept(app, held) {
             Ok(Some(held)) => run_import(app, held.cmd, held.what, &held.stem, held.params),
             Ok(None) => Ok(()),
@@ -225,6 +225,13 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status_error = false;
             let template = "Importing {what} from {file}…";
             app.ui.status = crate::i18n::fmt(tl!(template), &[("what", tl!(what)), ("file", stem)]);
+            // A dropped file's brushes are reported without showing the panel when the job ends.
+            if what == "brushes"
+                && crate::file_open::in_preset_drop()
+                && let Some(job) = crate::jobs_ui::pending_job(&r)
+            {
+                app.jobs.dropped_brush_imports.push(job);
+            }
             return;
         }
         let n = r.get("count").and_then(Value::as_u64).unwrap_or(0);
@@ -246,7 +253,9 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status = imported.clone();
             crate::notices::io_warnings(app, &imported, &warnings);
             // Show them: Brush Settings › Brushes tab.
-            let _ = show_panel(app, "brushes", Some(true));
+            if !crate::file_open::in_preset_drop() {
+                let _ = show_panel(app, "brushes", Some(true));
+            }
         } else {
             app.ui.status = match warnings.first() {
                 Some(warning) => {
@@ -256,7 +265,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
                 None => imported,
             };
         }
-        if what == "styles" {
+        if what == "styles" && !crate::file_open::in_preset_drop() {
             let _ = show_panel(app, "styles", Some(true));
         }
     })
@@ -521,7 +530,7 @@ mod tests {
         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
     }
 
-    /// Importing an `.abr` with unsupported bristle/erodible/airbrush tips posts a visible notice
+    /// Importing an `.abr` with unsupported erodible/airbrush tips posts a visible notice
     /// naming the tip kinds and skipped presets, while computed round brushes import without one (#25339).
     #[test]
     fn abr_import_posts_a_notice_for_unsupported_tips_and_stays_quiet_for_round() {
@@ -532,19 +541,12 @@ mod tests {
         let px = |v: f64| DV::UnitFloat { unit: *b"#Pxl", value: v };
         let preset = |name: &str, tip: Descriptor| Descriptor::new("brushPreset").with("Nm  ", text(name)).with("Brsh", DV::Descriptor(tip));
         let round = Descriptor::new("computedBrush").with("Dmtr", px(19.0));
-        let bristle = Descriptor::new("dBrush").with("Dmtr", px(25.0));
         let erodible = Descriptor::new("dTips").with("Dmtr", px(20.0)).with("dtipsType", DV::Integer(0));
         let airbrush = Descriptor::new("dTips").with("Dmtr", px(40.0)).with("dtipsType", DV::Integer(1));
 
         let clean = write_v6(2, &[], &[], &[preset("Plain Round", round.clone())], true).unwrap();
-        let mixed = write_v6(
-            2,
-            &[],
-            &[],
-            &[preset("Plain Round", round), preset("Round Point Stiff", bristle), preset("Square Charcoal", erodible), preset("Watercolor Wash", airbrush)],
-            true,
-        )
-        .unwrap();
+        let mixed =
+            write_v6(2, &[], &[], &[preset("Plain Round", round), preset("Square Charcoal", erodible), preset("Watercolor Wash", airbrush)], true).unwrap();
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         open(&mut app, "Clean.abr", &clean).unwrap().unwrap();
@@ -552,7 +554,6 @@ mod tests {
 
         open(&mut app, "Mixed.abr", &mixed).unwrap().unwrap();
         let notice = app.ui.notices.last().expect("unsupported tips post a notice");
-        assert!(notice.lines.iter().any(|l| l.contains("bristle") && l.contains("Round Point Stiff")), "{:?}", notice.lines);
         assert!(notice.lines.iter().any(|l| l.contains("erodible") && l.contains("Square Charcoal")), "{:?}", notice.lines);
         assert!(notice.lines.iter().any(|l| l.contains("airbrush") && l.contains("Watercolor Wash")), "{:?}", notice.lines);
         assert!(is_shown(&app, "brushes"));

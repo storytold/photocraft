@@ -36,6 +36,7 @@ fn tip_shape_sig(h: &mut DefaultHasher, t: &TipShape) {
         TipShape::Round => 0u8.hash(h),
         TipShape::Sampled(g) => tile_sig(h, g),
         TipShape::Stored(r) => stored_sig(h, r),
+        TipShape::Bristle(t) => js(h, t),
     }
 }
 
@@ -219,9 +220,11 @@ fn cell_alpha(tip: &TipShape, (hardness, angle, roundness): (f32, f32, f32), fli
     let c = n as f32 / 2.0;
     let r = c - 1.0;
     let (sin, cos) = angle.to_radians().sin_cos();
-    let round = roundness.clamp(0.01, 1.0);
+    // A bristle tip shows its print, big enough for the cell's bristles to stay apart; it has no roundness.
+    let print = tip.bristles().map(|t| t.print(n as f32));
+    let round = if print.is_some() { 1.0 } else { roundness.clamp(0.01, 1.0) };
     // A stored tip draws from its saved preview unless loaded (#1843).
-    let sampled = tip.bitmap().map(|g| shrink(g, n * 2));
+    let sampled = tip.bitmap().or(print.as_ref()).map(|g| shrink(g, n * 2));
     let mut out = vec![0.0f32; (n * n) as usize];
     // 2×2 supersampling keeps small thumbnails smooth.
     for y in 0..n {

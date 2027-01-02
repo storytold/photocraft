@@ -57,6 +57,64 @@ fn sync_gives_the_held_raws_the_ticked_groups() {
     assert_eq!(kept(&app, 2).map(|s| s.exposure), Some(1.5), "redo gives it back");
 }
 
+/// A synced edit redraws the thumbnail of a raw that was never shown under that raw's camera tone curve, as the preview
+/// and Open do, though the raw holds no decode.
+#[test]
+fn a_synced_edit_redraws_a_never_shown_raws_thumbnail_with_its_tone_curve_stage() {
+    let (mut app, ctx) = three_raws();
+    assert!(app.raw_shelf[2].thumb_stage.is_none(), "nothing is decoded before an edit reaches the raw");
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"select": [2]}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"syncSettings": ["light"]}})).unwrap();
+    assert!(matches!(app.raw_shelf[2].thumb_stage, Some(Some(_))), "the thumbnail was redrawn with the raw's stage");
+    assert!(app.raw_shelf[2].raw.decoded.is_none(), "the sensor data is not kept for it");
+}
+
+/// The desktop app reads that stage on a worker, not in the pass that takes the edit.
+#[test]
+fn a_synced_thumbnails_stage_is_read_on_a_worker_in_the_desktop_app() {
+    let (mut app, ctx) = three_raws();
+    app.background_jobs = true;
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"select": [2]}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"syncSettings": ["light"]}})).unwrap();
+    let decodes = photocraft_io::raw::decodes_on_this_thread();
+    let started = std::time::Instant::now();
+    while app.raw_shelf[2].thumb_stage.is_none() && started.elapsed() < std::time::Duration::from_secs(60) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        crate::canvas::testing::frame(&mut app);
+    }
+    assert!(matches!(app.raw_shelf[2].thumb_stage, Some(Some(_))), "the worker's stage reaches the raw");
+    assert_eq!(photocraft_io::raw::decodes_on_this_thread(), decodes, "nothing is decoded on the UI thread");
+}
+
+/// A file saved over a raw since its import gives the thumbnail no tone curve: the pixels are still the imported ones.
+#[test]
+fn a_synced_thumbnail_takes_no_stage_from_a_file_replaced_since_the_import() {
+    let (mut app, ctx) = three_raws();
+    let dir = tempfile::tempdir().unwrap();
+    let dng = app.raw_shelf[2].raw.bytes.take().unwrap();
+    for (index, replaced) in [(1, false), (2, true)] {
+        let path = dir.path().join(format!("{index}.dng"));
+        std::fs::write(&path, dng.as_slice()).unwrap();
+        let held = &mut app.raw_shelf[index];
+        (held.raw.bytes, held.raw.path) = (None, Some(path.to_string_lossy().into_owned()));
+        held.file = photocraft_io::FileIdentity::of_path(&path).ok();
+        if replaced {
+            // One byte longer: another file, whatever the clock's resolution.
+            std::fs::write(&path, [dng.as_slice(), &[0u8][..]].concat()).unwrap();
+        }
+    }
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"select": [1, 2]}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"syncSettings": ["light"]}})).unwrap();
+    for _ in 0..3 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    assert!(matches!(app.raw_shelf[1].thumb_stage, Some(Some(_))), "the unchanged file gives its stage");
+    assert!(matches!(app.raw_shelf[2].thumb_stage, Some(None)), "the replaced file does not");
+}
+
 #[test]
 fn copy_on_one_raw_pastes_onto_the_next_shown() {
     let (mut app, ctx) = three_raws();

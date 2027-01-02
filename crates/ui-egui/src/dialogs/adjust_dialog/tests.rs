@@ -256,6 +256,23 @@ fn curves_eyedroppers_sample_repeatedly_without_editing_the_document() {
     assert_eq!(st.history.past_len(), steps);
 }
 
+#[test]
+fn curves_dialog_white_pick_replaces_its_gray_pick_midpoints() {
+    let mut app = app_with_image();
+    let id = open(&mut app, "image.adjustments.curves").unwrap();
+    arm(&mut app, id, TonePicker::Black);
+    assert!(sample_at(&mut app, 8.0, 8.0));
+    let black = channel_points(&mut app, "red")[0];
+    arm(&mut app, id, TonePicker::Gray);
+    assert!(sample_at(&mut app, 8.0, 8.0));
+    assert_eq!(channel_points(&mut app, "red").len(), 3);
+    arm(&mut app, id, TonePicker::White);
+    assert!(sample_at(&mut app, 48.0, 8.0));
+    let curve = channel_points(&mut app, "red");
+    assert_eq!(curve.len(), 2, "white pick replaced the gray point: {curve:?}");
+    assert_eq!(curve[0], black);
+}
+
 /// #3116: the Levels dialog's Set White Point moves each channel's input white to the sample
 /// (#b04020) and leaves the document alone until OK.
 #[test]
