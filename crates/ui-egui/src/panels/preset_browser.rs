@@ -3374,12 +3374,20 @@ pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selecte
 /// [`pattern_picker`] with `tip` as the swatch's tooltip when there is one.
 pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: &str, tip: Option<String>) -> Option<String> {
     const ID: &str = PATTERN_PICKER;
+    /// Where the size the user leaves the popup at is saved, across restarts: one size for every pattern picker this
+    /// function shows, the tools' and the Texture's in Brush Settings (#31093).
+    const SIZE_KEY: craft::ui::runtime::memory::SaveKey = craft::ui::runtime::memory::SaveKey::new("photocraft.patternPicker.size");
+    /// The popup's size until the user resizes it, in points: the reference application's measured default (#31093).
+    // design: allow[literal-size/vec2](the pattern picker's measured default size in points)
+    const DEFAULT_SIZE: egui::Vec2 = egui::vec2(267.0, 181.0);
     let source = pattern_source(pattern_swatches(app));
     let closed = held_patterns(app).iter().find(|pattern| pattern.id == selected).and_then(closed_swatch);
     let mut value = Some(selected.to_string()).filter(|id| app.session.patterns.items.iter().any(|pattern| &pattern.id == id));
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, ID);
-    let mut picker = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state));
+    // As measured in the reference application: the popup hangs centred under the swatch and can be resized (#31093).
+    let mut picker =
+        PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).resizable(SIZE_KEY).centered_size(DEFAULT_SIZE);
     if let Some(swatch) = closed {
         picker = picker.face_thumb(swatch.face(0.0));
     }
@@ -3817,3 +3825,7 @@ mod pattern_drop_tests;
 #[cfg(test)]
 #[path = "pattern_double_click_tests.rs"]
 mod pattern_double_click_tests;
+
+#[cfg(test)]
+#[path = "pattern_picker_resize_tests.rs"]
+mod pattern_picker_resize_tests;
