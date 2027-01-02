@@ -6,12 +6,12 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::{open, open_new_channel, open_new_spot};
+use super::{open, open_new_spot};
 use crate::PhotocraftApp;
 
 /// The titles of the open dialogs after a click on the Color swatch of the dialog `opener` opens, with the radio button
 /// `choose` clicked before that.
-fn titles(opener: impl FnOnce(&mut PhotocraftApp) -> DialogId, choose: Option<&str>) -> Vec<String> {
+pub(super) fn titles(opener: impl FnOnce(&mut PhotocraftApp) -> DialogId, choose: Option<&str>) -> Vec<String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("channel.new", json!({"name": "Alpha"})).unwrap();
@@ -39,7 +39,7 @@ fn titles(opener: impl FnOnce(&mut PhotocraftApp) -> DialogId, choose: Option<&s
     h.query_all_by_role(Role::Dialog).filter_map(|node| node.accesskit_node().label()).collect()
 }
 
-fn has(titles: &[String], title: &str) -> bool {
+pub(super) fn has(titles: &[String], title: &str) -> bool {
     titles.iter().any(|t| t == title)
 }
 
@@ -51,12 +51,6 @@ fn a_spot_channels_ink_names_the_picker() {
     assert!(has(&options, "Color Picker (Spot Color)"), "a spot channel's options: {options:?}");
 }
 
-#[test]
-fn an_alpha_channels_picker_keeps_its_title() {
-    let new_channel = titles(|app| open_new_channel(app).unwrap(), None);
-    assert!(has(&new_channel, "Color Picker (Color)"), "New Channel: {new_channel:?}");
-    let alpha = titles(|app| open(app, &json!(1)).unwrap(), None);
-    assert!(has(&alpha, "Color Picker (Color)"), "an alpha channel's options: {alpha:?}");
-    let turning_spot = titles(|app| open(app, &json!(1)).unwrap(), Some("Spot Color"));
-    assert!(has(&turning_spot, "Color Picker (Color)"), "Spot Color chosen, not a spot channel yet: {turning_spot:?}");
-}
+// The test module of the new and alpha channels' picker title (#31191) sits under this one: it shares `titles`.
+#[path = "channel_picker_title_tests.rs"]
+mod channel_picker_title_tests;

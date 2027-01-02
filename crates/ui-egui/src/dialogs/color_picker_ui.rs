@@ -590,10 +590,12 @@ pub(crate) fn request_inks(fields: &DialogFields, key: &str, color: Srgba) -> Op
     (rgb == rgb_hex(color) && inks.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))).then_some(inks)
 }
 
-/// The colour's name in the picker title when the channel dialog `parent` opens it and its row label doesn't say it: the
-/// layer mask's overlay, and a spot channel's ink (#32133). An alpha channel's options keep the row's name, also while
-/// Spot Color is chosen there.
+/// Name the picker for the channel being edited. Choosing Spot Color in an alpha channel's
+/// options does not turn it into a spot channel until the dialog is confirmed (#31191).
 fn channel_color_name(app: &PhotocraftApp, parent: &str) -> Option<&'static str> {
+    if parent == channel_options_ui::NEW_CHANNEL {
+        return Some(tl!("Channel Color"));
+    }
     if parent == channel_options_ui::NEW_SPOT {
         return Some(tl!("Spot Color"));
     }
@@ -606,7 +608,7 @@ fn channel_color_name(app: &PhotocraftApp, parent: &str) -> Option<&'static str>
     }
     let index = usize::try_from(channel.as_u64()?).ok()?;
     let channel = app.session.active()?.doc.channels.get(index)?;
-    channel.spot.is_some().then(|| tl!("Spot Color"))
+    Some(if channel.spot.is_some() { tl!("Spot Color") } else { tl!("Channel Color") })
 }
 
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
