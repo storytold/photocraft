@@ -61,14 +61,11 @@ fn the_glyph_scale_leaves_the_cells_and_is_there_again_when_the_panel_reopens() 
 #[test]
 fn scale_down_glyphs_is_greyed_at_the_minimum_zoom_only() {
     let zoom = craft::font_manager::glyphs::ZOOM.range();
-    let mut saved = TypePanelsUi::default();
-    let usual = saved.glyph_settings.zoom;
-    saved.glyph_settings.zoom = *zoom.start() as f32;
-    let mut h = panel(saved);
-    assert!(!enabled(&h, DOWN) && enabled(&h, UP));
-    for zoom in [usual, *zoom.end() as f32] {
-        h.state_mut().ui.type_panels.glyph_settings.zoom = zoom;
+    let mut h = panel(TypePanelsUi::default());
+    assert!(enabled(&h, DOWN) && enabled(&h, UP), "the usual zoom");
+    for (zoom, down) in [(*zoom.start(), false), (*zoom.end(), true)] {
+        h.state_mut().ui.type_panels.glyph_settings.zoom = zoom as f32;
         h.run_steps(4);
-        assert!(enabled(&h, DOWN) && enabled(&h, UP), "{zoom}");
+        assert_eq!((enabled(&h, DOWN), enabled(&h, UP)), (down, true), "{zoom}");
     }
 }
