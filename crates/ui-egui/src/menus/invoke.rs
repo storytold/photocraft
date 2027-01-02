@@ -1424,8 +1424,9 @@ fn ask_before_subject(app: &PhotocraftApp) -> bool {
 
 /// Whether the menu's Select › Subject with `params` asks first: no params or empty ones (as the mode-change guard
 /// takes them; other params run the command, which judges them) and [`ask_before_subject`].
+/// A playing action's step asks nothing: it runs unattended, as the delete questions' steps do.
 fn subject_asks(app: &PhotocraftApp, params: &Value) -> bool {
-    (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && ask_before_subject(app)
+    (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && !app.programmatic_playback && ask_before_subject(app)
 }
 
 /// Opens the question; the engine runs `select.subject` only on OK. A playing timeline is stopped while it is open:
@@ -1473,8 +1474,8 @@ pub(crate) fn subject_refusal(app: &PhotocraftApp, id: DialogId) -> Option<Strin
 }
 
 /// `PROMPTS` row for the Select › Subject question: OK selects the subject and keeps a ticked "Don't show again";
-/// Cancel changes nothing. A timeline the question stopped plays again after either answer. `false` for another
-/// family's answer.
+/// Cancel changes nothing. A timeline the question stopped plays again after either answer, if its document is still
+/// the active one. `false` for another family's answer.
 pub(crate) fn answer_subject(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
     use craft::ui::dialog::PromptChoice;
     let Some(ask) = answer.take_tag::<SubjectAsk>() else { return false };
