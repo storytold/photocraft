@@ -100,16 +100,20 @@ const FLOAT_ALL_STEP: egui::Vec2 = egui::vec2(11.0, 24.0);
 pub(super) fn window_chrome(app: &PhotocraftApp, idx: usize) -> egui::Vec2 {
     let ctx = app.ctx();
     let (title, status, bar) = craft::ui::style::StyleCx::with_root(ctx, |cx| (cx.tokens.size.bar.title, cx.tokens.size.bar.status, cx.tokens.size.icon.md));
-    let shown = |host: CanvasHost| shown_space(app, host).map(|space| space.view.rect.size());
+    let shown = |host: CanvasHost| shown_space(app, host).map(|space| space.view.rect);
     let measured = |room: egui::Vec2, view: egui::Vec2| Some(room - view).filter(|chrome| chrome.x >= 0.0 && chrome.y >= 0.0);
     let floating = app.ui.document_windows.floating.iter().filter(|(group, _)| group.documents.len() == 1).find_map(|(group, rect)| {
         let key = group.documents[0];
         let doc = crate::canvas::tabs::document_index(app, key.doc)?;
-        measured(rect.size(), shown(CanvasHost { idx: doc, window: Some(group.id), view: key.view })?)
+        measured(rect.size(), shown(CanvasHost { idx: doc, window: Some(group.id), view: key.view })?.size())
     });
     let docked = || {
         let doc = crate::canvas::tabs::main_canvas_document(app).filter(|_| app.ui.document_windows.arrangement.is_none())?;
-        measured(app.last_canvas_rect.size(), shown(CanvasHost::main(doc))?).map(|canvas| canvas + egui::vec2(0.0, title + status))
+        // The view can go on below the canvas, under the row it shares with the status bar. That strip is the
+        // horizontal bar's, which `bars` below adds to a window.
+        let view = shown(CanvasHost::main(doc))?;
+        let overlap = (view.bottom() - app.last_canvas_rect.bottom()).clamp(0.0, bar);
+        measured(app.last_canvas_rect.size() + egui::vec2(0.0, overlap), view.size()).map(|canvas| canvas + egui::vec2(0.0, title + status))
     };
     let frame = floating.or_else(docked).unwrap_or(egui::vec2(0.0, title + status));
     let bars = if app.ui.view.shows_scrollbars() { bar } else { 0.0 };
