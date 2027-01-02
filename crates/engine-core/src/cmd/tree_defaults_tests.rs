@@ -50,3 +50,14 @@ fn a_recorded_height_below_the_limit_plays_with_the_closest_one() {
     assert_eq!(tree(json!({"branchesHeight": 50})), tree(json!({"branchesHeight": 70})));
     assert_ne!(tree(json!({"branchesHeight": 70})), tree(json!({})));
 }
+
+/// Without branches the crown stays where the thinnest branches hold it, and does not sink to the ground.
+#[test]
+fn the_crown_keeps_its_place_without_branches() {
+    for kind in 1..=34 {
+        let [none, thinnest] = [0, 1].map(|thickness| tree(json!({"baseTreeType": kind, "branchesThickness": thickness})));
+        let cover: f32 = none.iter().map(|px| px[3]).sum();
+        let elsewhere: f32 = none.iter().zip(&thinnest).map(|(a, b)| (a[3] - b[3]).max(0.0)).sum();
+        assert!(elsewhere <= cover * 0.1, "tree {kind}: {elsewhere} of {cover} lies outside the tree with thin branches");
+    }
+}

@@ -1292,12 +1292,18 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     }
     // Back leaves first: darker ones underneath, lit ones on top.
     t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    // A thickness or leaf size of 0 leaves nothing to see; the thinnest limb or leaf above it stays visible.
-    let mut out = if thick > 0.0 { t.branches } else { Vec::new() };
-    if spec.leaves_size > 0.0 {
-        out.extend(t.leaves.into_iter().map(|(_, p)| p));
-    }
+    let branches = t.branches.len();
+    let mut out = t.branches;
+    out.extend(t.leaves.into_iter().map(|(_, p)| p));
     stand(&mut out, base, h / 0.9);
+    // A thickness or leaf size of 0 leaves nothing to see; the thinnest limb or leaf above it stays visible. They go after
+    // the whole tree has its place, so that what is left keeps its size and its height above the ground.
+    if spec.leaves_size <= 0.0 {
+        out.truncate(branches);
+    }
+    if thick <= 0.0 {
+        out.drain(..branches);
+    }
     out
 }
 
