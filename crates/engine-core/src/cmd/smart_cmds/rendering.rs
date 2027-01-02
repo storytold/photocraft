@@ -198,7 +198,7 @@ fn apply_smart_filters_in(doc: Option<&Document>, placed: &Surface, sm: &SmartOb
     for f in sm.smart_filters.iter().filter(|f| f.visible) {
         cur = apply_smart_filter(doc, f, sm, &cur, filter_bounds(f, placed, canvas), extent, &JobCtx::new())?;
     }
-    Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
+    Ok(match sm.filter_mask.as_ref().filter(|m| mask_limits(m)) {
         Some(m) => photocraft_compose::filter_mask::mix(placed, &cur, m),
         None => cur,
     })
@@ -286,7 +286,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), false, None)?
-    } else if let Some(out) = adjusted(f, &params, cur, mask_limits(sm.filter_mask.as_ref()), doc.and_then(crate::adjust_cmds::tone_profile)) {
+    } else if let Some(out) = adjusted(f, &params, cur, sm.filter_mask.as_ref().is_some_and(mask_limits), doc.and_then(crate::adjust_cmds::tone_profile)) {
         out?
     } else {
         // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
@@ -305,15 +305,11 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
-/// Whether the filter mask can keep any of the filtered result from showing, which picks Desaturate's rounding. A
-/// disabled mask, one at density 0 and one that is white everywhere (its default and every stored tile) limit nothing,
-/// so they count as no mask.
-pub(super) fn mask_limits(mask: Option<&photocraft_doc::LayerMask>) -> bool {
-    mask.filter(|m| m.enabled && m.density > 0.0).is_some_and(|m| {
-        let default = m.surface.default_bytes();
-        m.surface.default_pixel().first().is_none_or(|v| *v < 1.0)
-            || m.surface.tiles().any(|(_, tile)| tile.bytes().chunks_exact(default.len()).any(|px| px != default))
-    })
+/// Only a mask that hides some of the filtered result needs mixing or changes Desaturate's rounding.
+/// White includes both the sparse default and tiles painted back to white.
+pub(super) fn mask_limits(m: &photocraft_doc::LayerMask) -> bool {
+    let surface = &m.surface;
+    m.enabled && m.density > 0.0 && (surface.default_pixel().first().is_none_or(|v| *v < 1.0) || (surface.tile_count() > 0 && surface.has_content()))
 }
 
 /// An Image › Adjustments command recorded as a smart filter, run on `cur` with the document's profile `icc`, whose tone
@@ -540,7 +536,7 @@ pub(crate) fn drawn_frame(doc: &Document, sm: &SmartObject) -> Option<(Rect, Hom
 fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Option<[f64; 4]> {
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000).ok()?,
+        None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::canvas_bounds(bytes, 24_000_000).ok()?,
         Some(mode) => {
             stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, name, bytes)), Some(&raster_profile(doc))).ok()?.bounds
         }
@@ -658,8 +654,8 @@ impl<'a> WarningRenderSources<'a> {
                 && crate::color_cmds::document_profile(doc).to_bytes().as_ref() == craft_cms::Builtin::Srgb.profile().to_bytes().as_ref()
         });
         record(|statistics| statistics.svg_decodes = statistics.svg_decodes.saturating_add(1));
-        let (buf, warnings) = photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000)
-            .map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+        let (buf, warnings) =
+            photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("{}{e}", super::UNREADABLE_SVG)))?;
         // Charge owned native tiles, entry and warning storage, not borrowed encoded bytes.
         // This is a soft memo budget: oversize entries retain the existing uncached path.
         let cost = usize::try_from(photocraft_raster::tile_storage_bytes(buf.rect, &doc.pixel_format()))
@@ -844,7 +840,8 @@ fn render_source_with(
         }
     }
     ctx.progress(1.0, "");
-    Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled && blend_mask) {
+    // Mixing a fully revealing mask would copy the cached stage's tiles for identical output.
+    Ok(match sm.filter_mask.as_ref().filter(|m| blend_mask && mask_limits(m)) {
         Some(m) => photocraft_compose::filter_mask::mix(&placed()?.surface, &cur.surface, m),
         None => cur.surface,
     })
@@ -988,7 +985,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     let bytes = display_source(&sm, &original);
     let is_svg = is_vector_svg(&sm, &name, &bytes);
     let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
-    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
+    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
     // Contents stored in the PSD itself can't have been edited since: their size is the one the
     // record's stored size stands for, as on any other redraw.
