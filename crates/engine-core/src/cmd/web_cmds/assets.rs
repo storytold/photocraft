@@ -9,7 +9,7 @@ use super::{Dither, DocId, Document, EngineError, LayerContent, LayerId, Result,
 pub struct AssetSpec {
     /// Relative output path (folders allowed), extension included.
     pub file: String,
-    /// png8 | png24 | png32 | jpg | gif | webp
+    /// png8 | png24 | png32 | jpg | gif | webp | svg
     pub format: String,
     /// JPEG quality 1..=100.
     pub quality: Option<u8>,
@@ -78,8 +78,27 @@ fn parse_size(item: &str, dpi: f64) -> (Option<f64>, Option<f64>, Option<f64>, &
     (None, None, None, item)
 }
 
-/// Parses a layer name into its asset specs (empty when it names no asset).
+/// Parses a layer name into its asset specs (empty when it names no asset). One with an impossible quality or
+/// scale is left out.
 pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
+    parse_assets(name, dpi).into_iter().filter_map(std::result::Result::ok).collect()
+}
+
+/// [`parse_asset_name`] with the reason why in place of an asset whose quality or scale is impossible (#29962).
+fn parse_assets(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, String>> {
+    let parse = |item: &str| {
+        let zero = item.split_whitespace().next().filter(|first| first.strip_suffix('%').is_some_and(|n| n.parse() == Ok(0.0)));
+        match zero.and_then(|scale| Some((scale, item.trim_start().strip_prefix(scale)?))) {
+            Some((scale, rest)) if !parse_items(rest, dpi).is_empty() => vec![Err(format!("invalid scale: {scale}"))],
+            // Without an asset after it, the 0 % is part of a name like any other text.
+            _ => parse_items(item, dpi),
+        }
+    };
+    name.split([',', '+']).flat_map(parse).collect()
+}
+
+/// [`parse_assets`] where a scale of 0 stays in the file name, as [`parse_size`] leaves it.
+fn parse_items(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, String>> {
     let mut out = Vec::new();
     for item in name.split([',', '+']) {
         let (scale, width, height, rest) = parse_size(item, dpi);
@@ -89,7 +108,9 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
             continue;
         }
         let ext_l = ext.to_ascii_lowercase();
-        let (format, quality, out_ext) = if let Some(q) = ext_l.strip_prefix("jpeg").or_else(|| ext_l.strip_prefix("jpg")) {
+        // The file keeps the extension as typed, without the number behind it (#29967).
+        let out_ext = ext.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        let (format, quality) = if let Some(q) = ext_l.strip_prefix("jpeg").or_else(|| ext_l.strip_prefix("jpg")) {
             let q = q.trim();
             let quality = if q.is_empty() {
                 None
@@ -97,25 +118,31 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
                 pc.parse::<u32>().ok().map(|v| v.clamp(1, 100) as u8)
             } else {
                 // 1–10 scale.
-                q.parse::<u32>().ok().map(|v| (v.clamp(1, 10) * 10) as u8)
+                let quality = q.parse::<u32>().ok().map(|v| v.saturating_mul(10));
+                if let Some(quality) = quality.filter(|v| !(10..=100).contains(v)) {
+                    out.push(Err(format!("invalid quality: {quality}")));
+                    continue;
+                }
+                quality.map(|v| v as u8)
             };
             if !q.is_empty() && quality.is_none() {
                 continue;
             }
-            ("jpg".to_string(), quality, if ext_l.starts_with("jpeg") { "jpeg" } else { "jpg" })
+            ("jpg".to_string(), quality)
         } else {
             match ext_l.as_str() {
-                "png" | "png32" => ("png32".to_string(), None, "png"),
-                "png24" => ("png24".to_string(), None, "png"),
-                "png8" => ("png8".to_string(), None, "png"),
-                "gif" => ("gif".to_string(), None, "gif"),
-                "webp" => ("webp".to_string(), None, "webp"),
+                "png" | "png32" => ("png32".to_string(), None),
+                "png24" => ("png24".to_string(), None),
+                "png8" => ("png8".to_string(), None),
+                "gif" => ("gif".to_string(), None),
+                "webp" => ("webp".to_string(), None),
+                "svg" => ("svg".to_string(), None),
                 _ => continue,
             }
         };
         // A `?` that is no size belongs to the name, and not every system takes it in one (#29970).
         let stem_part = stem_part.replace('?', "_");
-        out.push(AssetSpec { file: format!("{stem_part}.{out_ext}"), format, quality, scale, width, height });
+        out.push(Ok(AssetSpec { file: format!("{stem_part}.{out_ext}"), format, quality, scale, width, height }));
     }
     out
 }
@@ -258,6 +285,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let mut defaults: Option<Vec<AssetDefault>> = None;
     let mut by_layer: Vec<Vec<(LayerId, AssetSpec)>> = Vec::new();
+    let mut errors = Vec::new();
     for (_, _, l) in doc.walk() {
         if let Some(d) = parse_defaults(&l.name, dpi) {
             defaults = Some(d);
@@ -266,8 +294,23 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         if matches!(l.content, LayerContent::Adjustment(_)) {
             continue;
         }
-        by_layer.push(parse_asset_name(&l.name, dpi).into_iter().map(|spec| (l.id, spec)).collect());
+        let (mut specs, mut reasons, mut seen) = (Vec::new(), Vec::new(), std::collections::HashSet::new());
+        for asset in parse_assets(&l.name, dpi) {
+            match asset {
+                Ok(spec) => specs.push((l.id, spec)),
+                Err(why) => {
+                    if seen.insert(why.clone()) {
+                        reasons.push(why);
+                    }
+                }
+            }
+        }
+        by_layer.push(specs);
+        // The name can be long and full of them, so it is there once.
+        errors.push((!reasons.is_empty()).then(|| json!({"asset": l.name, "error": reasons.join(", ")})));
     }
+    // One entry per layer, however many sets a `default` layer adds.
+    let mut errors: Vec<Value> = errors.into_iter().flatten().collect();
     // Bottom layer first, as `walk` goes: the first one that asks for a file keeps it.
     let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().flatten().collect();
     let variants: Vec<AssetDefault> = match defaults {
@@ -280,19 +323,21 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     };
     let file_key = |rel: &str| Ok::<_, EngineError>(asset_path_components(rel)?.join("/").to_lowercase());
     // Layer names multiply by the default variants into renders, encodes and writes.
-    let too_many = |max: usize, what: &str| (Vec::new(), vec![json!({"error": format!("the layer names ask for more than {max} {what} in one run")})]);
+    let too_many = |max: usize, what: &str, errors: Vec<Value>| {
+        let limit = json!({"error": format!("the layer names ask for more than {max} {what} in one run")});
+        (Vec::new(), std::iter::once(limit).chain(errors).collect())
+    };
     if jobs.len().saturating_mul(variants.len()) > MAX_ASSET_REQUESTS {
-        return too_many(MAX_ASSET_REQUESTS, "asset names");
+        return too_many(MAX_ASSET_REQUESTS, "asset names", errors);
     }
     let mut named = std::collections::HashSet::new();
     for (_, spec) in &jobs {
         named.extend(variants.iter().filter_map(|v| file_key(&relative(spec, v)).ok()));
         if named.len() > MAX_ASSET_FILES {
-            return too_many(MAX_ASSET_FILES, "asset files");
+            return too_many(MAX_ASSET_FILES, "asset files", errors);
         }
     }
     let mut files = Vec::new();
-    let mut errors = Vec::new();
     let mut written = std::collections::HashSet::new();
     // A file name whose render failed is tried again for the next layer that asks for it.
     let mut renders = 0usize;
@@ -367,11 +412,19 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                     written.insert(key);
                     return Ok(Some(reported));
                 }
+                if spec.format == "svg" {
+                    check_svg_pixels(&rel, wdoc.size.width, wdoc.size.height)?;
+                }
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
                 scratch.check()?;
                 let (out, reported) = asset_output_path(dir, &rel)?;
-                write_file(&out, &o.bytes)?;
+                if spec.format == "svg" {
+                    let id = rel.rsplit(['/', '\\']).next().unwrap_or(&rel);
+                    write_file(&out, &svg_from_png(id, wdoc.size.width, wdoc.size.height, &o.bytes))?;
+                } else {
+                    write_file(&out, &o.bytes)?;
+                }
                 written.insert(key);
                 Ok(Some(reported))
             })();
@@ -382,6 +435,43 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         }
     }
     (files, errors)
+}
+
+/// PhotoCraft leaves an embedded image out of an SVG when it has more than
+/// [`photocraft_io::svg::MAX_RASTER_PIXELS`] pixels, and scales an SVG down on opening when either side is over
+/// [`photocraft_io::svg::MAX_SIDE`], so the file would reopen without its pixels or at another size: an SVG asset
+/// like that is refused rather than reported as written. Exactly either limit is still fine.
+pub(crate) fn check_svg_pixels(rel: &str, width: u32, height: u32) -> Result<()> {
+    let side_limit = photocraft_io::svg::MAX_SIDE;
+    if width > side_limit || height > side_limit {
+        return Err(other(format!("{rel}: {width}x{height} px has a side over the {side_limit} px PhotoCraft opens an SVG at; use a smaller size")));
+    }
+    let limit = photocraft_io::svg::MAX_RASTER_PIXELS;
+    if u64::from(width) * u64::from(height) > limit {
+        return Err(other(format!("{rel}: {width}x{height} px is over the {limit} pixels PhotoCraft opens in an SVG image; use a smaller size")));
+    }
+    Ok(())
+}
+
+/// Wraps a PNG image in a standalone SVG of `width` x `height` px with one `<image>` element.
+/// Characters forbidden by XML 1.0 are omitted from the image ID.
+fn svg_from_png(id: &str, width: u32, height: u32, png: &[u8]) -> Vec<u8> {
+    let mut escaped = String::with_capacity(id.len());
+    for c in id.chars().filter(|&c| craft_xml::is_xml_char(c)) {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(c),
+        }
+    }
+    let data = photocraft_paint::tile::b64_encode(png);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n  <image id=\"{escaped}\" width=\"{width}\" height=\"{height}\" href=\"data:image/png;base64,{data}\"/>\n</svg>\n"
+    )
+    .into_bytes()
 }
 
 /// Whether any pixel of `doc` is not fully transparent.

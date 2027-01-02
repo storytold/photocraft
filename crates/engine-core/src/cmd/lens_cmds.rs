@@ -1,8 +1,8 @@
 //! Filter › Lens Correction, Filter › Adaptive Wide Angle, Filter › Camera Raw Filter and
 //! File › Automate › Lens Correction (the batch twin).
 //!
-//! The three filters act on the active pixel layer (inside the selection, which Adaptive Wide
-//! Angle ignores) or, on a smart object, record a smart filter whose params are fully resolved (EXIF-derived values are
+//! Lens Correction and Adaptive Wide Angle process the whole pixel layer. RAW Develop and targeted
+//! colour channels respect the selection. On a smart object the filters record a smart filter whose params are fully resolved (EXIF-derived values are
 //! written into them), so re-rendering is deterministic. Algorithms: [`photocraft_algo::lens`],
 //! [`photocraft_algo::wideangle`], [`photocraft_algo::camera_raw`].
 
@@ -43,15 +43,29 @@ fn flag(p: &Value, k: &str, d: bool) -> bool {
 
 // ---------- params ----------
 
-/// Lens Correction settings from params; `exif` resolves `"profile":"auto"`.
-pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
-    lens_params_with_profile(cmd, p, frame, info, None)
+/// The largest Lens Correction Scale (percent) a user sets.
+const MAX_USER_SCALE: f64 = 150.0;
+
+/// Private Smart Filter key: a Scale Auto Scale resolved past what a user sets. The filter's
+/// re-renders and edits take a Scale up to it.
+pub const RESOLVED_SCALE: &str = "_resolvedScale";
+
+/// The largest Scale Lens Correction takes, given the [`RESOLVED_SCALE`] its params record.
+pub fn scale_limit(resolved: Option<&Value>) -> f64 {
+    resolved.and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(MAX_USER_SCALE).clamp(MAX_USER_SCALE, lens::MAX_SCALE)
+}
+
+/// Lens Correction settings from params; `exif` resolves `"profile":"auto"`. `mode` is the colour
+/// mode of the pixels to correct (Auto Scale depends on it).
+pub fn lens_params(cmd: &str, p: &Value, frame: Rect, mode: ColorMode, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
+    lens_params_with_profile(cmd, p, frame, mode, info, None)
 }
 
 fn lens_params_with_profile(
     cmd: &str,
     p: &Value,
     frame: Rect,
+    mode: ColorMode,
     info: Option<&exif::CameraInfo>,
     resolved: Option<&lens::LensProfile>,
 ) -> Result<LensCorrection> {
@@ -61,14 +75,14 @@ fn lens_params_with_profile(
         correct_ca: flag(p, "correctCA", true),
         distortion: num(p, "distortion", 0.0).clamp(-100.0, 100.0),
         red_cyan: num(p, "redCyan", 0.0).clamp(-100.0, 100.0),
+        green_magenta: num(p, "greenMagenta", 0.0).clamp(-100.0, 100.0),
         blue_yellow: num(p, "blueYellow", 0.0).clamp(-100.0, 100.0),
         vignette_amount: num(p, "vignetteAmount", 0.0).clamp(-100.0, 100.0),
         vignette_midpoint: num(p, "vignetteMidpoint", 50.0).clamp(0.0, 100.0),
         vertical: num(p, "vertical", 0.0).clamp(-100.0, 100.0),
         horizontal: num(p, "horizontal", 0.0).clamp(-100.0, 100.0),
         angle: num(p, "angle", 0.0),
-        // What a smart filter holds: a typed scale up to [`TYPED_SCALE`], one that Auto Scale found up to 500 (#30697).
-        scale: num(p, "scale", 100.0).clamp(50.0, 500.0),
+        scale: num(p, "scale", 100.0).clamp(50.0, scale_limit(p.get(RESOLVED_SCALE))),
         ..Default::default()
     };
     lc.edge = match p.get("edge").and_then(Value::as_str).unwrap_or("transparency") {
@@ -91,7 +105,7 @@ fn lens_params_with_profile(
         lc.angle += lens::straighten_angle(a, b);
     }
     if flag(p, "autoScale", false) {
-        lc.scale = lens::auto_scale(&lc, frame);
+        lc.scale = lens::auto_scale(&lc, frame, mode);
     }
     Ok(lc)
 }
@@ -150,9 +164,6 @@ fn lens_profile(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result
     Ok(profile_focal(cmd, p, info)?.map(lens::generic_profile))
 }
 
-/// The largest Scale a user or a script can give. Only Auto Scale goes past it.
-const TYPED_SCALE: f64 = 150.0;
-
 /// Merge a Smart Filter edit before rendering, resolving only a changed profile source. Authorize
 /// the merged request before any path read, then retain the new calibration for deterministic replay.
 pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, replace: bool) -> Result<Value> {
@@ -162,11 +173,19 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
         (Value::Object(old), Value::Object(new)) => old.extend(new.clone()),
         (slot, value) => *slot = value.clone(),
     }
+    // Only Auto Scale raises the Scale limit: an edit keeps the filter's record of it, whatever the caller sends.
+    if let Value::Object(map) = &mut params {
+        match previous.get(RESOLVED_SCALE) {
+            Some(resolved) => map.insert(RESOLVED_SCALE.into(), resolved.clone()),
+            None => map.remove(RESOLVED_SCALE),
+        };
+    }
+    // A Scale an edit gives ends at what a user sets; only Auto Scale goes past it (#30697).
     let scale = |params: &Value| params.get("scale").and_then(Value::as_f64);
     if let Some(typed) = scale(patch)
         && scale(previous) != Some(typed)
     {
-        params["scale"] = json!(typed.min(TYPED_SCALE));
+        params["scale"] = json!(typed.min(MAX_USER_SCALE));
     }
     let new_source = ["profilePath", "profileXml"].iter().any(|key| patch.get(*key).is_some());
     let new_mode = [("matchBestProfile", json!(false)), ("profile", json!("none"))]
@@ -184,7 +203,7 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
         }
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let info = camera_info(doc);
-        let lc = lens_params(LENS, &params, doc.bounds(), info.as_ref())?;
+        let lc = lens_params(LENS, &params, doc.bounds(), doc.pixel_format().mode, info.as_ref())?;
         let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, &params, info.as_ref())? };
         params = resolved_lens_params(&params, &lc, focal);
     }
@@ -229,6 +248,11 @@ fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> V
         m.remove("layer");
         m.insert("angle".into(), json!(lc.angle));
         m.insert("scale".into(), json!(lc.scale));
+        if lc.scale > MAX_USER_SCALE {
+            m.insert(RESOLVED_SCALE.into(), json!(lc.scale));
+        } else {
+            m.remove(RESOLVED_SCALE);
+        }
         match lc.profile.as_ref().and(focal) {
             Some(f) => {
                 m.insert("profile".into(), json!("generic"));
@@ -296,10 +320,28 @@ pub fn raw_params(cmd: &str, p: &Value) -> Result<CameraRaw> {
 /// is refused with an error rather than attempted (#962).
 pub const MAX_RAW_PIXELS: u64 = 400_000_000;
 
-/// The number of pixels in `area` if Camera Raw can develop it in one pass.
+/// Maximum pixel count one Camera Raw pass can address when a single buffer is bounded by
+/// `max_alloc` bytes (`isize::MAX` on the target platform).
+fn max_raw_pixels_for_alloc(max_alloc: usize) -> u64 {
+    MAX_RAW_PIXELS.min((max_alloc / std::mem::size_of::<[f32; 4]>()) as u64)
+}
+
+fn max_raw_pixels() -> u64 {
+    max_raw_pixels_for_alloc(isize::MAX as usize)
+}
+
+fn raw_pixels_within(area: Rect, max_alloc: usize) -> Option<usize> {
+    let n = u64::from(area.width()).checked_mul(u64::from(area.height()))?;
+    (n <= max_raw_pixels_for_alloc(max_alloc)).then(|| usize::try_from(n).ok()).flatten()
+}
+
+/// The number of pixels in `area` if Camera Raw can develop it in one pass on this platform.
 fn raw_pixels(area: Rect) -> Option<usize> {
-    let n = u64::from(area.width()) * u64::from(area.height());
-    (n <= MAX_RAW_PIXELS).then(|| usize::try_from(n).ok()).flatten()
+    raw_pixels_within(area, isize::MAX as usize)
+}
+
+fn raw_too_large(area: Rect) -> EngineError {
+    bad(RAW, format!("the image is too large for RAW Develop ({}×{} px; max {} megapixels)", area.width(), area.height(), max_raw_pixels() / 1_000_000))
 }
 
 fn rgba_region(surf: &Surface, area: Rect, len: usize) -> Vec<[f32; 4]> {
@@ -325,14 +367,18 @@ pub fn camera_raw_surface_until(surf: &Surface, area: Rect, p: &CameraRaw, input
     }
     let Some(len) = raw_pixels(area) else { return Some(surf.clone()) };
     let fmt = surf.format();
+    let n = fmt.channels();
+    let Some(sample_len) = len.checked_mul(n).filter(|samples| samples.checked_mul(std::mem::size_of::<f32>()).is_some_and(|b| b <= isize::MAX as usize))
+    else {
+        return Some(surf.clone());
+    };
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = rgba_region(surf, area, len);
     if !camera_raw::develop_until(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32, stop) {
         return None;
     }
-    let n = fmt.channels();
     let orig = surf.read_region(area);
-    let mut data = vec![0.0f32; w * h * n];
+    let mut data = vec![0.0f32; sample_len];
     for (i, (q, o)) in px.iter().zip(data.chunks_exact_mut(n)).enumerate() {
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
@@ -472,15 +518,12 @@ pub fn camera_raw_region_until(
     RegionDevelop::Done(out)
 }
 
-/// Mixes `new` over `old` by the selection's coverage.
-fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
-    let area = old.content_bounds().union(&new.content_bounds());
-    let fmt = new.format();
-    let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
-    let mut out = new.clone();
+/// Blends `old` and `new` over `area` by `sel`'s coverage, writing the blended pixels onto `out`.
+fn blend_selection_area(old: &Surface, new: &Surface, sel: &Surface, area: Rect, mut out: Surface) -> Surface {
     if area.is_empty() {
         return out;
     }
+    let fmt = new.format();
     let n = fmt.channels();
     let (o, w) = (old.read_region(area), new.read_region(area));
     let aw = area.width() as usize;
@@ -506,10 +549,27 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
     out
 }
 
+/// Mixes `new` over `old` by the selection's coverage across the union of their content bounds.
+fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
+    let area = old.content_bounds().union(&new.content_bounds());
+    let fmt = new.format();
+    let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
+    blend_selection_area(&old, new, sel, area, new.clone())
+}
+
+/// Mixes `new` over `old` by the selection's coverage strictly inside `area`, preserving all
+/// tiles of `old` outside `area` untouched without allocating dense buffers over them.
+fn mix_by_selection_in(old: &Surface, new: &Surface, sel: &Surface, area: Rect) -> Surface {
+    let fmt = new.format();
+    let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
+    let out = old.clone();
+    blend_selection_area(&old, new, sel, area, out)
+}
+
 /// Smart-filter hook: re-applies a stored filter of this module (`None` for other ids).
 pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) -> Option<Surface> {
     match id {
-        LENS => Some(lens::correct(surf, canvas, &lens_params(id, params, canvas, None).ok()?)),
+        LENS => Some(lens::correct(surf, canvas, &lens_params(id, params, canvas, surf.format().mode, None).ok()?)),
         WIDE => Some(wideangle::apply(surf, canvas, &wide_params(id, params, None).ok()?, Interp::Bicubic)),
         RAW => Some(camera_raw_surface(surf, canvas, &raw_params(id, params).ok()?, &camera_raw::DevelopInputs::default())),
         _ => None,
@@ -610,11 +670,156 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
     }
 }
 
-/// Runs `f` on the target layer (pixel layer edited in place inside the selection, or whatever is
-/// selected with `whole_layer`; smart object gets a smart filter with `stored` params). A background job when started with
-/// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
-/// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
-/// from the target and the milliseconds the filter itself took (on the worker for a job).
+/// The selection's non-empty bounding rectangle, or `None` when no selection limits the picture
+/// (absent, empty, implicit nonzero default, or out-of-range tiles).
+fn selection_bounds(selection: Option<&Surface>) -> Option<Rect> {
+    let sel = selection?;
+    // `content_bounds` describes differences from the default pixel, not implicit selected pixels.
+    if sel.default_pixel().first().is_some_and(|v| *v != 0.0) {
+        return None;
+    }
+    // `content_bounds` orders raw tile coordinates by their differences; guard against overflow.
+    let valid = (i32::MIN / photocraft_geom::TILE_SIZE)..=(i32::MAX / photocraft_geom::TILE_SIZE);
+    if sel.tiles().any(|(tile, _)| !valid.contains(&tile.tx) || !valid.contains(&tile.ty)) {
+        return None;
+    }
+    let bounds = sel.content_bounds();
+    (!bounds.is_empty()).then_some(bounds)
+}
+
+/// Whether `p` targets a channel, layer mask or Quick Mask instead of layer pixels for RAW Develop.
+fn is_channel_target(p: &Value) -> bool {
+    !matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::FilterMask)
+}
+
+/// Whether RAW Develop Filter on `doc`'s `layer` with command params `p` adds a Smart Filter
+/// rather than developing pixels in place through the selection.
+fn is_smart_raw_target(doc: &Document, layer: LayerId, p: &Value) -> bool {
+    !is_channel_target(p) && doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
+}
+
+/// The picture area RAW Develop Filter develops: the selection's bounding rectangle when a
+/// selection limits the filter, else the canvas union the surface's content bounds (#28758).
+pub fn camera_raw_area(canvas: Rect, surf: &Surface, selection: Option<&Surface>) -> Rect {
+    selection_bounds(selection).unwrap_or_else(|| canvas.union(&surf.content_bounds()))
+}
+
+/// The picture area RAW Develop Filter develops on `doc`'s `layer` for `surf` and `target`
+/// (`"pixels"`, `"mask"`, `{"channel": …}`, …): the selection's bounding rectangle when a
+/// selection limits a pixel layer or targeted channel, else the canvas union `surf`'s content
+/// bounds (including on a Smart Object, where the whole picture counts and the selection becomes
+/// the smart filter's mask) (#28758).
+pub fn camera_raw_filter_area(doc: &Document, layer: LayerId, surf: &Surface, target: &Value) -> Rect {
+    let params = json!({"target": target});
+    let selection = (!is_smart_raw_target(doc, layer, &params)).then_some(doc.selection.as_ref()).flatten();
+    camera_raw_area(doc.bounds(), surf, selection)
+}
+
+/// The develop area checked before [`camera_raw_cmd`] starts its job (and used for its
+/// working-memory reservation).
+fn camera_raw_cmd_area(doc: &Document, layer: LayerId, p: &Value) -> Rect {
+    let selection = (!is_smart_raw_target(doc, layer, p)).then_some(doc.selection.as_ref()).flatten();
+    selection_bounds(selection).unwrap_or_else(|| {
+        let surf =
+            if is_channel_target(p) { crate::channel_cmds::read_target_surface(doc, Some(layer), p).ok() } else { doc.layer(layer).and_then(Layer::surface) };
+        surf.map_or(doc.bounds(), |sf| doc.bounds().union(&sf.content_bounds()))
+    })
+}
+
+/// Working-memory bytes to reserve for one RAW Develop run on `doc`, rejecting develop areas or
+/// full-canvas channel materialisation buffers whose single-buffer byte length exceeds `max_alloc`
+/// (`isize::MAX` on the target platform) before constructing any buffer.
+pub(crate) fn raw_working_bytes_with_limit(doc: &Document, layer: LayerId, p: &Value, channel: bool, identity: bool, max_alloc: usize) -> Result<u64> {
+    let mem_err = || EngineError::Other("not enough working memory for this operation; reduce its region or use a streaming format".into());
+    // A targeted layer mask, alpha channel or Quick Mask runs `channel_surface_for_filter`,
+    // which materialises the full canvas into a dense f32 buffer and writes its tiles.
+    let (channel_bytes, target_fmt) = if channel {
+        if let Ok(surf) = crate::channel_cmds::read_target_surface(doc, Some(layer), p) {
+            let fmt = surf.format();
+            let canvas_px = doc.size.area();
+            let channels = fmt.channels();
+            let buf_bytes = usize::try_from(canvas_px)
+                .ok()
+                .and_then(|px| px.checked_mul(channels))
+                .and_then(|samples| samples.checked_mul(std::mem::size_of::<f32>()))
+                .filter(|&bytes| bytes <= max_alloc)
+                .ok_or_else(mem_err)?;
+            let tile_bytes = canvas_px.checked_mul(fmt.bytes_per_pixel() as u64).ok_or_else(mem_err)?;
+            ((buf_bytes as u64).checked_add(tile_bytes).ok_or_else(mem_err)?, Some(fmt))
+        } else {
+            (0, None)
+        }
+    } else {
+        (0, doc.layer(layer).and_then(Layer::surface).map(Surface::format))
+    };
+    let smart_target = is_smart_raw_target(doc, layer, p);
+    // An identity RAW run on a pixel layer or targeted channel skips both develop and selection
+    // blending, so only channel materialisation (if any) needs a reservation. A Smart Object still
+    // re-renders its filter stack in `add_smart_filter_in` without running the develop buffer, so
+    // keep the pre-PR canvas reservation (`doc.size.area() * 64`) and skip the develop-area size
+    // check so large off-canvas cached content is not falsely refused.
+    if identity {
+        return Ok(if smart_target { doc.size.area().saturating_mul(64) } else { channel_bytes });
+    }
+    let area = camera_raw_cmd_area(doc, layer, p);
+    let Some(len) = raw_pixels_within(area, max_alloc) else {
+        return Err(raw_too_large(area));
+    };
+    let fmt = target_fmt.unwrap_or_else(|| doc.pixel_format());
+    let has_selection = !smart_target && doc.selection.is_some();
+    // 64 bytes/px covers the RGBA f32 buffer, develop intermediates, and output tiles. When a
+    // selection blends the developed rectangle back onto the surface, `blend_selection_area` holds
+    // `o`, `w`, and `r` (3 × channels × f32) alongside both the developed tiles and the
+    // copy-on-write output tiles (2 × bytes_per_pixel) — 80 bytes/px for RGBA f32.
+    let blend_bytes_per_px =
+        if has_selection { (fmt.channels() as u64) * 3 * (std::mem::size_of::<f32>() as u64) + (fmt.bytes_per_pixel() as u64) * 2 } else { 0 };
+    let bytes_per_px = 64u64.max(blend_bytes_per_px);
+    let develop_bytes = (len as u64).checked_mul(bytes_per_px).ok_or_else(|| raw_too_large(area))?;
+    // `write_region` allocates or copies every intersected tile in full, not just the pixels of
+    // `area`: the developed surface holds one such set of tiles and, when a selection blends, the
+    // blended output another. The per-pixel figures above count only the area's own pixels, so add
+    // the rest of those tiles (a 1×65536 strip touches 256 whole tiles).
+    let tile_copies = if has_selection { 2 } else { 1 };
+    let tile_overage_bytes = tile_covered_pixels(area)
+        .and_then(|px| px.checked_sub(len as u64))
+        .and_then(|extra_px| extra_px.checked_mul(fmt.bytes_per_pixel() as u64))
+        .and_then(|bytes| bytes.checked_mul(tile_copies))
+        .ok_or_else(|| raw_too_large(area))?;
+    develop_bytes.checked_add(tile_overage_bytes).and_then(|bytes| bytes.checked_add(channel_bytes)).ok_or_else(|| raw_too_large(area))
+}
+
+/// Pixels of the whole tiles `area` intersects (0 for an empty `area`).
+fn tile_covered_pixels(area: Rect) -> Option<u64> {
+    if area.is_empty() {
+        return Some(0);
+    }
+    let t = i64::from(photocraft_geom::TILE_SIZE);
+    let span = |lo: i32, hi: i32| (i64::from(hi) - 1).div_euclid(t) - i64::from(lo).div_euclid(t) + 1;
+    let tiles = u64::try_from(span(area.x0, area.x1)).ok()?.checked_mul(u64::try_from(span(area.y0, area.y1)).ok()?)?;
+    tiles.checked_mul((t * t) as u64)
+}
+
+/// [`raw_working_bytes_with_limit`] with the current platform's `isize::MAX` single-allocation limit.
+pub(crate) fn raw_working_bytes(doc: &Document, layer: LayerId, p: &Value, channel: bool, identity: bool) -> Result<u64> {
+    raw_working_bytes_with_limit(doc, layer, p, channel, identity, isize::MAX as usize)
+}
+
+#[derive(Clone, Copy)]
+enum FilterPolicy {
+    /// Lens Correction and Adaptive Wide Angle: whole-layer filters reserved by canvas size and
+    /// blended across content bounds when colour channels restrict them.
+    Canvas,
+    /// RAW Develop Filter: reserved by the actual develop area (plus any channel materialisation)
+    /// and blended strictly within the developed rectangle.
+    Raw { identity: bool },
+}
+
+/// Runs `f` on the target layer (pixel layer edited in place inside the selection, or across the
+/// whole layer under [`FilterPolicy::Canvas`]; smart object gets a smart filter with `stored`
+/// params). A background job when started with `Session::start` (#210): `f` runs on a worker
+/// against a copy of the document, with progress, and can be cancelled; its result applies as one
+/// undo step. `finish` makes the command's result from the target and the milliseconds the filter
+/// itself took (on the worker for a job).
 #[allow(clippy::too_many_arguments)]
 fn run_filter(
     s: &mut Session,
@@ -623,8 +828,8 @@ fn run_filter(
     p: &Value,
     stored: Value,
     float_bg: bool,
-    whole_layer: bool,
-    f: impl FnOnce(&Surface, Rect) -> Surface + Send + 'static,
+    policy: FilterPolicy,
+    f: impl FnOnce(&Surface, Rect, Option<&Surface>) -> Surface + Send + 'static,
     finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
 ) -> Result<Value> {
     s.active().ok_or(EngineError::NoDocument)?;
@@ -638,11 +843,20 @@ fn run_filter(
     // Photoshop's Camera Raw Filter does (#10457; Lens Correction and Adaptive Wide Angle are
     // disabled then). A smart object's filter mask isn't filtered: Camera Raw adds a smart
     // filter there, as from the menu (`follows_filter_mask`).
-    let channel = !matches!(crate::channel_cmds::target_of(&stored), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::FilterMask);
+    let channel = is_channel_target(&stored);
     // Refused from `start`, not from the job; the edit checks again, since the document can
     // change before the job runs.
     if !channel {
         check_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id, label)?;
+    }
+    // What Fade needs to know about this run when it commits, which a job does later (`edit_menu_cmds::after_command`). Kept
+    // per document, after the refusals above: a run of another document, or a refused one, leaves this document's alone.
+    if matches!(cmd, LENS | WIDE)
+        && let Some(doc) = s.active().map(|st| st.doc.id)
+    {
+        let hints = &mut s.edit_state.whole_layer_hints;
+        hints.retain(|(d, _)| *d != doc);
+        hints.push((doc, !colors));
     }
     let (cmd, name) = (cmd.to_string(), label.to_string());
     crate::jobs::edit_job(
@@ -652,18 +866,27 @@ fn run_filter(
             ctx.check()?;
             // Reserved where the filter runs: waiting for memory held by other jobs must not
             // block the UI thread.
-            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let working_bytes = match policy {
+                FilterPolicy::Canvas => doc.size.area().saturating_mul(64),
+                FilterPolicy::Raw { identity } => raw_working_bytes(doc, id, &stored, channel, identity)?,
+            };
+            let _working = photocraft_raster::memory::try_reserve_operation(working_bytes).map_err(EngineError::Other)?;
             let t0 = Stopwatch::start();
             let canvas = doc.bounds();
             let selection = doc.selection.clone();
             if channel {
                 let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), &stored)? else { return Ok(t0.ms()) };
                 // The algorithms take no cancel yet: a cancelled job's result is discarded here.
-                let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas));
+                let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas, selection.as_ref()));
                 ctx.check()?;
-                *surf = match &selection {
-                    Some(sel) => mix_by_selection(surf, &out, sel),
-                    None => out,
+                *surf = match (&selection, policy) {
+                    (Some(_), FilterPolicy::Raw { identity: true }) => out,
+                    (Some(sel), FilterPolicy::Raw { identity: false }) => {
+                        let area = camera_raw_area(canvas, surf, Some(sel));
+                        mix_by_selection_in(surf, &out, sel, area)
+                    }
+                    (Some(sel), FilterPolicy::Canvas) => mix_by_selection(surf, &out, sel),
+                    (None, _) => out,
                 };
                 return Ok(t0.ms());
             }
@@ -690,12 +913,18 @@ fn run_filter(
                 return Err(EngineError::Other(format!("{name} needs a pixel layer")));
             };
             // The algorithms take no cancel yet: a cancelled job's result is discarded here.
-            let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas));
+            let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas, selection.as_ref()));
             ctx.check()?;
             // A set of colour channels with a selection was not measured, so there the selection still counts (#27516).
-            *surf = match selection.as_ref().filter(|_| !whole_layer || colors) {
-                Some(sel) => mix_by_selection(surf, &out, sel),
-                None => out,
+            let whole_layer = matches!(policy, FilterPolicy::Canvas);
+            *surf = match (selection.as_ref().filter(|_| !whole_layer || colors), policy) {
+                (Some(_), FilterPolicy::Raw { identity: true }) => out,
+                (Some(sel), FilterPolicy::Raw { identity: false }) => {
+                    let area = camera_raw_area(canvas, surf, Some(sel));
+                    mix_by_selection_in(surf, &out, sel, area)
+                }
+                (Some(sel), FilterPolicy::Canvas) => mix_by_selection(surf, &out, sel),
+                (None, _) => out,
             };
             Ok(t0.ms())
         },
@@ -710,8 +939,9 @@ fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
 fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&lens::LensProfile>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let frame = st.doc.bounds();
+    let mode = st.doc.pixel_format().mode;
     let info = camera_info(&st.doc);
-    let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
+    let lc = lens_params_with_profile(LENS, p, frame, mode, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
     let (profile, angle, scale) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale);
@@ -722,8 +952,8 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
         p,
         stored.clone(),
         true,
-        false,
-        move |surf, canvas| lens::correct(surf, canvas, &lc),
+        FilterPolicy::Canvas,
+        move |surf, canvas, _| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
 }
@@ -762,8 +992,8 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         given,
         true,
-        true,
-        move |surf, canvas| {
+        FilterPolicy::Canvas,
+        move |surf, canvas, _| {
             let tris = mesh.triangles();
             if canvas == frame {
                 photocraft_algo::warp::warp_triangles(surf, canvas, &mesh.verts, &tris, interp)
@@ -811,20 +1041,17 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let cr = raw_params(RAW, p)?;
     // New settings are strict; stored Smart Filters re-apply through the lenient `raw_params`.
     cr.validate().map_err(|e| bad(RAW, e))?;
-    // The pixel path works on the canvas plus the layer's content in one buffer; a legal
+    // The pixel path works on the picture area in one buffer; a legal
     // 65536×65536 canvas is 2^32 pixels, which overflowed the u32 size arithmetic (#962).
-    if !cr.is_identity() {
+    let identity = cr.is_identity();
+    if !identity {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let id = target(s, p)?;
-        let area = d.doc.layer(id).and_then(Layer::surface).map_or(d.doc.bounds(), |sf| d.doc.bounds().union(&sf.content_bounds()));
+        let area = camera_raw_cmd_area(&d.doc, id, p);
         if raw_pixels(area).is_none() {
-            return Err(bad(
-                RAW,
-                format!("the image is too large for RAW Develop ({}×{} px; max {} megapixels)", area.width(), area.height(), MAX_RAW_PIXELS / 1_000_000),
-            ));
+            return Err(raw_too_large(area));
         }
     }
-    let identity = cr.is_identity();
     run_filter(
         s,
         RAW,
@@ -832,8 +1059,8 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         p.clone(),
         false,
-        false,
-        move |surf, canvas| camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default()),
+        FilterPolicy::Raw { identity },
+        move |surf, canvas, selection| camera_raw_surface(surf, camera_raw_area(canvas, surf, selection), &cr, &camera_raw::DevelopInputs::default()),
         move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
     )
 }
@@ -899,7 +1126,7 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-const LENS_DOC: &str = r##"{"profile":"none|auto|generic","profilePath":path?,"profileXml":string?,"matchBestProfile":bool?,"focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-180..180=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
+const LENS_DOC: &str = r##"{"profile":"none|auto|generic","profilePath":path?,"profileXml":string?,"matchBestProfile":bool?,"focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"greenMagenta":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-360..360=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -1009,7 +1236,7 @@ mod tests {
             s.precheck(LENS, &result["params"]).unwrap();
             let mut malformed = result["params"].clone();
             malformed["_lcpProfile"]["distortion"]["focal"] = json!([0, 1]);
-            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), None).is_err());
+            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), ColorMode::Rgb, None).is_err());
             assert!(result["params"].get("profileXml").is_none());
             let st = s.active().unwrap();
             let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
@@ -1023,9 +1250,9 @@ mod tests {
             json!({"matchBestProfile": false}),
             json!({"matchBestProfile": "yes"}),
         ] {
-            assert!(lens_params(LENS, &p, frame, None).is_err(), "{p}");
+            assert!(lens_params(LENS, &p, frame, ColorMode::Rgb, None).is_err(), "{p}");
         }
-        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, None).unwrap();
+        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, ColorMode::Rgb, None).unwrap();
         assert!(auto.profile.is_none(), "no lens metadata leaves the image unchanged");
     }
 
@@ -1196,7 +1423,7 @@ mod tests {
             let mut names = Vec::new();
             for focal in [24.0, 85.0] {
                 let info = exif::CameraInfo { focal_length_35mm: Some(focal), ..Default::default() };
-                let lc = lens_params(LENS, &params, frame, Some(&info)).unwrap();
+                let lc = lens_params(LENS, &params, frame, ColorMode::Rgb, Some(&info)).unwrap();
                 assert_eq!(profile_focal(LENS, &params, Some(&info)).unwrap(), Some(focal));
                 names.push(lc.profile.unwrap().name);
             }
@@ -1344,6 +1571,64 @@ mod tests {
     }
 
     #[test]
+    fn lens_smart_filter_keeps_an_auto_scale_past_the_users_limit() {
+        // Turned 45 degrees, the document needs far more than the 150% a user can set.
+        let p = json!({"angle": 45, "autoScale": true, "edge": "transparency"});
+        let mut s = session(8);
+        let d = s.active().unwrap();
+        let src = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let frame = d.doc.bounds();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let r = s.execute(LENS, p.clone()).unwrap();
+        let scale = r["scale"].as_f64().unwrap();
+        assert!(scale > 150.0, "{r}");
+        let layer = r["layer"].clone();
+        let stored = |s: &Session| {
+            let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(LayerId(layer.as_u64().unwrap())).unwrap().content else { panic!("smart") };
+            sm.smart_filters[0].params.clone()
+        };
+        let applied = |params: &Value| lens_params(LENS, params, frame, ColorMode::Rgb, None).unwrap().scale;
+        let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, ColorMode::Rgb, None).unwrap());
+        assert!(original == apply_to_surface(LENS, &stored(&s), &src, frame).unwrap(), "re-render differs");
+
+        // An edit of another setting keeps it, and it limits what the edit can ask for.
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": {"redCyan": 10}})).unwrap();
+        assert_eq!(applied(&stored(&s)), scale);
+        let raise = json!({"scale": scale, RESOLVED_SCALE: 1999});
+        for replace in [false, true] {
+            s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": raise, "replace": replace})).unwrap();
+            assert_eq!(applied(&stored(&s)), scale, "replace: {replace}");
+            assert_eq!(stored(&s)[RESOLVED_SCALE], json!(scale), "replace: {replace}");
+        }
+        // A Scale an edit gives is capped, and the record stays.
+        let typed = json!({"scale": 1999, RESOLVED_SCALE: 1999});
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": typed})).unwrap();
+        assert_eq!(applied(&stored(&s)), 150.0);
+        assert_eq!(stored(&s)[RESOLVED_SCALE], json!(scale));
+        // Without a resolved scale the user's limit holds, for a new command and for an edit.
+        assert_eq!(applied(&json!({"scale": 1999})), 150.0);
+        assert!(s.execute(LENS, json!({"scale": 1999})).is_err());
+        assert!(s.execute(LENS, json!({"scale": scale + 1.0, RESOLVED_SCALE: scale})).is_err());
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": 1999})).is_err());
+        // The params the command returned are valid when sent again, up to their record.
+        assert!(crate::filters::validate_params(LENS, &r["params"]).is_ok(), "{r}");
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": scale + 1.0, RESOLVED_SCALE: scale})).is_err());
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": 10, RESOLVED_SCALE: scale})).is_err());
+        s.execute(LENS, json!({"distortion": 10})).unwrap();
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 1, "params": raise})).unwrap();
+        let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(LayerId(layer.as_u64().unwrap())).unwrap().content else { panic!("smart") };
+        assert_eq!(applied(&sm.smart_filters[1].params), 150.0);
+    }
+
+    #[test]
+    fn lens_correction_accepts_the_params_it_returned() {
+        let first = session(8).execute(LENS, json!({"angle": 45, "autoScale": true, "edge": "transparency"})).unwrap();
+        assert!(first["scale"].as_f64().unwrap() > 150.0, "{first}");
+        let again = session(8).execute(LENS, first["params"].clone()).unwrap();
+        assert_eq!(again["scale"], first["scale"], "{again}");
+    }
+
+    #[test]
     fn lens_smart_filter_keeps_the_exact_focal_length() {
         // A generic profile at a fractional focal length, and the auto profile from EXIF.
         let generic = json!({"profile": "generic", "focalLength": 27.4, "edge": "edgeExtension"});
@@ -1364,7 +1649,7 @@ mod tests {
             // Re-rendering from the stored params gives the pixels the command rendered.
             let d = s.active().unwrap();
             let LayerContent::Smart(sm) = &d.doc.layer(LayerId(r["layer"].as_u64().unwrap())).unwrap().content else { panic!("smart") };
-            let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, info.as_ref()).unwrap());
+            let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, ColorMode::Rgb, info.as_ref()).unwrap());
             let rerender = apply_to_surface(LENS, &sm.smart_filters[0].params, &src, frame).unwrap();
             assert!(original == rerender, "re-render differs for {p}");
         }
@@ -1541,5 +1826,17 @@ mod lens_batch_overlap_tests;
 mod wide_angle_selection_tests;
 
 #[cfg(test)]
+#[path = "lens_selection_tests.rs"]
+mod lens_selection_tests;
+
+#[cfg(test)]
 #[path = "lens_last_filter_tests.rs"]
 mod lens_last_filter_tests;
+
+#[cfg(test)]
+#[path = "lens_angle_range_tests.rs"]
+mod lens_angle_range_tests;
+
+#[cfg(test)]
+#[path = "lens_green_magenta_tests.rs"]
+mod lens_green_magenta_tests;

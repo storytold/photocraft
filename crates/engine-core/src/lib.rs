@@ -72,6 +72,7 @@ pub use video_cmds::render_video_with;
 use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
+pub use photocraft_ops::StrokeEnds;
 use photocraft_ops::{History, LayerTarget};
 use serde_json::Value;
 
@@ -99,9 +100,11 @@ pub use cmd::actions_edit_cmds;
 pub use cmd::adjust_cmds;
 pub use cmd::analysis_cmds;
 pub use cmd::artboard_cmds;
+pub use cmd::asset_library_cmds;
 pub use cmd::atn_cmds;
 pub use cmd::automate_cmds;
 pub use cmd::background_cmds;
+pub use cmd::before_image_cmds;
 pub use cmd::brush_preset_cmds;
 pub use cmd::channel_cmds;
 pub use cmd::color_cmds;
@@ -131,6 +134,7 @@ pub use cmd::history_options_cmds;
 pub use cmd::history_select_cmds;
 pub use cmd::history_source_cmds;
 pub use cmd::image_cmds;
+pub use cmd::layer_cleanup;
 pub use cmd::layer_copy_cmds;
 pub use cmd::layer_label_cmds;
 pub use cmd::layer_list_cmds;
@@ -169,6 +173,7 @@ pub use cmd::type_dynamic_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_match_font_cmds;
+pub use cmd::type_restyle;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;
@@ -226,6 +231,13 @@ pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
     docs: Vec<craft_tracked::Tracked<DocState>>,
+    /// An SVG opened by [`Session::start_open`] and its variants draws at this × its own size
+    /// (the Open SVG dialog's answer, #8910); `None` is its own size. The UI sets it around the
+    /// one open it answers.
+    pub svg_open_scale: Option<f32>,
+    /// The version of that SVG whose size the dialog showed: the next open refuses any other,
+    /// and takes this. The UI sets it around the one open it answers.
+    pub svg_open_source: Option<jobs::SourceFingerprint>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
     documents_generation: u64,
@@ -240,6 +252,9 @@ pub struct Session {
     pub(crate) batch_open_notices: Option<Vec<Value>>,
     /// Frozen RAW workflow settings for one noninteractive Batch input.
     pub(crate) batch_raw_open: Option<prefs::RawDefaults>,
+    /// The Image Processor's unconfirmed first-RAW preview belongs to its captured run,
+    /// never to another processor call (including a nested script/action).
+    image_processor_raw_preview: Option<photocraft_doc::DocId>,
     /// Admitted document identities in opening order, independent of visual-tab reordering.
     open_document_order: Vec<photocraft_doc::DocId>,
     /// Documents in the order they were last active, most recent last: closing the active one goes
@@ -278,12 +293,19 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// A composite filter is running inline on its individual Multichannel plates.
+    filtering_all_inks: bool,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
+    /// The dialog whose OK is being run (#30820).
+    pub(crate) dialog_run: filters::DialogRun,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// The coalescing key of every command run while it is set, whatever key its params name: their
+    /// edits are one history step, named after the last of them (`filters::one_step`).
+    pub(crate) shared_step: Option<String>,
     /// Set by the Type tools only while their gesture makes the layer a typing session edits
     /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
     /// the tools still edit and show their text on that working layer there, and their commit
@@ -298,6 +320,13 @@ pub struct Session {
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,
+    /// The layer of the active document whose text is open for editing. Like [`Self::type_mask_layer`], the UI sets it
+    /// before each command it runs; no command, action, script or automation request does.
+    pub edited_text_layer: Option<LayerId>,
+    /// The new layer a Type tool is deleting because it keeps nothing of it (nothing typed, or a Type Mask cancelled).
+    /// Set by the app only around that `layer.delete`, which no Lock All, the layer's own or a group's, then stops (#30489). No command, action, script or automation
+    /// request sets it.
+    pub type_tool_dropping_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
@@ -336,10 +365,10 @@ pub struct Session {
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// The file each embedded smart object's contents were placed from (File › Place Embedded,
-    /// Open as Smart Object), by document and contents (ids can repeat across documents): the folder Edit Contents resolves their relative
-    /// links against (#12239). Session state only. The entry also points at the embedded bytes it was
-    /// recorded for, without keeping them in memory: Edit Contents uses it only while the object
-    /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
+    /// Open as Smart Object), by document and contents (ids can repeat across documents). Edit Contents
+    /// and contents exports resolve relative links against this file (#12239). Session state only.
+    /// The entry weakly holds the embedded bytes it was recorded for and applies only while the
+    /// object still holds those bytes. Replace Contents, Relink and Convert to Linked end it, and
     /// Undo of that step (the history holds the bytes) brings it back.
     pub smart_origins: Vec<state::SmartOrigin>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
@@ -376,6 +405,11 @@ pub struct Session {
     pub file_menu: state::FileMenuState,
     /// Action recording and playback: the recording target, depths and step counters.
     pub recording: ActionRecording,
+    /// Set while a command runs with values saved or applied before: a step run by an action, a Batch, a droplet or the
+    /// Image Processor, and a Last Filter repeat. A command a script runs is a new one. `recording.playing` and
+    /// `recording.batch_depth` don't tell: a Batch's own steps need not raise `playing`, and a script keeps both (#31164).
+    /// Callers outside the crate set it through [`Session::replace_stored_values`].
+    stored_values: bool,
     /// Gate for every command the session runs, including the ones a command runs on its own
     /// behalf and `actions.play` steps. Untrusted sessions (MCP, the control channel) install
     /// the same check a top-level request sees. `None` runs everything, which is what a local
@@ -410,6 +444,9 @@ pub struct Session {
     /// The same edit's map in edge coordinates, for the painting symmetry (Image Rotation maps the
     /// samplers' pixel centres instead). Consumed by the edit.
     symmetry_map: Option<photocraft_geom::Affine>,
+    /// The canvas change the next [`Session::edit`] makes, for the document's before image
+    /// ([`DocState::before_image`]). Consumed by the edit.
+    canvas_step: Option<before_image_cmds::CanvasStep>,
     /// Each open document's linked smart objects' files: size and modification time when last
     /// seen ([`link_watch`]).
     pub link_stamps: std::collections::HashMap<(u64, String), state::Stamp>,
@@ -431,6 +468,10 @@ pub struct Session {
     /// document, source read-only)`. The shell takes them with [`Session::take_held_open`].
     held_opens: Vec<(u64, Document, bool)>,
     next_held_open: u64,
+    /// The identity of the file an interactive open of a raw read, taken from the handle the import decoded
+    /// (`(id, identity)`): the open's result names it, and the shell takes it with [`Session::take_source_file`].
+    source_files: Vec<(u64, photocraft_io::FileIdentity)>,
+    next_source_file: u64,
     pub(crate) pending_preflights: Vec<jobs::PendingPsdPreflight>,
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
@@ -457,6 +498,8 @@ mod actions_record_purge_tests;
 #[cfg(test)]
 mod add_noise_lab_tests;
 #[cfg(test)]
+mod alpha_channel_default_name_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
@@ -468,6 +511,16 @@ mod box_blur_empty_layer_tests;
 mod clear_guides_greyed_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
+#[cfg(test)]
+mod clouds_multichannel_tests;
+#[cfg(test)]
+mod compare_before_image_tests;
+#[cfg(test)]
+mod deinterlace_empty_layer_tests;
+#[cfg(test)]
+mod deinterlace_modes_tests;
+#[cfg(test)]
+mod difference_clouds_lab_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
 #[cfg(test)]
@@ -483,6 +536,10 @@ mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
+mod filter_document_modes_tests;
+#[cfg(test)]
+mod filter_gallery_layer_state_tests;
+#[cfg(test)]
 mod filters_adjustment_mask_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
@@ -495,19 +552,33 @@ mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod group_modes_rgb32_lab8_tests;
 #[cfg(test)]
+mod guides_from_shape_tests;
+#[cfg(test)]
 mod image_assets_default_sizes_tests;
 #[cfg(test)]
 mod image_assets_duplicate_order_tests;
 #[cfg(test)]
 mod image_assets_empty_layer_tests;
 #[cfg(test)]
+mod image_assets_extension_case_tests;
+#[cfg(test)]
+mod image_assets_invalid_values_tests;
+#[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
+mod image_assets_svg_tests;
+#[cfg(test)]
+mod last_filter_dialog_values_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
+#[cfg(test)]
+mod minimum_empty_layer_tests;
 #[cfg(test)]
 mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
+#[cfg(test)]
+mod motion_blur_empty_layer_tests;
 #[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
@@ -516,6 +587,8 @@ mod new_group_open_group_tests;
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_empty_layer_tests;
 #[cfg(test)]
 mod offset_lock_transparency_tests;
 #[cfg(test)]
@@ -531,6 +604,8 @@ mod save_selection_name_text_tests;
 #[cfg(test)]
 mod save_selection_soft_edge_tests;
 #[cfg(test)]
+mod smart_object_bicubic_variants_tests;
+#[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
 mod surface_blur_script_values_tests;
@@ -542,13 +617,23 @@ mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
+mod hsb_hsl_target_tests;
+#[cfg(test)]
+mod ntsc_colors_channel_target_tests;
+#[cfg(test)]
 mod raw_develop_list_range_tests;
+#[cfg(test)]
+mod reduce_noise_modes_tests;
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod sharpen_edges_32_bit_tests;
 #[cfg(test)]
+mod stylize_32_bit_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tiles_modes_tests;
 #[cfg(test)]
 mod wave_script_clamp_tests;
 
@@ -562,6 +647,8 @@ mod despeckle_32_bit_tests;
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
 mod offset_selection_tests;
+#[cfg(test)]
+mod trace_contour_selection_tests;
 
 #[cfg(test)]
 mod clone_source_link_tests;
@@ -576,16 +663,39 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod blur_gallery_history_name_tests;
+#[cfg(test)]
+mod color_halftone_last_values_tests;
+#[cfg(test)]
 mod color_halftone_script_radius_tests;
 #[cfg(test)]
+mod crystallize_seed_tests;
+#[cfg(test)]
+mod diffuse_empty_layer_tests;
+#[cfg(test)]
 mod dust_and_scratches_script_values_tests;
+#[cfg(test)]
+mod extrude_last_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
+#[cfg(test)]
+mod mezzotint_seed_tests;
+#[cfg(test)]
+mod motion_blur_script_values_tests;
+#[cfg(test)]
+mod smart_blur_bit_depth_tests;
+#[cfg(test)]
+mod unsharp_mask_script_values_tests;
+
+#[cfg(test)]
+mod smart_blur_quality_default_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+#[cfg(test)]
+mod high_pass_lab16_channel_target_tests;
 #[cfg(test)]
 mod solarize_lab_tests;
 #[cfg(test)]
@@ -596,4 +706,21 @@ mod place_bitmap_refused_tests;
 #[cfg(test)]
 mod place_menu_mode_tests;
 #[cfg(test)]
+mod pointillize_last_size_tests;
+#[cfg(test)]
 mod vector_mask_load_empty_tests;
+
+#[cfg(test)]
+mod median_lock_transparency_tests;
+
+#[cfg(test)]
+mod blur_more_transparency_tests;
+
+#[cfg(test)]
+mod wind_modes_tests;
+
+#[cfg(test)]
+mod raw_filter_selection_area_tests;
+
+#[cfg(test)]
+mod smart_sharpen_zero_tests;

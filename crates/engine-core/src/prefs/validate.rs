@@ -1,10 +1,10 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
-    ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor, HudColorPicker, Interpolation, LineStyle, LinuxDisplayServer,
-    LogDestination, LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit, PressureCurve,
-    QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput,
-    TextEngine, TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
+    CredentialsDocuments, ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor, HudColorPicker, Interpolation, LineStyle,
+    LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit,
+    PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawIntent, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode,
+    RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -15,7 +15,7 @@ pub const SECTIONS: [(&str, &str); 19] = [
     ("workspace", "Workspace"),
     ("notifications", "Notifications"),
     ("tools", "Tools"),
-    ("historyLog", "History Log"),
+    ("historyLog", "History & Content Credentials"),
     ("fileHandling", "File Handling"),
     ("export", "Export"),
     ("performance", "Performance"),
@@ -152,6 +152,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "performance.cacheTileSize" => CacheTileSize::NAMES,
         "historyLog.destination" => LogDestination::NAMES,
         "historyLog.detail" => LogDetail::NAMES,
+        "historyLog.contentCredentials.document" => CredentialsDocuments::NAMES,
         "fileHandling.imagePreviews" | "fileHandling.maximizePsdCompatibility" => Ask::NAMES,
         "export.quickExportFormat" => QuickExportFormat::NAMES,
         "export.quickExportLocation" => ExportLocation::NAMES,
@@ -177,6 +178,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "type.fontPreview" => FontPreview::NAMES,
         "rawDefaults.colorSpace" => RawColorSpace::NAMES,
         "rawDefaults.bitDepth" => RawDepth::NAMES,
+        "rawDefaults.intent" => RawIntent::NAMES,
         "rawDefaults.resolutionUnit" => RawResolutionUnit::NAMES,
         "rawDefaults.sharpenFor" => RawSharpen::NAMES,
         "rawDefaults.sharpenAmount" => RawSharpenAmount::NAMES,

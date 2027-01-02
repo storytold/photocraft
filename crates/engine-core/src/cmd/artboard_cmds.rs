@@ -4,8 +4,10 @@
 //!
 //! An artboard is a top-level group with [`photocraft_doc::Artboard`] set; the compositor clips
 //! its children to the board and paints its background. Moving the group (Move tool,
-//! `layer.translate`) moves the board with its contents. The canvas grows to fit every board,
-//! in every direction, like Photoshop's auto-expanding artboard canvas ([`fit_canvas`]).
+//! `layer.translate`) moves the board with its contents. While the document's Auto-size Canvas
+//! option is on, the canvas grows to fit every board, in every direction, like Photoshop's
+//! auto-expanding artboard canvas ([`fit_canvas`]); it never shrinks, and with the option off
+//! the canvas is left alone.
 
 use std::collections::HashSet;
 
@@ -40,6 +42,9 @@ const GAP: i32 = 100;
 /// Toggles the labels above artboards on the canvas.
 pub const SHOW_NAMES_COMMAND: &str = "view.show.artboardNames";
 
+/// Switches the active document's Auto-size Canvas (and linked Shrinkwrap Canvas on Save) option (#30865).
+pub const AUTO_SIZE_CANVAS_COMMAND: &str = "layer.artboard.autoSizeCanvas";
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -56,6 +61,60 @@ fn show_names(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.prefs.edit(|prefs| prefs.artboard_names_hidden = !on);
     Ok(json!(on))
+}
+
+/// Switches the active document's Auto-size Canvas and Shrinkwrap Canvas on Save options (#30865):
+/// turning Auto-size Canvas off also unticks Shrinkwrap; turning it back on leaves Shrinkwrap as is;
+/// ticking Shrinkwrap while Auto-size Canvas is off ticks Auto-size Canvas too. Marks the document
+/// dirty when either option changes without adding a history step.
+fn set_auto_size_canvas(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = match p.get("on") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(AUTO_SIZE_CANVAS_COMMAND, "`on` must be a boolean"))?),
+    };
+    let shrinkwrap = match p.get("shrinkwrapOnSave") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(AUTO_SIZE_CANVAS_COMMAND, "`shrinkwrapOnSave` must be a boolean"))?),
+    };
+    if on == Some(false) && shrinkwrap == Some(true) {
+        return Err(bad(AUTO_SIZE_CANVAS_COMMAND, "`shrinkwrapOnSave` cannot be true when `on` is false"));
+    }
+    if let Some(job) = s.active_job() {
+        return Err(EngineError::Disabled(
+            AUTO_SIZE_CANVAS_COMMAND.into(),
+            format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", job.label),
+        ));
+    }
+    // Read through `active()`: a call that changes nothing must not move the document's revision.
+    let cur = s.active().ok_or(EngineError::NoDocument)?;
+    let (cur_on, cur_sw) = (cur.doc.artboard_auto_size_canvas, cur.doc.artboard_shrinkwrap_on_save);
+    let (next_on, next_sw) = match (on, shrinkwrap) {
+        (Some(on), sw) => (on, if !on { false } else { sw.unwrap_or(cur_sw) }),
+        (None, Some(sw)) => (if sw { true } else { cur_on }, sw),
+        (None, None) => {
+            let next = !cur_on;
+            (next, if !next { false } else { cur_sw })
+        }
+    };
+    if next_on != cur_on || next_sw != cur_sw {
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        // A floating selection goes on floating: only the artboard option changed under it.
+        let floats = crate::float_cmds::floating(st).is_some();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        doc.artboard_auto_size_canvas = next_on;
+        doc.artboard_shrinkwrap_on_save = next_sw;
+        st.bump_view_revision(false);
+        let revision = st.revision;
+        if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+            piece.revision = revision;
+        }
+    }
+    // Saving does not shrink the canvas to the artboards yet: the option is stored, not applied.
+    Ok(json!({
+        "autoSizeCanvas": next_on,
+        "shrinkwrapOnSave": next_sw,
+        "shrinkwrapApplied": false,
+    }))
 }
 
 fn export_artboards(s: &Session) -> std::result::Result<(), String> {
@@ -132,7 +191,7 @@ fn preset_size(name: &str) -> Option<(u32, u32)> {
 }
 
 fn background_param(p: &Value, cmd: &str) -> Result<Option<ArtboardBackground>> {
-    let custom = if p.get("color").is_some() {
+    let custom = if p.get("color").is_some_and(|v| !v.is_null()) {
         let c = color_param(cmd, p, "color", [1.0; 4])?;
         Some(ArtboardBackground::Custom(Color::rgba(c[0], c[1], c[2], c[3])))
     } else {
@@ -190,7 +249,8 @@ fn xywh(r: Rect) -> [i64; 4] {
 /// Layer › Duplicate on an artboard (#1531): Photoshop never stacks the copy on the original,
 /// it puts it right of the board, a [`GAP`] away, sliding further right past any board in the
 /// way. Moves the copy, layer `id` (just inserted on top of its original), there with its
-/// contents and grows the canvas to show it; anything that isn't an artboard is left alone.
+/// contents and, when Auto-size Canvas is on, grows the canvas to show it; anything that isn't an
+/// artboard is left alone.
 /// Returns [`fit_canvas`]'s shift (a board already past the origin, as a PSD can hold, re-bases the
 /// document), for [`follow_shift`].
 pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> {
@@ -214,9 +274,11 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
     let dx = i32::try_from(x - i64::from(r.x0)).ok().filter(|_| fits).ok_or_else(|| {
         EngineError::Other(format!("no room for a copy of artboard \"{name}\" right of it; duplicate it in place (\"inPlace\": true) and move it"))
     })?;
-    // Grow the canvas first, so shapes on the board re-render uncut where they land.
-    let x1 = i64::from(doc.size.width).max(x + w);
-    doc.size = Size::new(x1.clamp(1, 300_000) as u32, doc.size.height);
+    if doc.artboard_auto_size_canvas {
+        // Grow the canvas first, so shapes on the board re-render uncut where they land.
+        let x1 = i64::from(doc.size.width).max(x + w);
+        doc.size = Size::new(x1.clamp(1, 300_000) as u32, doc.size.height);
+    }
     let snapshot = doc.clone();
     let copy = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     crate::commands::translate_layer(&snapshot, copy, dx, 0);
@@ -278,7 +340,7 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 }
 
 /// [`fit_canvas`] for New Artboard and Artboard from Group, as the reference application grows
-/// the canvas for them (#14565): a board past an
+/// the canvas for them (#14565), when Auto-size Canvas is on (off: nothing changes): a board past an
 /// edge grows the canvas on that side by the whole old canvas width or height, and one past the
 /// left or top edge shifts the document by that growth (800 x 600 with a board at -100,-50 gives
 /// 1600 x 1200, everything shifted +800,+600). A board more than one canvas past an edge (not
@@ -291,7 +353,7 @@ pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
     grow_canvas_by_steps(doc, &[], false)
 }
 
-/// [`fit_canvas`] for artboards duplicated from another document (#28103): past an edge the canvas grows by whole old
+/// [`fit_canvas`] for artboards duplicated from another document (#28103), when Auto-size Canvas is on: past an edge the canvas grows by whole old
 /// canvas widths or heights until the board is on it, one more when the board ends exactly on such a step (400 wide with
 /// a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
@@ -299,9 +361,9 @@ pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32)
     grow_canvas_by_steps(doc, &[], true)
 }
 
-/// After a move in a document with artboards, grow the canvas over the moved top-level pixel
-/// layers (pixel layers and smart objects outside every board), as the reference application's
-/// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
+/// After a move in a document with artboards, when Auto-size Canvas is on, grow the canvas over the
+/// moved top-level pixel layers (pixel layers and smart objects outside every board), as the
+/// reference application's Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
 /// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
 /// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
 /// Layers inside a board are clipped by it and never grow the canvas; a document without
@@ -327,6 +389,9 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
 /// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects; with `whole_steps`,
 /// [`fit_canvas_for_duplicated_boards`]'s.
 fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
+    if !doc.artboard_auto_size_canvas {
+        return (0, 0);
+    }
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
@@ -356,6 +421,7 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
         // Shape pixels are cut at the canvas (#2389), as in `fit_canvas`.
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     }
+    move_origin(doc, (sx, sy));
     (sx, sy)
 }
 
@@ -363,7 +429,8 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
 #[path = "artboard_cmds/from_group_canvas_growth_tests.rs"]
 mod from_group_canvas_growth_tests;
 
-/// Grow the canvas so every artboard fits. Photoshop's artboard documents grow in every
+/// When the document's Auto-size Canvas option is on, grow the canvas so every artboard fits (with
+/// the option off it changes nothing). Photoshop's artboard documents grow in every
 /// direction: a board left of or above the origin shifts the whole document (boards, their
 /// contents, guides, paths…) right/down by its overhang, then the canvas grows to show it. An
 /// axis whose boards span more than the largest canvas, or a shift that would push pixels past
@@ -379,6 +446,9 @@ pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
 /// [`fit_canvas`]'s exact growth over every board and the `extra` rects (moved loose layers,
 /// when growing by whole canvas steps would pass the largest canvas).
 fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
+    if !doc.artboard_auto_size_canvas {
+        return (0, 0);
+    }
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // The canvas and every board, per axis (`lo` ≤ 0 is the canvas origin or a board past it).
@@ -400,7 +470,15 @@ fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
         // shapes against it, leaving them missing or clipped (#2389).
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     }
+    move_origin(doc, (sx, sy));
     (sx, sy)
+}
+
+/// The artboards' zero point follows a shift that shows a board or a layer past the canvas corner, so every board keeps
+/// the position Properties shows for it (#31362).
+pub fn move_origin(doc: &mut Document, (dx, dy): (i32, i32)) {
+    let [x, y] = doc.artboard_origin;
+    doc.artboard_origin = [x.saturating_add(dx), y.saturating_add(dy)];
 }
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
@@ -409,6 +487,9 @@ fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
 /// right after the edit that shifted the document.
 pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
     let Some(st) = s.active_mut().filter(|_| (dx, dy) != (0, 0)) else { return };
+    let mut doc = st.doc.clone();
+    st.before.note(std::sync::Arc::make_mut(&mut doc), None, (dx, dy));
+    *st.doc_mut() = doc;
     let samplers = st.color_samplers.clone();
     for p in &mut st.color_samplers {
         *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
@@ -538,14 +619,18 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
 /// old canvas leaves the layer at the bottom of the stack, before fitting the canvas to the board.
 fn move_background_into(doc: &mut Document, board: LayerId, rect: Rect) {
     if rect.intersect(&doc.bounds()).is_empty() {
-        if let Some(layer) = doc.background_mut() {
-            crate::extra_cmds::unlock_background(layer);
+        if let Some(id) = doc.background().map(|l| l.id) {
+            crate::extra_cmds::background_to_layer(doc, id);
         }
         return;
     }
     let Some(bg) = doc.background().map(|l| l.id) else { return };
+    let clear_artboard = crate::extra_cmds::is_transparent_index(doc);
     let Some(mut layer) = doc.remove(bg) else { return };
     crate::extra_cmds::unlock_background(&mut layer);
+    if clear_artboard {
+        layer.locks.artboard = false;
+    }
     match doc.layer_mut(board).and_then(Layer::children_mut) {
         Some(children) => children.push(layer),
         // Unreachable for a group; put the layer back rather than lose it.
@@ -832,8 +917,8 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(_) => return Err(bad(cmd, "`historyName` must be \"Move\" or null")),
     };
-    if p.get("layers").is_some() {
-        return set_backgrounds(s, p);
+    if p.get("layers").is_some_and(|v| !v.is_null()) {
+        return set_several(s, p);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = crate::commands::explicit_layer(s, p)?.or_else(|| active_artboard(s)).ok_or_else(|| bad(cmd, "no artboard selected"))?;
@@ -887,15 +972,30 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
-/// `layer.artboard.set` with a `layers` array: the background of every listed board in one undo
-/// step, "Edit Artboard" for one board and "Edit Artboards" for several (the options bar's
-/// background control with boards selected). Only `background`/`color` apply to several boards.
-fn set_backgrounds(s: &mut Session, p: &Value) -> Result<Value> {
+/// `layer.artboard.set` with a `layers` array: the size and background of every listed board in one
+/// undo step, "Edit Artboard" for one board and "Edit Artboards" for several (the options bar with
+/// boards selected). Only `width`, `height`, `background` and `color` apply to several boards; each
+/// board keeps its top-left corner and its stored preset name, and an axis without a value keeps its
+/// size. A board is listed by id, or by name as a recorded step names it, with its `occurrence` when
+/// several boards share the name. A size needs `resizeLayers: true`: an older version, which would
+/// apply only the background, does not know that parameter and so refuses the whole request.
+fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut ids: Vec<LayerId> = Vec::new();
-    for v in p.get("layers").and_then(Value::as_array).ok_or_else(|| bad(cmd, "`layers` must be an array of layer ids"))? {
-        let id = LayerId(v.as_u64().ok_or_else(|| bad(cmd, "`layers` must be an array of layer ids"))?);
+    let not_a_list = || bad(cmd, "`layers` must be an array of layer ids, names or {\"name\", \"occurrence\"}");
+    for v in p.get("layers").and_then(Value::as_array).ok_or_else(not_a_list)? {
+        let id = match v {
+            Value::String(name) => artboard_named(&d.doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
+            Value::Object(o) if o.len() == 2 => {
+                let (name, nth) = o.get("name").and_then(Value::as_str).zip(o.get("occurrence").and_then(Value::as_u64)).ok_or_else(not_a_list)?;
+                let mut same = d.doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| l.artboard().is_some() && l.name == name);
+                same.nth(usize::try_from(nth).unwrap_or(usize::MAX))
+                    .map(|l| l.id)
+                    .ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\" with occurrence {nth}")))?
+            }
+            _ => LayerId(v.as_u64().ok_or_else(not_a_list)?),
+        };
         d.doc.layer(id).and_then(Layer::artboard).ok_or_else(|| bad(cmd, format!("layer {} is not an artboard", id.0)))?;
         if !ids.contains(&id) {
             ids.push(id);
@@ -904,15 +1004,62 @@ fn set_backgrounds(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad(cmd, "`layers` is empty"));
     }
-    let background = background_param(p, cmd)?.ok_or_else(|| bad(cmd, "`layers` needs a `background`"))?;
+    if let Some(key) = ["layer", "x", "y", "rect", "preset", "name"].iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
+        return Err(bad(cmd, format!("`{key}` does not apply to `layers`")));
+    }
+    // A value of the wrong type is refused, not taken as left out.
+    if p.get("background").is_some_and(|v| !v.is_null() && !v.is_string()) {
+        return Err(bad(cmd, "`background` must be a string"));
+    }
+    let is_color = match p.get("color") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(hex)) => crate::commands::parse_hex(hex).is_some(),
+        Some(Value::Array(rgb)) => rgb.len() >= 3 && rgb.iter().all(Value::is_number),
+        Some(_) => false,
+    };
+    if !is_color {
+        return Err(bad(cmd, "`color` must be \"#rrggbb\" or [r, g, b]"));
+    }
+    let background = background_param(p, cmd)?;
+    let side = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => int(p, key).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a number"))),
+    };
+    let (width, height) = (side("width")?, side("height")?);
+    let resize = width.is_some() || height.is_some();
+    if background.is_none() && !resize {
+        return Err(bad(cmd, "`layers` needs a `width`, `height`, `background` or `color`"));
+    }
+    if resize && p.get("resizeLayers") != Some(&Value::Bool(true)) {
+        return Err(bad(cmd, "a `width` or `height` with `layers` needs \"resizeLayers\": true"));
+    }
+    let mut rects = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let old = d.doc.layer(*id).and_then(Layer::artboard).ok_or(EngineError::NoLayer(*id))?.rect;
+        let [x, y, w, h] = xywh(old);
+        rects.push(if resize { board_rect(cmd, [x, y, width.unwrap_or(w), height.unwrap_or(h)])? } else { old });
+    }
     let label = if ids.len() == 1 { "Edit Artboard" } else { "Edit Artboards" };
-    s.edit(label, |doc, _| {
-        for id in &ids {
-            doc.layer_mut(*id).and_then(Layer::artboard_mut).ok_or(EngineError::NoLayer(*id))?.background = background;
+    let shift = s.edit(label, |doc, _| {
+        for (id, rect) in ids.iter().zip(&rects) {
+            let a = doc.layer_mut(*id).and_then(Layer::artboard_mut).ok_or(EngineError::NoLayer(*id))?;
+            a.rect = *rect;
+            if let Some(b) = background {
+                a.background = b;
+            }
         }
-        Ok(())
+        Ok(if resize { fit_canvas(doc) } else { (0, 0) })
     })?;
+    follow_shift(s, shift);
     Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
+/// The topmost artboard of this name, else the topmost whose name matches regardless of case. Other layers
+/// of that name are passed over.
+fn artboard_named(doc: &Document, name: &str) -> Option<LayerId> {
+    let layers = doc.walk();
+    let mut boards = layers.iter().rev().map(|(_, _, l)| l).filter(|l| l.artboard().is_some());
+    boards.clone().find(|l| l.name == name).or_else(|| boards.find(|l| l.name.to_lowercase() == name.to_lowercase())).map(|l| l.id)
 }
 
 /// The Artboard tool's "+" buttons: a board the size of board `layer` on one of its sides, a
@@ -952,10 +1099,14 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let rect = board_rect(cmd, [x, y, w, h])?;
-    // The canvas starts at (0, 0): a board past it moves everything right/down instead.
-    let (sx, sy) = (rect.x0.min(0).checked_neg(), rect.y0.min(0).checked_neg());
-    let (Some(sx), Some(sy)) = (sx, sy) else {
-        return Err(bad(cmd, format!("no room for an artboard {side} of \"{}\"", d.doc.layer(id).map_or("", |l| l.name.as_str()))));
+    // The canvas starts at (0, 0): a board past it moves everything right/down instead when Auto-size Canvas is on.
+    let (sx, sy) = if d.doc.artboard_auto_size_canvas {
+        let (Some(sx), Some(sy)) = (rect.x0.min(0).checked_neg(), rect.y0.min(0).checked_neg()) else {
+            return Err(bad(cmd, format!("no room for an artboard {side} of \"{}\"", d.doc.layer(id).map_or("", |l| l.name.as_str()))));
+        };
+        (sx, sy)
+    } else {
+        (0, 0)
     };
     let grown = |len: u32, by: i32| (i64::from(len) + i64::from(by)).clamp(1, 300_000) as u32;
     let label = if duplicate { "Duplicate Artboard" } else { "New Artboard" };
@@ -963,6 +1114,7 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
     let (nid, rect, (fx, fy)) = s.edit(label, |doc, active| {
         if (sx, sy) != (0, 0) {
             crate::image_cmds::translate_doc(doc, cmd, sx, sy)?;
+            move_origin(doc, (sx, sy));
             doc.size = Size::new(grown(doc.size.width, sx), grown(doc.size.height, sy));
             crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
         }
@@ -976,9 +1128,11 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
             let (dx, dy) = (rect.x0.saturating_sub(src_rect.x0), rect.y0.saturating_sub(src_rect.y0));
             let copy = crate::commands::layer_copy(doc, id, add_copy)?;
             let nid = doc.insert_above(Some(id), copy);
-            // Grow the canvas first, so shapes on the board re-render uncut where they land.
-            let fit = |len: u32, edge: i32| i64::from(len).max(i64::from(edge)).clamp(1, 300_000) as u32;
-            doc.size = Size::new(fit(doc.size.width, rect.x1), fit(doc.size.height, rect.y1));
+            if doc.artboard_auto_size_canvas {
+                // Grow the canvas first, so shapes on the board re-render uncut where they land.
+                let fit = |len: u32, edge: i32| i64::from(len).max(i64::from(edge)).clamp(1, 300_000) as u32;
+                doc.size = Size::new(fit(doc.size.width, rect.x1), fit(doc.size.height, rect.y1));
+            }
             let snapshot = doc.clone();
             let l = doc.layer_mut(nid).ok_or(EngineError::NoLayer(nid))?;
             crate::commands::translate_layer(&snapshot, l, dx, dy);
@@ -1029,8 +1183,7 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     };
     let mut group = l.clone();
     group.visible = true;
-    crate::commands::translate_layer(doc, &mut group, dx, dy);
-    crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+    shift_for_export(doc, &mut group, dx, dy, Some(doc.bounds()));
     let mut one = doc.clone();
     one.name = l.name.clone();
     one.size = Size::new(r.width(), r.height());
@@ -1040,6 +1193,7 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     one.quick_mask = None;
     one.layer_comps.clear();
     one.last_applied_comp = None;
+    one.layout_comp = None;
     one.last_document_state = None;
     // Paths, notes, slices and Count/Ruler marks move with the board. This also shifts
     // `one.guides`, but they are rebuilt below from the source's, so nothing moves twice.
@@ -1050,23 +1204,39 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     Ok(Some(one))
 }
 
-/// Include Overlapping Areas: each visible artboard stacked above board `id` that overlaps it, as
-/// the reference application writes it into the board's file: a plain group (no longer an
-/// artboard) holding its layers over a new pixel layer "Background for <board>" filled with the
-/// board's background where the two boards overlap, in source coordinates and bottom to top. A
-/// group whose layers reach past its own board (effects, pixels outside the board, adjustments)
-/// gets a hard mask to its board, which the artboard clipped them to.
+/// Include Overlapping Areas: what the document stacks above board `id` (at `rect`) that shows on
+/// it, for the board's file, in source coordinates and bottom to top:
+/// - each visible artboard above it that overlaps it, as the reference application writes it into
+///   the board's file: a plain group (no longer an artboard) holding its layers over a new pixel
+///   layer "Background for <board>" filled with the board's background where the two boards
+///   overlap. A group whose layers reach past its own board (effects, pixels outside the board,
+///   adjustments) gets a hard mask to its board, which the artboard clipped them to.
+/// - each visible loose layer (in no artboard) above it that changes pixels on it, as
+///   [`loose_layer`] keeps it (#22400): the document composites an adjustment or fill layer over
+///   all boards, or a picture laid across them, over the board too.
 ///
 /// The artboard painted its background beneath the group and then composited the group (its
 /// blend mode, opacity, effects and masks) over it. A board with any of those keeps them on a
 /// group of its own inside the plain group, above the background, so they still apply to its
 /// layers only and its own mask keeps its feather and Layer Mask Hides Effects setting; the plain
 /// group then carries nothing but the board clip.
-fn overlapping_boards(doc: &Document, id: LayerId, rect: Rect) -> Vec<Layer> {
+fn overlapping_layers(doc: &Document, id: LayerId, rect: Rect) -> Result<Vec<Layer>> {
     let above = doc.layers.iter().skip_while(|l| l.id != id).skip(1);
     let mut out = Vec::new();
-    for l in above.filter(|l| l.visible) {
-        let Some(ab) = l.artboard().cloned() else { continue };
+    // Whether the base a clipped loose layer clips to is in the file: at first the exported board
+    // itself (an artboard in the file, or a plain group where a PSD does not preserve artboards).
+    // A board above never is: as a plain group over its
+    // added background it would clip the layer to more than its layers.
+    let mut base_kept = true;
+    for l in above {
+        let Some(ab) = l.artboard().cloned() else {
+            out.extend(loose_layer(doc, l, rect, &mut base_kept)?);
+            continue;
+        };
+        base_kept = false;
+        if !l.visible {
+            continue;
+        }
         let overlap = ab.rect.intersect(&rect);
         if overlap.is_empty() {
             continue;
@@ -1105,7 +1275,161 @@ fn overlapping_boards(doc: &Document, id: LayerId, rect: Rect) -> Vec<Layer> {
         }
         out.push(group);
     }
-    out
+    Ok(out)
+}
+
+/// Loose layer `l` (a top-level layer in no artboard, above the exported board at `board`) for
+/// the board's file, its pixels cut to the board, or `None` when the file leaves it out: hidden,
+/// changing nothing on the board, or clipped to a base the file leaves out. `base_kept` says
+/// whether the clip base below is in the file; an unclipped layer sets it for the layers clipped
+/// to it. The file is the board's size, so nothing the layer does outside the board shows there.
+/// Fails when there is not enough memory to keep a fill's layout ([`keep_fill_layout`]).
+fn loose_layer(doc: &Document, l: &Layer, board: Rect, base_kept: &mut bool) -> Result<Option<Layer>> {
+    if l.clipped {
+        // A clipped layer only ever paints inside its base; one that misses the board stays out
+        // even over the exported board.
+        if !*base_kept || !l.visible || photocraft_compose::change_bounds(l, board).is_some_and(|r| r.is_empty()) {
+            return Ok(None);
+        }
+    } else {
+        // `None`: an adjustment layer, or a pass-through group holding one, reaches everything
+        // beneath it.
+        *base_kept = l.visible && photocraft_compose::change_bounds(l, board).is_none_or(|r| !r.is_empty());
+        if !*base_kept {
+            return Ok(None);
+        }
+    }
+    let mut layer = l.clone();
+    cut_pixels(std::slice::from_mut(&mut layer), board, 0);
+    keep_fill_layout(doc, &mut layer, board, 0)?;
+    Ok(Some(layer))
+}
+
+/// A loose fill layer's gradient or pattern (in `l` or in its groups) as the document lays it
+/// out: on the canvas, or on the bounds of the layer's masks there. The board's file is the
+/// board's size and would lay it out again on the board, so the fill keeps its rendering over
+/// `board` in source coordinates as its cache, as a fill from a PSD keeps the pixels the file
+/// stored, and the cache moves with the layer ([`shift_for_export`]). A solid colour looks the
+/// same in any frame, and a fill whose cache is valid keeps it.
+///
+/// The effects of the fill and of the groups holding it are built from its pixels around the
+/// board too, so the cache also covers the reach of those effects past the board (`reach`: the
+/// reach of the groups above `l`): an edge where the cache ends would otherwise give an Inner
+/// Shadow or a Stroke along the board's edge, which the canvas does not have. Fails when there is
+/// not enough memory for the cache, rather than writing a file that lays the fill out again.
+fn keep_fill_layout(doc: &Document, l: &mut Layer, board: Rect, reach: i32) -> Result<()> {
+    let reach = if photocraft_compose::effects::has_effects(l) { reach.saturating_add(photocraft_compose::effects::margin(l)) } else { reach };
+    if let LayerContent::Group(g) = &mut l.content {
+        for c in &mut g.children {
+            keep_fill_layout(doc, c, board, reach)?;
+        }
+        return Ok(());
+    }
+    let LayerContent::Fill(f) = &l.content else { return Ok(()) };
+    let f = f.clone();
+    if matches!(f, photocraft_doc::Fill::Solid(_)) || l.fill_cache.as_ref().is_some_and(|c| c.fill == f) {
+        return Ok(());
+    }
+    let canvas = doc.bounds();
+    // Past the canvas only as far as the effects reach: the compositor renders the fill there
+    // for them, while the canvas itself shows nothing past its edge.
+    let r = board.inflate(reach).intersect(&canvas.inflate(reach));
+    let frame = photocraft_compose::fill_frame(l, canvas);
+    // A CMYK document's colours are separated through its own profile, as the compositor reads the
+    // cache back; the built-in profile would shift the colours of a document tagged with another.
+    let space = photocraft_compose::cmyk_space(doc);
+    let surface = photocraft_color::convert::with_cmyk_space(space.as_ref(), || -> Result<Surface> {
+        let fmt = doc.pixel_format();
+        let mut s = Surface::new(fmt);
+        // A board wholly off the canvas gets an empty cache all the same: without one the
+        // compositor would lay the fill out again on the board.
+        if r.is_empty() {
+            return Ok(s);
+        }
+        let no_memory = |e: &dyn std::fmt::Display| {
+            EngineError::Other(format!("not enough memory to keep the layout of fill layer “{}” in an artboard's file ({e}); no file was written", l.name))
+        };
+        // Native CMYK samples, as the compositor and a PSD save render a CMYK document's fill
+        // (`render_cmyk_fill`), written with the same fallible write as the other fills.
+        let cmyk = if doc.mode == ColorMode::Cmyk {
+            photocraft_compose::gradient_fill::try_render_cmyk_gradient(&f, r, frame, doc.depth).map_err(|e| no_memory(&e))?
+        } else {
+            None
+        };
+        let (vals, prune): (Vec<f32>, bool) = match cmyk {
+            Some(px) => (flatten(px.iter().flatten().copied(), px.len() * 5).map_err(|e| no_memory(&e))?, true),
+            None => {
+                let px = match &f {
+                    // Dithered to the document's depth, as the compositor renders it.
+                    photocraft_doc::Fill::Gradient { .. } => {
+                        photocraft_compose::gradient_fill::try_render_quantized(&f, r, frame, photocraft_compose::adjustment_quantum(doc.depth))
+                            .map_err(|e| no_memory(&e))?
+                    }
+                    _ => pattern_pixels(doc, l, &f, r).map_err(|e| no_memory(&e))?,
+                };
+                (flatten(px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)), px.len() * fmt.channels()).map_err(|e| no_memory(&e))?, false)
+            }
+        };
+        s.try_write_region(r, &vals).map_err(|e| no_memory(&e))?;
+        if prune {
+            s.prune();
+        }
+        Ok(s)
+    })?;
+    l.fill_cache = Some(photocraft_doc::FillCache { fill: f, surface });
+    Ok(())
+}
+
+/// Pattern fill `f` of layer `l` over `r` (row-major RGBA), laid out as the document lays it out
+/// (on the canvas, as a PSD save stores a fill layer's pixels), rendered over `r` alone. Fails
+/// when the pixels cannot be allocated.
+fn pattern_pixels(doc: &Document, l: &Layer, f: &photocraft_doc::Fill, r: Rect) -> std::result::Result<Vec<[f32; 4]>, photocraft_raster::AllocationError> {
+    let space = photocraft_compose::pattern::PatternSpace::of_pixels(doc);
+    Ok(photocraft_compose::try_render_fill_content_over(l, f, r, doc.bounds(), &doc.patterns, space)?.into_px())
+}
+
+/// The samples `it` yields (`len` of them) in one fallibly allocated vector.
+fn flatten(it: impl Iterator<Item = f32>, len: usize) -> std::result::Result<Vec<f32>, std::collections::TryReserveError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)?;
+    v.extend(it);
+    Ok(v)
+}
+
+/// Moves layer `l` of `doc` by whole pixels into a board's file, where the whole canvas moves:
+/// what the Move tool moves ([`crate::commands::translate_layer`],
+/// [`crate::vector_cmds::translate_vectors`]), and what stays put there because it is in
+/// document coordinates: masks whose link is off and fill layers' cached rendering, in groups too.
+/// Each shape keeps the pixels it had, moved with it ([`keep_shape_pixels`], which says what
+/// `canvas` is).
+fn shift_for_export(doc: &Document, l: &mut Layer, dx: i32, dy: i32, canvas: Option<Rect>) {
+    let old = l.clone();
+    crate::commands::translate_layer(doc, l, dx, dy);
+    crate::vector_cmds::translate_vectors(doc, l, f64::from(dx), f64::from(dy));
+    shift_unmoved(l, dx, dy);
+    keep_shape_pixels(canvas, &old, l, dx, dy);
+}
+
+/// The part of [`shift_for_export`] the Move tool leaves in place.
+fn shift_unmoved(l: &mut Layer, dx: i32, dy: i32) {
+    if let Some(m) = &mut l.mask
+        && !m.linked
+    {
+        m.surface = crate::layer_multi_cmds::shift_surface(&m.surface, dx, dy);
+    }
+    if let Some(vm) = &mut l.vector_mask
+        && !vm.linked
+    {
+        vm.path = vm.path.transform(&Affine::translate(f64::from(dx), f64::from(dy)));
+    }
+    if let Some(fc) = &mut l.fill_cache {
+        fc.surface = crate::layer_multi_cmds::shift_surface(&fc.surface, dx, dy);
+    }
+    if let LayerContent::Group(g) = &mut l.content {
+        for c in &mut g.children {
+            shift_unmoved(c, dx, dy);
+        }
+    }
 }
 
 /// Whether artboard `board` (already a plain group) composites over its background exactly as
@@ -1157,7 +1481,8 @@ fn cut_pixels(layers: &mut [Layer], keep: Rect, depth: usize) {
 
 /// [`artboard_document`] for each chosen board, all built before any file is written so a
 /// board that can't be exported fails the export without leaving a partial set behind. With
-/// `overlapping`, each file also holds the boards above that overlap it ([`overlapping_boards`]).
+/// `overlapping`, each file also holds the boards and loose layers above that show on it
+/// ([`overlapping_layers`]).
 fn chosen_documents(doc: &Document, p: &Value, overlapping: bool) -> Result<Vec<Document>> {
     Ok(chosen_board_documents(doc, p, overlapping)?.into_iter().map(|(_, one)| one).collect())
 }
@@ -1170,9 +1495,8 @@ fn chosen_board_documents(doc: &Document, p: &Value, overlapping: bool) -> Resul
         if overlapping && let Some(r) = doc.layer(id).and_then(|l| l.artboard()).map(|a| a.rect) {
             // `artboard_document` has checked that the board's origin negates.
             let (dx, dy) = (r.x0.saturating_neg(), r.y0.saturating_neg());
-            for mut group in overlapping_boards(doc, id, r) {
-                crate::commands::translate_layer(doc, &mut group, dx, dy);
-                crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+            for mut group in overlapping_layers(doc, id, r)? {
+                shift_for_export(doc, &mut group, dx, dy, Some(doc.bounds()));
                 one.layers.push(group);
             }
         }
@@ -1257,8 +1581,46 @@ fn name_border_width(w: u32, h: u32) -> u32 {
     ((f64::from(w) + f64::from(h)) / 20.0).round() as u32
 }
 
+/// Part of [`shift_for_export`] by whole pixels: each shape in `l` keeps the pixels it had (`old`,
+/// the layer before the move), moved with it. The move renders a shape that reaches the edge of
+/// the canvas again over the canvas it came from: into a board's file, a gradient laid out on the
+/// canvas would then start again at the file's edge, and within the file (the name border) the
+/// shape would be cut at the file's old size, cutting off the part of a loose shape (#22400) or of
+/// the board's own shape that the larger file shows.
+///
+/// On the move out of the source document, `canvas` is the source canvas the pixels were rendered
+/// against, and only a shape whose path (and stroke) lay within it keeps them: they are whole. A
+/// shape reaching past it, or wholly off it (a board past the canvas edge), has a render cut at the
+/// canvas or empty, so the render the move made stays. On a later move within the board's file
+/// (the name border) `canvas` is `None` and every shape keeps the pixels the first move gave it:
+/// the file's old size is not what they were rendered against.
+fn keep_shape_pixels(canvas: Option<Rect>, old: &Layer, l: &mut Layer, dx: i32, dy: i32) {
+    match (&old.content, &mut l.content) {
+        (LayerContent::Shape(was), LayerContent::Shape(sh)) => {
+            let pad = was.stroke.as_ref().filter(|s| s.opacity > 0.0).map_or(0.0, |s| f64::from(s.width.ceil()));
+            let whole = canvas.is_none_or(|canvas| {
+                was.path.control_bounds().is_some_and(|(x0, y0, x1, y1)| {
+                    (x0 - pad) >= f64::from(canvas.x0)
+                        && (y0 - pad) >= f64::from(canvas.y0)
+                        && (x1 + pad) <= f64::from(canvas.x1)
+                        && (y1 + pad) <= f64::from(canvas.y1)
+                })
+            });
+            if let Some(c) = was.cache.as_ref().filter(|_| whole) {
+                sh.cache = Some(crate::layer_multi_cmds::shift_surface(c, dx, dy));
+            }
+        }
+        (LayerContent::Group(was), LayerContent::Group(g)) => {
+            for (o, c) in was.children.iter().zip(g.children.iter_mut()) {
+                keep_shape_pixels(canvas, o, c, dx, dy);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Include Artboard Name: extends `one` on all four sides by [`name_border_width`], fills the new
-/// border with the Canvas Extension colour (a bottom layer, so the board keeps its own pixels)
+/// border with the Canvas Extension colour (a layer above the board's, which covers only the border)
 /// and draws the board's name in the top border, its ink left-aligned with the board's left edge
 /// and centred in the border's height.
 fn add_name_border(one: &mut Document, o: &NameBorder, cmd: &str) -> Result<()> {
@@ -1270,8 +1632,7 @@ fn add_name_border(one: &mut Document, o: &NameBorder, cmd: &str) -> Result<()> 
     };
     let before = one.clone();
     for l in &mut one.layers {
-        crate::commands::translate_layer(&before, l, bi, bi);
-        crate::vector_cmds::translate_vectors(&before, l, f64::from(bi), f64::from(bi));
+        shift_for_export(&before, l, bi, bi, None);
     }
     crate::canvas_geom::transform_doc_marks(one, &Affine::translate(f64::from(bi), f64::from(bi)));
     one.size = Size::new(nw, nh);
@@ -1286,7 +1647,19 @@ fn add_name_border(one: &mut Document, o: &NameBorder, cmd: &str) -> Result<()> 
             }
         }
     }
-    one.layers.insert(0, ring);
+    // The border is the Canvas Extension colour alone. The ring sits above the board's layers, not
+    // beneath them, so a loose adjustment or fill layer over the board (#22400), which reaches past
+    // it, cannot tint the border; where the colour is not opaque the ring cannot hide them, so
+    // they are clipped to the board in a group of their own (the file is flat).
+    if o.extension[3] < 1.0 {
+        let mut clip = Layer::group(one.name.clone(), std::mem::take(&mut *one.layers));
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface = Surface::with_default(PixelFormat::GRAY8, &[0.0]);
+        mask.surface.fill_rect(Rect::new(bi, bi, nwi - bi, nhi - bi), &[1.0]);
+        clip.mask = Some(mask);
+        one.layers = vec![clip].into();
+    }
+    one.layers.push(ring);
     let mut style = photocraft_doc::text::CharStyle::default();
     crate::type_cmds::apply_char_props(&mut style, &o.style);
     let mut t = photocraft_doc::TextLayer { text: one.name.clone(), ..Default::default() };
@@ -2045,7 +2418,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height and background on all listed artboards; layer, x, y, rect, preset and name are refused),"resizeLayers":bool? (must be true with a width or height for layers),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
@@ -2065,11 +2438,21 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active_artboard,
             add_beside
         ),
+        CommandSpec {
+            id: AUTO_SIZE_CANVAS_COMMAND,
+            label: "Auto-size Canvas",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"on":bool? (omitted: toggle when shrinkwrapOnSave is also omitted),"shrinkwrapOnSave":bool? (setting true also turns Auto-size Canvas on; turning Auto-size Canvas off also turns Shrinkwrap off; saving does not shrink the canvas yet, so the flag is only stored)} → {autoSizeCanvas, shrinkwrapOnSave, shrinkwrapApplied (always false until saving honours shrinkwrapOnSave)}"##,
+            enabled: crate::commands::has_doc,
+            journal: false,
+            run: set_auto_size_canvas,
+        },
         spec!(
             "file.export.artboardsToFiles",
             "Artboards to Files…",
             &["File", "Export"],
-            r##"{"dir":folder,"format":"png|png24|png8|jpg|bmp|tga|tiff|psd|pdf|…"="png" (png24 = truecolour .png, png8 = indexed .png, tga = Targa; pdf = one multi-page <prefix>.pdf, bottom artboard first, pages at 72 ppi),"prefix":str=document name ("" = none),"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's file also shows the visible boards above it where they overlap it, each as a plain group with a \"Background for <board>\" layer; artboard: Artboard Content Only),"artboards":[id]? (default all),"quality":0..12? (JPEG, and the PDF pages),"iccProfile":bool=true,"bmpBits":24|32? (16 unsupported),"tgaBits":24|32?,"tiffCompression":"none|lzw|zip"="none" ("jpeg" unsupported),"pngInterlaced":bool=false (PNG, PNG-24),"transparency":bool=true (PNG, PNG-8, PNG-24; false: over white, no alpha),"includeBackground":bool=true (false: each board's white fill is left out of PNG, PNG-24, TIFF and WebP files, so they come out transparent where the board's layers have no pixels; an empty board, other fills, documents other than 8-bit RGB, PSD, PNG-8, PDF and formats without alpha keep it),"maximizeCompatibility":bool? (PSD),"preserveArtboard":bool=true (PSD; false: a plain group),"includeName":bool=false (Include Artboard Name: a border of (w + h) / 20 px on each side, the name in the top one; psd and pdf keep their layers),"font":family="Arial","fontStyle":"Regular|Italic|Bold|Bold Italic|Black"="Regular","fontSize":pt|numeric str=12 (else an error),"extension":"white|black|other"|"#rrggbb"|[r,g,b]="white" (Canvas Extension; "other" takes extensionColor),"extensionColor":"#rrggbb"|[r,g,b]? (used when extension is "other"),"textColor":"#rrggbb"|[r,g,b]=black} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>"; one "<prefix><artboard name>.<extension>" per board, no separator or index added: spaces become "-" in PNG, JPEG, BMP, Targa and TIFF and stay in PSD and other formats, characters a file name can't hold become "_", and a name an earlier board already took, ignoring case, gets "-2", "-3"…)"##,
+            r##"{"dir":folder,"format":"png|png24|png8|jpg|bmp|tga|tiff|psd|pdf|…"="png" (png24 = truecolour .png, png8 = indexed .png, tga = Targa; pdf = one multi-page <prefix>.pdf, bottom artboard first, pages at 72 ppi),"prefix":str=document name ("" = none),"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's file also shows the visible boards above it where they overlap it, each as a plain group with a \"Background for <board>\" layer, and the visible layers in no artboard above it that change it, such as an adjustment layer over all boards; artboard: Artboard Content Only),"artboards":[id]? (default all),"quality":0..12? (JPEG, and the PDF pages),"iccProfile":bool=true,"bmpBits":24|32? (16 unsupported),"tgaBits":24|32?,"tiffCompression":"none|lzw|zip"="none" ("jpeg" unsupported),"pngInterlaced":bool=false (PNG, PNG-24),"transparency":bool=true (PNG, PNG-8, PNG-24; false: over white, no alpha),"includeBackground":bool=true (false: each board's white fill is left out of PNG, PNG-24, TIFF and WebP files, so they come out transparent where the board's layers have no pixels; an empty board, other fills, documents other than 8-bit RGB, PSD, PNG-8, PDF and formats without alpha keep it),"maximizeCompatibility":bool? (PSD),"preserveArtboard":bool=true (PSD; false: a plain group),"includeName":bool=false (Include Artboard Name: a border of (w + h) / 20 px on each side, the name in the top one; psd and pdf keep their layers),"font":family="Arial","fontStyle":"Regular|Italic|Bold|Bold Italic|Black"="Regular","fontSize":pt|numeric str=12 (else an error),"extension":"white|black|other"|"#rrggbb"|[r,g,b]="white" (Canvas Extension; "other" takes extensionColor),"extensionColor":"#rrggbb"|[r,g,b]? (used when extension is "other"),"textColor":"#rrggbb"|[r,g,b]=black} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>"; one "<prefix><artboard name>.<extension>" per board, no separator or index added: spaces become "-" in PNG, JPEG, BMP, Targa and TIFF and stay in PSD and other formats, characters a file name can't hold become "_", and a name an earlier board already took, ignoring case, gets "-2", "-3"…)"##,
             export_artboards,
             artboards_to_files
         ),
@@ -2077,7 +2460,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToPdf",
             "Artboards to PDF…",
             &["File", "Export"],
-            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path; the folder written to must exist, it is not created),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"includeIcc":bool=true (include a usable RGB document ICC profile in every page),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files, iccEmbedded, iccOmitted} (iccEmbedded: an ICC profile was written; iccOmitted: includeIcc was on, but the document's profile can't describe the RGB pages and was left out; one raster page per board, bottom artboard of the Layers panel first)"##,
+            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path; the folder written to must exist, it is not created),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it, and the visible layers in no artboard above it that change it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"includeIcc":bool=true (include a usable RGB document ICC profile in every page),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files, iccEmbedded, iccOmitted} (iccEmbedded: an ICC profile was written; iccOmitted: includeIcc was on, but the document's profile can't describe the RGB pages and was left out; one raster page per board, bottom artboard of the Layers panel first)"##,
             export_artboards,
             artboards_to_pdf
         ),
@@ -2147,6 +2530,9 @@ mod from_group_nested_tests;
 mod from_group_empty_placement_tests;
 
 #[cfg(test)]
+#[path = "artboard_cmds/loose_layers_tests.rs"]
+mod loose_layers_tests;
+#[cfg(test)]
 #[path = "artboard_cmds/overlapping_areas_tests.rs"]
 mod overlapping_areas_tests;
 #[cfg(test)]
@@ -2190,3 +2576,7 @@ mod tests;
 #[cfg(test)]
 #[path = "artboard_cmds/new_artboard_defaults_tests.rs"]
 mod new_artboard_defaults_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/auto_size_option_tests.rs"]
+mod auto_size_option_tests;

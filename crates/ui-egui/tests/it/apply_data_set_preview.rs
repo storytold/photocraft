@@ -48,6 +48,7 @@ fn app() -> (Box<PhotocraftApp>, Layers) {
 }
 
 fn app_with(services: photocraft_ui_egui::Services) -> (Box<PhotocraftApp>, Layers) {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     let (photo, badge, title) = app
@@ -152,13 +153,18 @@ fn doc(h: &H) -> Arc<Document> {
 
 /// The Apply Data Set dialog's `preview` field, as `ui.inspect` lists it.
 fn preview_field(h: &mut H) -> Value {
+    field(h, "preview")
+}
+
+/// One field of the Apply Data Set dialog, as `ui.inspect` lists it.
+fn field(h: &mut H, name: &str) -> Value {
     let listed = control(h, "ui.inspect", json!({}));
     listed["result"]["dialogs"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|d| d["fields"]["__command"] == "image.applyDataSet")
-        .map_or(Value::Null, |d| d["fields"]["preview"].clone())
+        .map_or(Value::Null, |d| d["fields"][name].clone())
 }
 
 fn history(h: &H) -> usize {
@@ -311,10 +317,16 @@ fn a_set_whose_replacement_file_is_missing_shows_nothing_of_itself() {
     click(&mut h, "Data Set 3");
     assert_eq!(*doc(&h), *before, "no partial preview: neither Badge nor the text of Data Set 3");
     assert_eq!(history(&h), past);
+    let problem = field(&mut h, "previewError");
+    let problem = problem.as_str().expect("the dialog reports why").to_string();
+    assert!(h.query_by_label_contains(&problem).is_some(), "and shows it: {problem}");
     h.run_steps(5);
     assert_eq!(*doc(&h), *before, "and it isn't retried into something else");
+    assert_eq!(field(&mut h, "previewError"), json!(problem), "the reason stays while the set is selected");
     click(&mut h, "Data Set 2");
     assert_eq!(shown(&h, &l), (true, "Beta".into(), false), "another set still previews");
+    assert_eq!(field(&mut h, "previewError"), Value::Null);
+    assert!(h.query_by_label_contains(&problem).is_none(), "the message goes with the problem");
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert_eq!(*doc(&h), *before);

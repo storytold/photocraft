@@ -45,7 +45,10 @@ fn properties_lists_and_enables_only_the_targeted_pixel_mask_commands() {
         assert!(ids.contains(&Some(command.id.as_str())));
         assert_eq!(*state, CommandState::new().title(label));
     }
-    assert_eq!(states.len(), 4);
+    assert_eq!(states.len(), 7);
+    for (command, state) in states.iter().skip(4) {
+        assert!(command.id.starts_with("propertiesPanel:loadVectorMask:") && !state.is_enabled(), "the vector mask entries are greyed");
+    }
 
     app.ui.vector_mask_target = true;
     assert!((panel.rows)(&app).is_empty(), "the vector mask keeps the ordinary dock menu");

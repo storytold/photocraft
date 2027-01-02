@@ -102,7 +102,7 @@ paused, and on the web, the RAM-only limits apply unchanged.
 
 ## Headless commands
 
-`photocraft-cli info`, `convert`, `run`, `batch`, `serve`, and `mcp --headless`
+`photocraft-cli info`, `convert`, local `run`, `batch`, `serve`, and `mcp --headless`
 accept `--scratch-dir DIR`. Pass an existing local directory with room for
 scratch files. PhotoCraft configures it before opening files and keeps it for
 the lifetime of the invocation. If the directory cannot be used at startup,

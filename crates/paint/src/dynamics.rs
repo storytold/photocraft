@@ -609,6 +609,8 @@ pub struct PathWalker {
     min_distance_step: f64,
     /// First point, emitted lazily once the initial direction is known.
     pending_first: Option<StrokePoint>,
+    /// Hold the first step until the path moves, so it has a direction (see `PathWalker::aim_first`).
+    aim_first: bool,
     initial_dir: Option<f32>,
     dir: f32,
     step: u64,
@@ -653,6 +655,7 @@ impl PathWalker {
             next_at: 0.0,
             min_distance_step: 0.25,
             pending_first: None,
+            aim_first: false,
             initial_dir: None,
             dir: 0.0,
             step: 0,
@@ -669,6 +672,14 @@ impl PathWalker {
             open_end: false,
             held: None,
         }
+    }
+
+    /// Wait with the first step while the path rests on its first point, for a tip that turns with the
+    /// stroke: Smoothing repeats the press point before it moves on, and a step taken there has no
+    /// direction (#35266). A stroke that never moves takes the step in [`PathWalker::finish`].
+    fn aim_first(mut self) -> Self {
+        self.aim_first = true;
+        self
     }
 
     /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
@@ -816,7 +827,8 @@ impl PathWalker {
         if len > 1e-9 {
             self.note_direction(dx, dy);
         }
-        if let Some(f) = self.pending_first.take() {
+        let aiming = self.aim_first && self.initial_dir.is_none();
+        if !aiming && let Some(f) = self.pending_first.take() {
             if let Some(g) = self.grid {
                 self.cell = Some(StrokePoint { x: grid_cell(f.x, g), y: grid_cell(f.y, g), ..f });
             }
@@ -1268,6 +1280,10 @@ impl DabBuilder {
                         angle = -angle;
                     }
                 }
+            }
+            // After the flips: they mirror the tip on the screen.
+            if b.view_angle != 0.0 && BrushSettings::follows_screen(&b.tip, b.roundness, sd) {
+                angle += b.view_angle;
             }
             // Tilt Scale and Brush Projection (Shape Dynamics).
             // The stretched height stops at the largest brush size.
@@ -1813,6 +1829,11 @@ impl DabGenerator {
         let interval = brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)));
         let dual_on = brush.dual_brush.enabled;
         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
+        // Build-up lays dabs in time from the press on, before there is a direction, as in the reference.
+        let along_stroke = brush.shape_dynamics.enabled && matches!(brush.shape_dynamics.angle.control, Control::Direction | Control::InitialDirection);
+        if along_stroke && brush.smoothing.enabled && interval.is_none() {
+            walker = walker.aim_first();
+        }
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
         // The Block's square follows the pointer's sub-pixel position, so it steps on the line
         // itself and ends on its last point (#17667).
@@ -1841,6 +1862,16 @@ impl DabGenerator {
             stationary_airbrush: None,
             background_spacing: None,
         }
+    }
+
+    /// Lay the first dab at the press, before the path has a direction, as a stroke without
+    /// `PathWalker::aim_first` does. For a stroke whose live preview cannot show a held first dab:
+    /// the retouching tools, which have no finishing preview (their effect carries state from dab to
+    /// dab, so it cannot run on a copy at every sample).
+    #[must_use]
+    pub fn at_press(mut self) -> Self {
+        self.walker.aim_first = false;
+        self
     }
 
     pub(crate) fn use_stationary_airbrush(&mut self) {
@@ -1965,20 +1996,35 @@ impl DabGenerator {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
             let before = sm.len();
+            let resting = self.last_input == Some((p.x, p.y));
             self.smooth_point(p, pen, &mut sm);
             // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
             // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
             // it is, and the time still elapses there. The stationary airbrush clock (Erase to History)
             // lays its own held dabs in `smooth_point`.
+            let time_is_due = match &self.curve {
+                None => sm.len() == before,
+                // A waiting arc carries the time once the next point draws it: a hold here would cut
+                // it to a chord. A resting pointer's arc is drawn already, with the older sample's
+                // time, so the hold still has to follow it.
+                Some(curve) => !curve.pending && (sm.len() == before || (resting && sm.last().is_some_and(|q| q.time < p.time))),
+            };
             if self.stationary_airbrush.is_none()
-                && sm.len() == before
+                && time_is_due
                 && self.walker.interval.is_some()
                 && p.time.is_finite()
                 && p.x.is_finite()
                 && p.y.is_finite()
                 && let Some(held) = self.smoother.brush_position()
             {
-                sm.push(StrokePoint { time: p.time, ..held });
+                let held = StrokePoint { time: p.time, ..held };
+                if let Some(curve) = self.curve.as_mut() {
+                    // Through the curve, so it knows the brush rested here.
+                    curve.push(held, &mut sm);
+                    curve.finish(&mut sm);
+                } else {
+                    sm.push(held);
+                }
             }
         }
         self.walk(&sm, dabs, dual);

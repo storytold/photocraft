@@ -1,11 +1,13 @@
 //! Filling and blending pixels into a surface: Edit › Fill's compositing, which Edit › Clear,
 //! Edit › Stroke, pastes into masks and channels, a floating selection and the painting tools share.
 
+use photocraft_color::blend::parse_blend;
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::psblend;
 use photocraft_doc::Document;
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 use photocraft_raster::{Surface, Tile, from_rgba_into, to_rgba};
+use serde_json::Value;
 
 use crate::{EngineError, Result};
 
@@ -176,6 +178,42 @@ pub fn check_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Resu
         return Ok(());
     }
     Err(unavailable(cmd, doc, blend))
+}
+
+/// Whether a document of `mode` lists Normal as Threshold: its pixels are snapped to its colours, not blended (#17476).
+pub fn normal_is_threshold(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
+}
+
+/// The `mode` param: a blend mode, or one of the two painting modes that are not layer modes (as on the Brush,
+/// #3439). `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
+pub fn parse_fill_mode(cmd: &str, p: &Value, doc: Option<ColorMode>) -> Result<(BlendMode, Option<AlphaPaint>)> {
+    let bad = |msg| EngineError::BadParams { cmd: cmd.into(), msg };
+    match p.get("mode") {
+        None | Some(Value::Null) => Ok((BlendMode::Normal, None)),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok((BlendMode::Normal, Some(AlphaPaint::Behind))),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok((BlendMode::Normal, Some(AlphaPaint::Clear))),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok((BlendMode::Normal, None)),
+        Some(Value::String(m)) => {
+            parse_blend(m).filter(|m| *m != BlendMode::PassThrough).map(|m| (m, None)).ok_or_else(|| bad(format!("unknown blend mode `{m}`")))
+        }
+        Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
+    }
+}
+
+/// Convert percent opacity to blend strength. Dissolve fills take a whole percent (#17480).
+pub fn fill_opacity(mode: BlendMode, percent: f64) -> f32 {
+    let percent = if mode == BlendMode::Dissolve { percent.round() } else { percent };
+    (percent.clamp(0.0, 100.0) / 100.0) as f32
+}
+
+/// Fill commands refuse colour-only blend modes on grayscale targets such as masks and channels.
+pub fn check_gray_target_mode(cmd: &str, place: &str, mode: BlendMode) -> Result<()> {
+    use BlendMode::*;
+    if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
+        return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available on {place}", mode.label()) });
+    }
+    Ok(())
 }
 
 /// An error for `cmd` when `blend` is one of [`greyed_layer_modes`] for `doc`: the New Layer dialogs never offer it.
@@ -592,6 +630,15 @@ fn alpha_paint_tile(
     }
 }
 
+/// The entries of `table` an opaque pixel may take: all but the transparent one, whose stored colour is
+/// not a paint colour. A table with no other entry gives what it has.
+pub fn paint_colors(table: &photocraft_doc::ColorTable) -> std::borrow::Cow<'_, [[u8; 3]]> {
+    match table.transparent.map(usize::from) {
+        Some(t) if table.colors.len() > 1 => table.colors.iter().enumerate().filter_map(|(i, c)| (i != t).then_some(*c)).collect(),
+        _ => table.colors.as_slice().into(),
+    }
+}
+
 /// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
 /// (#28550). Partial opacity and the other modes were not measured.
 pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f32) -> Option<Source<'static>> {
@@ -610,7 +657,7 @@ pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f3
 /// and the per-pixel table step maps what a partly transparent colour blends to.
 pub fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
     let mut px = [[c[0], c[1], c[2], 1.0]];
-    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+    photocraft_algo::quantize::quantize(&mut px, 1, &paint_colors(table), photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
     let [[r, g, b, _]] = px;
     [r, g, b, c[3]]
 }
@@ -618,12 +665,14 @@ pub fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] 
 /// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
 /// so a fill in an Indexed Color document never leaves the colour table. One tile at a time. With
 /// `keep_alpha` (Preserve Transparency, locked transparency) each pixel keeps its alpha and only its
-/// colour snaps, as if opaque; otherwise the table's transparent entry may take a mostly clear pixel.
+/// colour snaps, as if opaque; otherwise a mostly clear pixel turns clear when the table has a transparent
+/// entry. An opaque pixel never takes that entry's colour (see [`paint_colors`]).
 pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect, keep_alpha: bool) {
     use photocraft_algo::quantize::{Dither, quantize};
     if table.colors.is_empty() {
         return;
     }
+    let colors = paint_colors(table);
     let fmt = surf.format();
     let n = fmt.channels();
     let mut enc = [0.0f32; 8];
@@ -645,7 +694,7 @@ pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, su
         }
         let w = px.len();
         let alphas: Vec<f32> = if keep_alpha { px.iter_mut().map(|c| std::mem::replace(&mut c[3], 1.0)).collect() } else { Vec::new() };
-        quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
+        quantize(&mut px, w, &colors, Dither::None, 0.0, table.transparent.map(usize::from));
         if keep_alpha {
             px.iter_mut().zip(&alphas).for_each(|(c, a)| c[3] = *a);
         }

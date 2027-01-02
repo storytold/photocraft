@@ -8,6 +8,10 @@ mod legacy_undo_state_change_tests;
 #[path = "../toggle_last_state_enabled_tests.rs"]
 mod toggle_last_state_enabled_tests;
 
+// Copy and Cut of transparent pixels under a floating selection refuse before it drops (#29664).
+#[path = "../edit_copy_floating_empty_tests.rs"]
+mod edit_copy_floating_empty_tests;
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
@@ -120,12 +124,34 @@ fn same_document_paste_centres_on_the_active_selection() {
         }
         assert_eq!(paste(&mut s), expected, "copied {copy:?}, selected {select:?}");
     }
-    // Without a selection a same-document copy that fits keeps its place.
+    // Without a selection the painted pixels go to the middle of the canvas (#29661), here copied
+    // with a larger selection.
     s.execute("layer.select", json!({"layer": layer})).unwrap();
-    rect(&mut s, [50, 50, 40, 20]);
+    rect(&mut s, [30, 30, 100, 100]);
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
-    assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
+    assert_eq!(paste(&mut s), Rect::from_xywh(180, 140, 40, 20));
+    // Measured: 75 x 27 px at 62,224 land at 162,136.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(62, 224, 75, 27), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(162, 136, 75, 27));
+    // A layer copied whole (a smart object) counts with what hangs over the canvas edge. With a
+    // selection active it keeps its place.
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, -182, 0]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(162, 136, 75, 27));
+    rect(&mut s, [200, 150, 60, 40]);
+    assert_eq!(paste(&mut s), Rect::from_xywh(-20, 136, 75, 27));
+    // So does a shape, whose own pixels end at the canvas: 30 of its 80 px width show.
+    s.execute("shape.create", json!({"kind": "rect", "rect": [-50, 10, 80, 20], "fill": "#ff0000"})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(160, 140, 80, 20));
 }
 
 #[test]
@@ -188,7 +214,7 @@ fn injected_clear_buffer_failure_leaves_the_document_unchanged() {
     let revision = st.revision;
 
     crate::allocation::fail_next_for_test();
-    let result = s.execute("edit.clear", json!({}));
+    let result = s.execute("edit.clear", json!({"wholeLayer": true}));
 
     assert!(result.as_ref().is_err_and(|e| e.to_string().contains("not enough memory for erasing pixels")));
     let st = s.active().unwrap();
@@ -638,8 +664,8 @@ fn layer_via_copy_and_cut_deselect_in_one_step() {
 
 /// #2777: with several layers selected and no pixel selection, Layer via Copy (Cmd+J) copies
 /// every selected layer in one step, the copies stacked above the topmost selected original in
-/// the originals' order (#11915), and the copies selected. With a pixel selection it still copies
-/// the active layer's selected pixels only.
+/// the originals' order (#11915), and the copies selected. Free Transform on a copy explicitly
+/// requests just the active layer's selected pixels (#30549).
 #[test]
 fn layer_via_copy_duplicates_every_selected_layer() {
     let mut s = session();
@@ -662,8 +688,12 @@ fn layer_via_copy_duplicates_every_selected_layer() {
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.select", json!({"layer": a.0, "mode": "toggle"})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
-    s.execute("layer.new.layerViaCopy", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().doc.layers.len(), 4, "a pixel selection copies one layer's pixels");
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    s.execute("layer.new.layerViaCopy", json!({"pixels": true})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layers.len(), 4, "an explicit pixel lift copies one layer's pixels");
+    assert!(st.doc.selection.is_none());
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds(), bounds);
 }
 
 fn active_content(s: &Session) -> LayerContent {
@@ -1921,16 +1951,16 @@ fn content_centred_just_left_of_a_board_is_not_placed_in_it() {
     assert_eq!(crate::layer_place::centre(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX)), (-1, -1));
 }
 
-/// In a document without artboards nothing changes (#10538 review): Paste in the same document
-/// keeps the canvas position, and the clip has no source board.
+/// A document without artboards has no board to keep a place on (#10538 review): the clip has no
+/// source board, and Paste goes to the middle of the canvas (#29661).
 #[test]
-fn paste_in_a_document_without_artboards_keeps_the_canvas_position() {
+fn paste_in_a_document_without_artboards_goes_to_the_canvas_centre() {
     let mut s = session();
     s.execute("edit.copy", json!({})).unwrap();
     assert_eq!(s.clipboard.as_ref().unwrap().board, None);
     let r = s.execute("edit.paste", json!({})).unwrap();
-    assert_eq!(r["offset"], json!([0, 0]));
-    assert_eq!(active_bounds(&s), Rect::new(10, 10, 50, 30));
+    assert_eq!(r["offset"], json!([20, 30]));
+    assert_eq!(active_bounds(&s), Rect::new(30, 40, 70, 60));
 }
 
 /// Pasting onto a smaller board keeps the same offset from the board's origin; what falls past

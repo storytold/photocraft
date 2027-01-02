@@ -72,15 +72,27 @@ pub fn encode_source(doc: &Document) -> Result<Vec<u8>> {
 
 /// Decodes smart-object contents (a `.pcraft` bundle, PSD/PSB, or any flat image format).
 pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
+    decode_source_with_warnings(file_name, bytes).map(|(document, _)| document)
+}
+
+/// [`decode_source`] with what an SVG lost on the way in (shapes opened as pixels, say), for the
+/// commands that hand its layers to the user in place of the file.
+fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Document, Vec<String>)> {
     if let Some(imported) =
         photocraft_io::try_import_smart_object_svg(file_name, bytes, 24_000_000).map_err(|error| crate::error::io_open_error(file_name, error))?
     {
-        return Ok(imported.document);
+        return Ok((imported.document, imported.warnings));
     }
     // Non-SVG sources must keep the common engine admission path, including its
     // allocation checkpoint, typed memory refusals and preview-only rejection.
-    crate::file_cmds::import(file_name, bytes).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
+    crate::file_cmds::import_placed(file_name, bytes).map(|document| (document, Vec::new())).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
+
+/// How the error for smart-object contents that can't be read starts: it goes on with the quoted file name, `: ` and why.
+const UNREADABLE_CONTENTS: &str = "can't read smart object contents";
+
+/// How the error for an SVG that can't be rendered starts: it goes on with why, and does not name the file.
+const UNREADABLE_SVG: &str = "can't render the SVG smart object: ";
 
 /// Reuse the central format decision made by this render operation.
 fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
@@ -89,12 +101,36 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
         // turn a partial SVG import into silently complete smart-object contents.
         return photocraft_io::svg::import_svg_bounded_images_strict(file_name, bytes, 24_000_000)
             .map(|imported| imported.document)
-            .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
+            .map_err(|e| unreadable_contents(file_name, &e.to_string()));
     }
-    crate::file_cmds::import(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
+    crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
-        None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
+        None => {
+            // The importer's errors lead with the file's name (`io_open_error`): name it once.
+            let reason = e.to_string();
+            let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(&reason);
+            // The typed memory refusals name it again inside their sentence: keep their reason, not the name.
+            unreadable_contents(file_name, &reason.replace(&format!("“{file_name}”"), "the file"))
+        }
     })
+}
+
+/// Why the contents in the file at `path` can't be read, when that is what `error` says.
+pub fn unreadable_contents_reason<'a>(path: &str, error: &'a str) -> Option<&'a str> {
+    error.split_once(&format!("{UNREADABLE_CONTENTS} \"{}\": ", base_name(path))).map(|(_, reason)| reason)
+}
+
+/// Whether [`unreadable_contents_reason`] says that the file is artwork PhotoCraft has no importer for.
+pub fn is_vector_artwork_reason(reason: &str) -> bool {
+    reason.starts_with(VECTOR_ARTWORK)
+}
+
+/// How the refusal of AI, PDF and EPS artwork begins ([`vector_refusal`]).
+const VECTOR_ARTWORK: &str = "PhotoCraft doesn't open AI, PDF or EPS artwork";
+
+/// The error for contents that can't be read. `reason` must not start with the file's name: callers that know it does strip it first.
+fn unreadable_contents(file_name: &str, reason: &str) -> EngineError {
+    other(format!("{UNREADABLE_CONTENTS} \"{file_name}\": {reason}"))
 }
 
 /// The refusal for AI, PDF and EPS artwork that can't be read as smart-object contents. These have no
@@ -108,7 +144,7 @@ fn vector_refusal(file_name: &str, bytes: &[u8]) -> Option<EngineError> {
         || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "pdf" | "eps");
     vector.then(|| {
         other(format!(
-            "can't read smart object contents \"{file_name}\": PhotoCraft doesn't open AI, PDF or EPS artwork; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
+            "{UNREADABLE_CONTENTS} \"{file_name}\": {VECTOR_ARTWORK}; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
         ))
     })
 }
@@ -441,15 +477,179 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
-fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
-/// Delete Filter Mask with `ifPresent` needs only a smart object.
-pub(crate) fn smart_layer_active(s: &Session) -> std::result::Result<(), String> {
-    active_smart(s).map(|_| ())
+/// Edit Smart Filter: not on a locked smart object, refused before a floating selection drops (#31333).
+fn has_editable_smart_filters(s: &Session) -> std::result::Result<(), String> {
+    has_smart_filters(s)?;
+    none_locked(s, s.active().and_then(|d| d.active_layer).as_slice())
 }
+/// Edit Smart Filter naming its layer is judged on that smart object, not on the active layer, as the run does
+/// (it makes the named layer active first): its filters and its Lock All decide. `None` for other commands and
+/// calls that name no layer (the active layer's check stands); a `layer` that cannot be resolved is refused with the
+/// lookup's error.
+pub(crate) fn explicit_filter_edit_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.smartFilter.setParams" {
+        return None;
+    }
+    // A `layer` that names nothing is refused with its reason, as the run does; only a call without one falls back to
+    // the active layer's check.
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let d = s.active()?;
+    Some(match d.doc.layer(layer).map(|l| &l.content) {
+        None => Err(format!("no layer with id {}", layer.0)),
+        Some(LayerContent::Smart(sm)) if sm.smart_filters.is_empty() => Err("the smart object has no smart filters".into()),
+        Some(LayerContent::Smart(_)) => none_locked(s, &[layer]),
+        Some(other) => Err(format!("the named layer is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    })
+}
+fn filter_target<'a>(s: &'a Session, p: &Value) -> Result<&'a SmartObject> {
+    let id = layer_param(s, p)?;
+    smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)
+}
+
 fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
+}
+/// Layer › Smart Filter works on one smart object: its entries, and calls that name no layer, are refused with several
+/// layers selected (#30609). A call that names its layer goes by [`named_smart_filter_check`] instead.
+fn one_layer_selected(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.selected_layers().len() > 1) { Err("several layers are selected: select one smart object".into()) } else { Ok(()) }
+}
+// The selection is judged first: with several layers selected that is the reason, whichever of them is active.
+fn menu_has_smart_filters(s: &Session) -> std::result::Result<(), String> {
+    one_layer_selected(s)?;
+    has_smart_filters(s)
+}
+fn menu_has_filter_mask(s: &Session) -> std::result::Result<(), String> {
+    one_layer_selected(s)?;
+    has_filter_mask(s)
+}
+/// What a Layer › Smart Filter command that names its layer asks of it, whatever else is selected; `None` for the
+/// other commands. It judges the layer `p` names, not the active one, so an enablement query (`is_enabled_with`) and a
+/// call that makes that layer active first (`execute`) agree.
+pub(crate) fn named_smart_filter_check(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // On a smart object the call names, Lock All counts as it does for the active one (and Clear stays enabled under it).
+    if let Some(checked) = explicit_filter_lock_enabled(s, id, p) {
+        return Some(checked);
+    }
+    let check: fn(&SmartObject) -> std::result::Result<(), String> = match id {
+        "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.blendingOptions" | "layer.smartFilter.clearSmartFilters" => smart_filters_of,
+        "layer.smartFilter.deleteFilterMask" | "layer.smartFilter.disableFilterMask" => filter_mask_of,
+        _ => return None,
+    };
+    Some(named_smart(s, p).and_then(check))
+}
+fn smart_filters_of(sm: &SmartObject) -> std::result::Result<(), String> {
+    if sm.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
+}
+fn filter_mask_of(sm: &SmartObject) -> std::result::Result<(), String> {
+    sm.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
+}
+/// The smart object the `layer` param of `p` names.
+fn named_smart<'a>(s: &'a Session, p: &Value) -> std::result::Result<&'a SmartObject, String> {
+    let d = s.active().ok_or("no document open")?;
+    let Some(id) = crate::commands::explicit_layer(s, p).map_err(|e| e.to_string())? else { return active_smart(s) };
+    match &d.doc.layer(id).ok_or("no such layer")?.content {
+        LayerContent::Smart(sm) => Ok(sm),
+        other => Err(format!("the layer is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    }
+}
+/// Clear Smart Filters (its spec needs the id as a literal).
+const CLEAR_ID: &str = "layer.smartFilter.clearSmartFilters";
+/// Lock All on the smart object itself, which keeps its smart filters and filter mask (#30610).
+/// Partial locks, and a locked group around it, were not measured and keep the old behaviour.
+fn filters_unlocked(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.layer(id).is_some_and(|l| l.locks.all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
+fn active_filters_unlocked(s: &Session) -> std::result::Result<(), String> {
+    s.active().and_then(|d| d.active_layer).map_or(Ok(()), |id| filters_unlocked(s, id))
+}
+fn can_disable_smart_filters(s: &Session) -> std::result::Result<(), String> {
+    menu_has_smart_filters(s)?;
+    active_filters_unlocked(s)
+}
+fn can_delete_filter_mask(s: &Session) -> std::result::Result<(), String> {
+    menu_has_filter_mask(s)?;
+    active_filters_unlocked(s)
+}
+/// The smart object a Smart Filter call runs on, as `layer_param` resolves it: the layer the call names when the
+/// document has it, else the active layer.
+fn filters_target<'a>(s: &'a Session, p: &Value) -> std::result::Result<(LayerId, &'a SmartObject), String> {
+    let d = s.active().ok_or("no document open")?;
+    let named = crate::commands::explicit_layer(s, p).ok().flatten().filter(|id| d.doc.layer(*id).is_some());
+    let which = if named.is_some() { "the named layer" } else { "the active layer" };
+    let id = match named {
+        Some(id) => id,
+        None => d.active_layer.ok_or("no active layer")?,
+    };
+    match &d.doc.layer(id).ok_or("no active layer")?.content {
+        LayerContent::Smart(sm) => Ok((id, sm)),
+        other => Err(format!("{which} is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    }
+}
+/// Disable / Enable Smart Filters, Add / Delete Filter Mask and Clear Smart Filters naming their layer are judged on that
+/// layer, not on the active one, as the run does (it makes the named layer the target). Clear stays enabled under Lock All.
+/// `None` for other commands and calls that name no layer.
+pub(crate) fn explicit_filter_lock_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if !matches!(id, "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.deleteFilterMask" | ADD_MASK_ID | CLEAR_ID) {
+        return None;
+    }
+    let d = s.active()?;
+    crate::commands::explicit_layer(s, p).ok().flatten().filter(|layer| d.doc.layer(*layer).is_some())?;
+    Some(filters_target(s, p).and_then(|(layer, sm)| {
+        if id == ADD_MASK_ID {
+            return filter_mask_addable(s, layer, sm);
+        }
+        if id == "layer.smartFilter.deleteFilterMask" {
+            if sm.filter_mask.is_none() {
+                return Err("the smart object has no filter mask".into());
+            }
+            return filters_unlocked(s, layer);
+        }
+        if sm.smart_filters.is_empty() {
+            return Err("the smart object has no smart filters".into());
+        }
+        if id == CLEAR_ID { Ok(()) } else { filters_unlocked(s, layer) }
+    }))
+}
+/// Is `id` with `p` a Clear Smart Filters that leaves a smart object with filters alone because of Lock All? It adds no
+/// History step, so `Session::dispatch` keeps a floating selection floating for it, and the journal keeps no step.
+pub(crate) fn clear_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    id == CLEAR_ID && filters_target(s, p).is_ok_and(|(layer, sm)| !sm.smart_filters.is_empty() && filters_unlocked(s, layer).is_err())
+}
+/// Delete Filter Mask with `ifPresent`: enabled on any smart object, but one with a filter mask and Lock All is
+/// refused, as the run refuses it.
+pub(crate) fn delete_mask_if_present_enabled(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let (layer, sm) = filters_target(s, p)?;
+    if sm.filter_mask.is_some() { filters_unlocked(s, layer) } else { Ok(()) }
+}
+/// Add Filter Mask, whose spec needs the id as a literal too (#30607).
+const ADD_MASK_ID: &str = "layer.smartFilter.addFilterMask";
+fn can_add_filter_mask(s: &Session) -> std::result::Result<(), String> {
+    let id = s.active().ok_or("no document open")?.active_layer.ok_or("no active layer")?;
+    filter_mask_addable(s, id, active_smart(s)?)
+}
+/// Whether smart object `id` can get a filter mask: it has filters, none of them would lose its effect in a new render,
+/// it has no mask yet, and no Lock All.
+fn filter_mask_addable(s: &Session, id: LayerId, sm: &SmartObject) -> std::result::Result<(), String> {
+    if sm.smart_filters.is_empty() {
+        return Err("the smart object has no smart filters".into());
+    }
+    if sm.filter_mask.is_some() {
+        return Err("the smart object already has a filter mask".into());
+    }
+    filters_unlocked(s, id)?;
+    filters::refuse_kept_filter(sm, None).map_err(|e| e.to_string())
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
     let mode = s.active().ok_or("no document open")?.doc.mode;
@@ -531,16 +731,21 @@ pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
 pub use contents::{
     Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
+    suggested_file_name,
 };
 use contents::{
-    convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
+    convert_to_embedded, convert_to_embedded_layers, convert_to_linked, edit_contents, export_contents, is_smart_child, path_param, replace_contents,
+    set_source, update_all,
 };
+pub use filters::filter_mask_paintable;
 #[cfg(test)]
 pub(crate) use filters::refresh_after_filter_mask_edit;
 use filters::smart_mut;
-pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit_in};
+pub use filters::takes_smart_filters;
+pub(crate) use filters::{add_smart_filter, add_smart_filter_in, admit_transfer, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
+pub(crate) use placing::document_of_layers;
 pub(crate) use placing::{
     affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, redraw_moved, set_placement, shift_smart, transform_placement,
 };
@@ -556,9 +761,9 @@ pub use rendering::{
     apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
     with_source_context,
 };
+pub(crate) use rendering::{drawn_frame, render_with_warnings, source_box};
 use rendering::{refresh_link_or_fail, refresh_or_fail};
 pub(crate) use rendering::{refresh_modified, require_refresh};
-pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
 #[cfg(test)]
@@ -661,7 +866,15 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
+            let file_name = base_name(&path);
+            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path })).map_err(|e| match e {
+                // The SVG renderer only sees the file's bytes: name the file here (#31767).
+                EngineError::Other(message) => match message.strip_prefix(UNREADABLE_SVG) {
+                    Some(reason) => unreadable_contents(&file_name, reason),
+                    None => EngineError::Other(message),
+                },
+                e => e,
+            })
         }),
         spec!(
             "layer.smartObjects.updateModifiedContent",
@@ -730,45 +943,42 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is a smart object, else the top-most selected one)"##,
+            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone. Copies that shared its contents stay as they are. Exports `.pcraft` contents in the format named by a non-`.pcraft` extension the exporter can write (such as `.psb`, `.psd`, `.ora`, `.pdf` or a raster image format) and returns export warnings. Writes the stored bytes for `.pcraft`, extensionless or unfamiliar-extension (such as `.bak`) destinations and for contents in other formats. The default is the active layer when it is a smart object, else the top-most selected one)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
-            |s, p| {
-                let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
-                let p = &selected_target(s, p, is_smart);
-                // The reference names the History state "Convert Smart Object to Linked" (#26923).
-                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
-                    let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
-                    crate::file_cmds::write_file(&path, &bytes)?;
-                    Ok(SmartSource::Linked { path })
-                })
-            }
+            |s, p| convert_to_linked(s, &selected_target(s, p, is_smart))
         ),
         // Smart filters
         spec!(
             "layer.smartFilter.disableSmartFilters",
             "Disable Smart Filters",
             SF,
-            r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
-            has_smart_filters,
+            r##"{"layer":id?,"enabled":bool? (default: toggle)} (refused on a smart object with Lock All)"##,
+            can_disable_smart_filters,
             |s, p| {
-                edit_filters(s, p, "Disable Smart Filters", |sm| {
-                    sm.filters_enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!sm.filters_enabled);
+                let current = filter_target(s, p)?.filters_enabled;
+                let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!current);
+                let label = if enabled { "Enable All Smart Filters" } else { "Disable All Smart Filters" };
+                edit_filters(s, p, label, |sm| {
+                    sm.filters_enabled = enabled;
                     Ok(())
                 })
             }
         ),
+        spec!("layer.smartFilter.addFilterMask", "Add Filter Mask", SF, r##"{"layer":id?}"##, can_add_filter_mask, filters::add_filter_mask),
         spec!(
             "layer.smartFilter.deleteFilterMask",
             "Delete Filter Mask",
             SF,
-            r##"{"layer":id?,"ifPresent":bool=false (true: a smart object without a filter mask is left as it is, as a Photoshop action's step needs where Photoshop added the mask by default)}"##,
-            has_filter_mask,
+            r##"{"layer":id?,"ifPresent":bool=false (true: a smart object without a filter mask is left as it is, as a Photoshop action's step needs where Photoshop added the mask by default)} (a mask on a smart object with Lock All is refused)"##,
+            can_delete_filter_mask,
             |s, p| {
                 if p.get("ifPresent").and_then(Value::as_bool) == Some(true) {
                     let id = layer_param(s, p)?;
                     if smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?.filter_mask.is_none() {
                         return Ok(Value::Null);
                     }
+                    // `ifPresent` needs only a smart object to be enabled, so the lock is asked here.
+                    filters_unlocked(s, id).map_err(other)?;
                 }
                 edit_filters(s, p, "Delete Filter Mask", |sm| {
                     sm.drop_filter_mask();
@@ -781,11 +991,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Disable Filter Mask",
             SF,
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
-            has_filter_mask,
+            menu_has_filter_mask,
             |s, p| {
-                edit_filters(s, p, "Disable Filter Mask", |sm| {
+                let current = filter_target(s, p)?.filter_mask.as_ref().is_some_and(|mask| mask.enabled);
+                let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!current);
+                let label = if enabled { "Enable Filter Mask" } else { "Disable Filter Mask" };
+                edit_filters(s, p, label, |sm| {
                     if let Some(m) = &mut sm.filter_mask {
-                        m.enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!m.enabled);
+                        m.enabled = enabled;
                     }
                     Ok(())
                 })
@@ -795,17 +1008,28 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.blendingOptions",
             "Blending Options…",
             SF,
-            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?}"##,
-            has_smart_filters,
+            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?,"activeLayer":bool=false (true: a call that names no `layer` edits the active layer, whatever else is selected, as a Photoshop action's step that targets the active layer needs; action playback treats a stored step that sets neither `layer` nor `activeLayer` as true)}"##,
+            menu_has_smart_filters,
             blending_options
         ),
-        spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
-            edit_filters(s, p, "Clear Smart Filters", |sm| {
-                sm.smart_filters.clear();
-                sm.drop_filter_mask();
-                Ok(())
-            })
-        }),
+        spec!(
+            "layer.smartFilter.clearSmartFilters",
+            "Clear Smart Filters",
+            SF,
+            r##"{"layer":id?} (on a smart object with Lock All nothing changes and the result says `changed: false`)"##,
+            menu_has_smart_filters,
+            |s, p| {
+                let id = layer_param(s, p)?;
+                if let Err(why) = filters_unlocked(s, id) {
+                    return Ok(json!({"layer": id.0, "changed": false, "reason": why}));
+                }
+                edit_filters(s, p, "Delete All Smart Filters", |sm| {
+                    sm.smart_filters.clear();
+                    sm.drop_filter_mask();
+                    Ok(())
+                })
+            }
+        ),
         spec!(
             "layer.smartFilter.setVisible",
             "Show/Hide Smart Filter",
@@ -819,7 +1043,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Smart Filter",
             &[],
             r##"{"layer":id?,"index":u32?,"params":{…} (merged),"replace":bool=false (params replace the stored ones instead; a Blur Gallery filter keeps its recorded pinSpace unless they set one; a stored record with none is canvas, so a replacing client sends pinSpace canvas to move a filter to canvas space, and one copying such a record adds it)}"##,
-            has_smart_filters,
+            has_editable_smart_filters,
             set_filter_params
         ),
         spec!("layer.smartFilter.delete", "Delete Smart Filter", &[], r##"{"layer":id?,"index":u32?}"##, has_smart_filters, delete_filter),
@@ -828,7 +1052,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.transfer",
             "Move or Copy Smart Filters",
             &[],
-            r##"{"from":id,"to":id,"filter":u32? (default: all, with the filter mask),"copy":bool=false}"##,
+            r##"{"from":id,"to":id,"filter":u32? (default: all, with the filter mask),"copy":bool=false} → {from,to,converted} — a pixel, type, shape or fill layer `to` is converted to a smart object first, in the same undo step; `to` in the result is that smart object. A type layer with a textReplacement variable is refused"##,
             has_doc,
             transfer_filters
         ),
@@ -845,13 +1069,19 @@ mod convert_opacity_tests;
 #[cfg(test)]
 mod convert_to_linked_copies_tests;
 #[cfg(test)]
+mod default_filter_mask_tests;
+#[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
 mod edit_history_name_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
 #[cfg(test)]
+mod filter_drop_convert_tests;
+#[cfg(test)]
 mod filter_edit_lock_all_tests;
+#[cfg(test)]
+mod gradient_stroke_frame_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
@@ -859,9 +1089,13 @@ mod indexed_bitmap_tests;
 #[cfg(test)]
 mod levels_auto_flag_render_tests;
 #[cfg(test)]
+mod lock_all_tests;
+#[cfg(test)]
 mod menu_enabled_selection_tests;
 #[cfg(test)]
 mod menu_lock_all_tests;
+#[cfg(test)]
+mod place_cmyk_lab_bounds_tests;
 #[cfg(test)]
 mod psd_embedded_kind_tests;
 #[cfg(test)]
@@ -869,9 +1103,19 @@ mod psd_library_link_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
+mod several_layers_tests;
+#[cfg(test)]
+mod smart_filter_history_names_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod update_modified_size_tests;
 
 #[cfg(test)]
+#[path = "smart_cmds/add_filter_mask_tests.rs"]
+mod add_filter_mask_tests;
+
+#[cfg(test)]
 mod convert_to_linked_history_tests;
+#[cfg(test)]
+mod convert_to_linked_psb_tests;

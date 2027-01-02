@@ -92,7 +92,7 @@ pub(crate) fn deselect_components(app: &mut PhotocraftApp) {
 
 /// The [`selected`] components a Path Operations pick acts on: none during a press that lent Path Selection, whose tool
 /// keeps the pick for its next path (#25463).
-fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+pub(crate) fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     selected(app).filter(|_| !app.ui.direct_selection.lent)
 }
 
@@ -139,7 +139,7 @@ fn run_selected_command(app: &mut PhotocraftApp, id: &str, params: serde_json::V
 
 /// Runs `run`, a command on the selected components' path, and keeps the selection on the
 /// revision it made.
-fn run_keeping_selection(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<serde_json::Value, String>) -> Result<(), String> {
+pub(crate) fn run_keeping_selection(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<serde_json::Value, String>) -> Result<(), String> {
     let selection = std::mem::take(&mut app.ui.direct_selection);
     let result = run(app);
     if result.is_ok() || crate::direct_select::still_valid(app, &selection) {
@@ -244,8 +244,7 @@ pub(crate) fn press_tolerance(app: &PhotocraftApp) -> f64 {
 /// arrow (#13295).
 pub(crate) fn over_component(app: &PhotocraftApp, at: [f64; 2]) -> bool {
     let tol = press_tolerance(app);
-    app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, at, tol).is_some())
-        || target(app).is_some_and(|(r, path)| component_at(r, &path, at, tol).is_some())
+    crate::vector_ui::path_selection_shape_at(app, at, tol).is_some() || target(app).is_some_and(|(r, path)| component_at(r, &path, at, tol).is_some())
 }
 
 /// Path Selection's press at `at`: selects the component there (⇧ adds or removes it). Pressing a
@@ -560,13 +559,13 @@ pub(crate) fn duplicated_at(r: PathRef, path: &Path, at: [f64; 2], tol: f64, d: 
     Some(copied)
 }
 
-/// The path [`move_selected`] moves components of, with some but not all of them selected.
 /// Whether a move would take only some of the targeted path's components ([`move_selected`]): a component selection
 /// on another path doesn't count.
 pub(crate) fn moves_some(app: &PhotocraftApp) -> bool {
     moving_selected(app).is_some()
 }
 
+/// The path [`move_selected`] moves components of, with some but not all of them selected.
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
     (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))

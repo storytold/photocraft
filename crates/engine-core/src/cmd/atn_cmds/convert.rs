@@ -14,6 +14,8 @@ pub struct Unsupported {
     pub step: usize,
     pub event: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// What a `.atn` file imports to.
@@ -30,13 +32,16 @@ pub struct Imported {
     pub encoding: Option<String>,
 }
 
-fn photoshop_step(item: &AtnItem, label: String) -> (String, Value) {
+fn photoshop_step(item: &AtnItem, label: String, reason: Option<&str>) -> (String, Value) {
     let descriptor = item.descriptor.as_ref().map(|d| photocraft_paint::tile::b64_encode(&d.to_bytes()));
     let event_kind = match &item.event {
         AtnEvent::Code(_) => "code",
         AtnEvent::Name(_) => "name",
     };
     let mut params = json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor});
+    if let Some(reason) = reason {
+        params["reason"] = json!(reason);
+    }
     // The panel name is kept as text in `name`, so a legacy code page's bytes would be written
     // back as UTF-8. Keep the stored bytes, tied to the label they read as, when they differ.
     if item.dictionary != label.as_bytes() {
@@ -298,13 +303,20 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             Mapped::Steps(mut s) => {
                 super::steps_gallery::remember_event(item, &mut s);
                 super::steps_stack::remember_item(item, &mut s);
+                super::steps_work_path::remember_item(item, &mut s);
                 super::steps_video::remember(item, &mut s);
                 (s, item.enabled)
             }
             Mapped::Unsupported { harmless } => {
                 let label = file.item_label(item);
-                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone() });
-                (vec![photoshop_step(item, label)], item.enabled && !harmless)
+                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone(), reason: None });
+                (vec![photoshop_step(item, label, None)], item.enabled && !harmless)
+            }
+            Mapped::UnsupportedReason { reason } => {
+                let label = file.item_label(item);
+                let step = photoshop_step(item, label.clone(), Some(&reason));
+                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label, reason: Some(reason) });
+                (vec![step], item.enabled)
             }
         };
         for mut s in new_steps {
@@ -438,6 +450,9 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
         && let Some((event, name)) = super::steps_gallery::recorded_event(id, &params)
     {
         return Some(AtnItem { event, dictionary: name, descriptor: Some(descriptor), ..Default::default() });
+    }
+    if let Some((event, dictionary)) = super::steps_work_path::exported_event(id, &params) {
+        return Some(AtnItem { event, dictionary, descriptor: Some(descriptor), ..Default::default() });
     }
     let event = if id == "path.set" || e.code.is_empty() { AtnEvent::name(e.name) } else { AtnEvent::Code(e.code.as_bytes().try_into().ok()?) };
     let omit_descriptor = super::steps_stack::without_descriptor(id, &params) || super::steps_video::omitted(id, &params);
@@ -620,7 +635,16 @@ pub fn export(
                     // A known adapter refusing these parameters means it cannot express the step
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
-                    if has_photoshop_adapter(id) {
+                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
+                    // So do Save Selection steps the Photoshop events can't hold (a custom overlay, another
+                    // document, a channel by index) and spot channel steps with parameters the standard ATN
+                    // form has no key for (#32131): they saved as that event before they were mapped.
+                    if has_photoshop_adapter(id)
+                        && !super::steps_flame::refused_stays_native(id)
+                        && !super::steps_work_path::refused_stays_native(id, params)
+                        && id != "select.saveSelection"
+                        && !super::steps_channels::refused_stays_native(id)
+                    {
                         let step_name = match params.get("layer") {
                             Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
                             _ => format!("`{id}`"),

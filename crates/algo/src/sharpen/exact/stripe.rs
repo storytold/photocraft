@@ -99,6 +99,7 @@ impl Plan {
                 for (v, &low) in pixel.iter_mut().zip(blurred) {
                     *v = combine(*v, if a > 1e-7 { low / a } else { 0.0 });
                 }
+                pixel[3] = combine(pixel[3], a.min(1.0)).clamp(0.0, 1.0);
             }
         }
         Some((originals, result))

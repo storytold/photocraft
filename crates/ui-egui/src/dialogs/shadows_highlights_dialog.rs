@@ -9,6 +9,11 @@
 //! along, 2500 px at the end), and Color and Midtone whole numbers written with a leading `+` when positive. The
 //! rows the compact form hides keep their values, and OK applies all ten.
 //!
+//! A scripted Color, Midtone or clip can lie past its row's range (#26563). Editing a smart filter, playing a step
+//! with its dialog on and Record Again show the closest value the row takes and keep the recorded one aside
+//! ([`hold_recorded`]): the preview and OK send it until the row's value changes or Reset puts another in its place.
+//! Save… writes what the rows show, as an .SHH file holds only their ranges.
+//!
 //! It stays the command's schema dialog (`filter_dialog::open`): only its rows differ. The clip rows keep the schema's
 //! format apart from their labels.
 
@@ -21,6 +26,7 @@ use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{self, SaveKey};
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
+use serde_json::{Map, Value};
 
 use crate::PhotocraftApp;
 
@@ -42,6 +48,18 @@ const MIDTONE: &str = "midtone";
 /// The ends of the Color and Midtone range, as the command's schema has them.
 const SIGNED: (f64, f64) = (-100.0, 100.0);
 
+/// The ends of the Black clip and White clip range, as the command's schema has them.
+const CLIP: (f64, f64) = (0.0, 50.0);
+
+/// The rows whose recorded value can lie past their range: the row's key, the dialog-only field that holds such a
+/// value aside (`filter_dialog::params_of` drops `__` keys from the command) and the range.
+const RECORDED: [(&str, &str, (f64, f64)); 4] = [
+    (COLOR, "__recordedColor", SIGNED),
+    (MIDTONE, "__recordedMidtone", SIGNED),
+    ("blackClip", "__recordedBlackClip", CLIP),
+    ("whiteClip", "__recordedWhiteClip", CLIP),
+];
+
 /// The dialog's rows, made from the schema's `spec` rows: in the reference's order and groups, with its labels and units,
 /// and the rows past the compact form shown only while Show more options is checked. A schema row this layout does not
 /// know is kept at the end.
@@ -53,10 +71,10 @@ pub(crate) fn rows(mut spec: Vec<Param>) -> Vec<Param> {
     let highlights = row("highlightAmount", Label::from(tl!("Highlights")));
     let highlight_tone = row("highlightTone", Label::from(tl!("Tone"))).map(more);
     let highlight_radius = row("highlightRadius", Label::from(tl!("Radius"))).map(more);
-    let color = row(COLOR, Label::from(tl!("Color"))).map(more);
-    let midtone = row(MIDTONE, Label::from(tl!("Midtone"))).map(more);
-    let black_clip = row("blackClip", Label::from(tl!("Black clip"))).map(more);
-    let white_clip = row("whiteClip", Label::from(tl!("White clip"))).map(more);
+    let color = row(COLOR, Label::from(tl!("Color"))).map(more).map(drops_recorded);
+    let midtone = row(MIDTONE, Label::from(tl!("Midtone"))).map(more).map(drops_recorded);
+    let black_clip = row("blackClip", Label::from(tl!("Black clip"))).map(more).map(drops_recorded);
+    let white_clip = row("whiteClip", Label::from(tl!("White clip"))).map(more).map(drops_recorded);
 
     let mut out = Vec::new();
     out.extend([shadows, shadow_tone, shadow_radius].into_iter().flatten());
@@ -82,6 +100,49 @@ pub(crate) fn open_values(ctx: &egui::Context, fields: &mut DialogFields) {
 fn take(rows: &mut Vec<Param>, key: &str) -> Option<Param> {
     let at = rows.iter().position(|p| p.key == key)?;
     Some(rows.remove(at))
+}
+
+/// A row whose change, by the user or automation, drops the recorded value held aside for it.
+fn drops_recorded(p: Param) -> Param {
+    match RECORDED.iter().find(|(row, ..)| *row == p.key) {
+        Some((_, held, _)) => p.resets([*held]),
+        None => p,
+    }
+}
+
+/// The fields that keep the `recorded` values their rows cannot show: for each, the row at the closest value it takes
+/// and the recorded one held aside. A value a row can show, or one that is no number, needs none.
+pub(crate) fn hold_recorded<'a>(recorded: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Vec<(&'static str, FieldValue)> {
+    recorded
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let (row, held, (min, max)) = RECORDED.into_iter().find(|(row, ..)| *row == key)?;
+            let number = value.as_f64().filter(|v| !(min..=max).contains(v))?;
+            Some([(row, FieldValue::Number(number.clamp(min, max))), (held, FieldValue::Json(value.clone()))])
+        })
+        .flatten()
+        .collect()
+}
+
+/// Puts into the command's params `map` each recorded value whose row still shows what [`hold_recorded`] set it to. A
+/// row that shows another value, as after Reset, sends its own.
+pub(crate) fn send_recorded(command: &str, map: &mut Map<String, Value>) {
+    if command != COMMAND {
+        return;
+    }
+    for (row, held, (min, max)) in RECORDED {
+        let Some(value) = map.get(held) else { continue };
+        let Some(number) = value.as_f64() else { continue };
+        if map.get(row).and_then(Value::as_f64) == Some(number.clamp(min, max)) {
+            let value = value.clone();
+            map.insert(row.into(), value);
+        }
+    }
+}
+
+/// The dialog-only fields that hold recorded values aside.
+pub(crate) fn recorded_fields() -> impl Iterator<Item = &'static str> {
+    RECORDED.into_iter().map(|(_, held, _)| held)
 }
 
 /// A row shown only in the expanded form.

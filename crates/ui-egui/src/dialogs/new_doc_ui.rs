@@ -10,7 +10,7 @@ use craft::ui::patterns::form_dialogs::{
     BackgroundContents, BitDepth, ColorMode as DialogMode, ColorProfiles, DocumentOptions, HostedNewDocument, NewDocumentDialog, PIXEL_ASPECTS, SQUARE_PIXELS,
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind, UnitWords, Word, WordRows, WordsOverride, with_env};
 use photocraft_color::ColorMode;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::document_preset_cmds::DocumentSettings;
@@ -37,6 +37,28 @@ const MODES: [(ColorMode, DialogMode); 5] = [
     (ColorMode::Cmyk, DialogMode::Cmyk),
     (ColorMode::Lab, DialogMode::Lab),
 ];
+
+/// Use the English unit spellings from Print and Info in File › New (#31078), in the hosted dialog and in the legacy
+/// one that the "Use Legacy “New Document” Interface" preference opens instead.
+/// Override each untranslated name separately so a partially translated language keeps its own names.
+pub(super) fn with_unit_names(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: impl FnOnce(&mut PhotocraftApp, &mut egui::Ui)) {
+    let open = app.framework.dialogs.get::<HostedNewDocument>().is_some() || app.framework.dialogs.get::<super::legacy_new_dialog::LegacyNew>().is_some();
+    if !open {
+        return show(app, ui);
+    }
+    let names = Env::of(ui).words::<UnitWords>();
+    let mut rows = WordRows::new();
+    for (name, key, fallback, spelling) in [
+        (&names.centimetres_name, "units.centimetresName", "Centimetres", "Centimeters"),
+        (&names.millimetres_name, "units.millimetresName", "Millimetres", "Millimeters"),
+        (&names.pixels_per_centimetre_name, "units.pixelsPerCentimetreName", "Pixels/Centimetre", "Pixels/Centimeter"),
+    ] {
+        if name.as_str() == fallback {
+            rows = rows.row(Word::keyed(key, fallback), spelling);
+        }
+    }
+    with_env(ui, |set| set.words = Some(WordsOverride::Overlay(rows)), |ui| show(app, ui));
+}
 
 /// Opens File › New on the last created settings and returns the dialog's id.
 pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
@@ -152,12 +174,11 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     }
     // The new document gets the picked ratio, Square Pixels included, whatever View › Pixel Aspect Ratio held before
     // (#14034). The ratio is app-wide, so this sets the view's.
-    app.ui.view.pixel_aspect = listed_pixel_aspect(&custom_pixel_aspects(app), &options.pixel_aspect);
+    let ratio = listed_pixel_aspect(&custom_pixel_aspects(app), &options.pixel_aspect);
+    crate::view_cmds::choose_pixel_aspect(app, ratio);
     let mut kept = options.clone();
     kept.name.clear();
     craft::ui::runtime::memory::set_saved_value(app.ctx(), &LAST_CREATED, Some(kept));
-    // Best effort: the document exists either way.
-    let _ = app.run("document.recent.add", json!({"settings": to_settings(options)}));
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
@@ -214,7 +235,8 @@ pub(crate) fn profiles(app: &PhotocraftApp) -> Vec<ColorProfiles> {
         .collect()
 }
 
-/// The params of `file.new` for what the dialog answered. The display units are not among them.
+/// The params of `file.new` for what the dialog answered. The display units ride along, so the Recent card `file.new`
+/// records for this creation carries them.
 pub(crate) fn create_params(options: &DocumentOptions) -> Value {
     let mode = MODES.iter().find(|(_, shown)| *shown == options.color_mode).map_or("rgb", |(mode, _)| mode_key(*mode));
     let mut params = json!({
@@ -237,6 +259,8 @@ pub(crate) fn create_params(options: &DocumentOptions) -> Value {
             _ => "white".to_owned(),
         },
         "artboard": options.artboard,
+        "unit": unit_key(options.unit),
+        "resolutionUnit": if options.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" },
     });
     if let Some(profile) = &options.profile {
         params["profile"] = json!(profile);
@@ -275,8 +299,6 @@ pub(crate) fn to_settings(options: &DocumentOptions) -> Value {
         fields.remove("name");
         fields.remove("artboard");
     }
-    settings["unit"] = json!(unit_key(options.unit));
-    settings["resolutionUnit"] = json!(if options.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" });
     settings
 }
 
@@ -315,9 +337,22 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
         "transparent" => BackgroundContents::Transparent,
         "backgroundColor" => settings.background_color.map_or(BackgroundContents::BackgroundColor, BackgroundContents::Custom),
         "white" => BackgroundContents::White,
-        hex => crate::color_picker_ui::parse_hex(hex).map_or(BackgroundContents::White, BackgroundContents::Custom),
+        hex => card_background_rgb(hex).map_or(BackgroundContents::White, BackgroundContents::Custom),
     };
     options
+}
+
+/// The colour of a card's hex background: `#rrggbb`, or `#rrggbbaa` as `file.new` accepts it, whose alpha the dialog has no field for (the RGB is kept).
+fn card_background_rgb(hex: &str) -> Option<[f32; 3]> {
+    let digits = hex.trim().trim_start_matches('#');
+    if digits.len() != 8 {
+        return crate::color_picker_ui::parse_hex(digits);
+    }
+    // `parse_hex` reads six digits only, so the alpha pair is checked here and then dropped.
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    crate::color_picker_ui::parse_hex(digits.get(..6)?)
 }
 
 #[cfg(test)]

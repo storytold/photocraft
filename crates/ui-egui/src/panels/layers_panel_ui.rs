@@ -18,7 +18,7 @@ use crate::PhotocraftApp;
 
 const OPTIONS_PREF: &str = "ui.layersPanelOptions";
 const CLIP_PREF: &str = "interface.clipThumbnailsToLayerBounds";
-const LOCK_LAYERS: &str = "layer.lockLayers";
+pub(crate) const LOCK_LAYERS: &str = "layer.lockLayers";
 const DUPLICATE: &str = "layer.duplicate";
 const DELETE: &str = "layer.delete";
 const DELETE_HIDDEN: &str = "layer.delete.hiddenLayers";
@@ -163,6 +163,10 @@ impl<'a> LayerEntries<'a> {
     /// menu has it live.
     fn applies(&self, id: &str) -> bool {
         use photocraft_doc::LayerContent as Content;
+        // Lock All on a hidden layer greys Delete Hidden Layers; the row stays, as in the Layer menu (#30491).
+        if id == DELETE_HIDDEN && self.hidden_layer_locked() {
+            return true;
+        }
         if id != DELETE_HIDDEN {
             let Some(layer) = self.single else {
                 return self.several && id != MASK_ALL_OBJECTS && !crate::layer_menu_ui::single_layer_only(id) && self.live(id);
@@ -171,7 +175,12 @@ impl<'a> LayerEntries<'a> {
             let content = &layer.content;
             let kind = match id {
                 FRAME_FROM_LAYERS => !group && !matches!(content, Content::Adjustment(_) | Content::Text(_) | Content::Shape(_)),
-                MASK_ALL_OBJECTS => matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_)),
+                // The panel flyout omits this entry on the Background (#31439)
+                // even though the main Layer menu can now run it there.
+                MASK_ALL_OBJECTS => {
+                    matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_))
+                        && self.app.session.active().is_some_and(|st| !st.doc.is_background(layer.id))
+                }
                 RASTERIZE_STYLE => !group,
                 // An empty or hidden plain group has nothing to copy, as in its row menu.
                 photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID => {
@@ -186,6 +195,14 @@ impl<'a> LayerEntries<'a> {
             }
         }
         self.live(id)
+    }
+
+    /// Whether a hidden layer's Lock All, its own or a group's, is what keeps Delete Hidden Layers off. An open
+    /// transform box greys the whole Layer menu, and its rows leave the panel menu as before.
+    fn hidden_layer_locked(&self) -> bool {
+        self.app.session.active().is_some()
+            && !crate::transform_tool::greys_layer_menu(self.app, DELETE_HIDDEN)
+            && photocraft_engine::extra_cmds::can_delete_hidden_layers(&self.app.session).is_err()
     }
 
     fn live(&self, id: &str) -> bool {
@@ -377,22 +394,16 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         states.push((CommandRef::new(DUPLICATE), duplicate));
     }
     // Merge Layers reads as the Layer menu's (#18480): Merge Group with just a group selected (#3832), Merge Clipping
-    // Mask with just the base of a clipping group (#18481).
-    if let Some(st) = app.session.active()
-        && st.selected_layers().len() <= 1
-        && let Some(id) = st.active_layer
-    {
-        let group = st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_)));
-        let title = if photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id) {
-            Some(tl!("Merge Clipping Mask"))
-        } else if group {
-            Some(tl!("Merge Group"))
-        } else {
-            None
+    // Mask with just the base of a clipping group (#18481). Any other selection says Merge Layers, so a title read
+    // before a selection change (`ui.inspect` in the same pass as `layer.select`) is not kept.
+    if let Some(st) = app.session.active() {
+        let single = (st.selected_layers().len() <= 1).then_some(st.active_layer).flatten();
+        let title = match single {
+            Some(id) if photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id) => tl!("Merge Clipping Mask"),
+            Some(id) if st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_))) => tl!("Merge Group"),
+            _ => tl!("Merge Layers"),
         };
-        if let Some(title) = title {
-            states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
-        }
+        states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
     }
     // The other Layer menu rows grey as they do there (#24209): New Layer… in Indexed Color would only show an error.
     for row in panel_rows(app) {
@@ -483,12 +494,20 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 /// The Lock Layers dialog's check boxes: parameter key, label, opening value (`locks`, the topmost selected layer's).
 fn lock_params(locks: photocraft_doc::Locks) -> Vec<Param> {
     vec![
-        Param::new("transparency", tl!("Transparency"), ParamKind::bool(locks.transparency)),
-        Param::new("pixels", tl!("Image"), ParamKind::bool(locks.pixels)),
-        Param::new("position", tl!("Position"), ParamKind::bool(locks.position)),
-        Param::new("artboard", tl!("Prevent Auto-Nesting"), ParamKind::bool(locks.artboard)),
+        Param::new("transparency", tl!("Transparency"), ParamKind::bool(locks.transparency || locks.pixels))
+            .enabled_when("all", false)
+            .enabled_when("pixels", false)
+            .disabled_value(true),
+        Param::new("pixels", tl!("Image"), ParamKind::bool(locks.pixels)).enabled_when("all", false).disabled_value(true),
+        Param::new("position", tl!("Position"), ParamKind::bool(locks.position)).enabled_when("all", false).disabled_value(true),
+        Param::new("artboard", tl!("Prevent Auto-Nesting"), ParamKind::bool(locks.artboard)).enabled_when("all", false).disabled_value(true),
         Param::new("all", tl!("All"), ParamKind::bool(locks.all)),
     ]
+}
+
+/// A lone selected Background can show its locks but cannot toggle Lock All with Ctrl+/.
+pub(crate) fn background_selected_alone(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| matches!(st.selected_layers(), [id] if st.doc.is_background(*id)))
 }
 
 /// The locks the Lock Layers dialog opens with: those of the topmost selected layer in the Layers panel, nothing
@@ -496,7 +515,11 @@ fn lock_params(locks: photocraft_doc::Locks) -> Vec<Param> {
 fn opening_locks(app: &PhotocraftApp) -> photocraft_doc::Locks {
     let Some(st) = app.session.active() else { return photocraft_doc::Locks::default() };
     let top = photocraft_engine::layer_multi_cmds::layers_top_down(&st.doc, st.selected_layers()).into_iter().next();
-    top.and_then(|id| st.doc.layer(id)).map(|l| l.locks).unwrap_or_default()
+    let mut locks = top.and_then(|id| st.doc.layer(id)).map(|l| l.locks).unwrap_or_default();
+    if top.is_some_and(|id| st.doc.is_background(id)) {
+        locks.artboard = true;
+    }
+    locks
 }
 
 /// Opens the Lock Layers dialog showing the locks of the topmost selected layer ([`LayersMenuCommand::LockLayersDialog`]).
@@ -513,10 +536,36 @@ pub(crate) fn owns(key: &str) -> bool {
     key == LOCK_LAYERS
 }
 
-/// Runs the Lock Layers dialog's OK.
+/// Projects the drafts with the implied locks allowed for inspection or confirmation.
+/// Image always implies Transparency; All implies the others only when `apply_all` says its check is new.
+fn lock_values(on: impl Fn(&str) -> bool, apply_all: bool) -> Value {
+    let all = on("all");
+    let force_all = all && apply_all;
+    let pixels = force_all || on("pixels");
+    json!({
+        "transparency": pixels || on("transparency"),
+        "pixels": pixels,
+        "position": force_all || on("position"),
+        "artboard": force_all || on("artboard"),
+        "all": all,
+    })
+}
+
+pub(crate) fn describe_locks(dialogs: &mut Value) {
+    let Some(list) = dialogs.as_array_mut() else { return };
+    for entry in list.iter_mut().filter(|d| d["key"] == LOCK_LAYERS) {
+        let fields = &mut entry["fields"];
+        *fields = lock_values(|key| fields[key] == true, true);
+    }
+}
+
+/// Runs the Lock Layers dialog's OK: Image's implied Transparency is always applied, All's implied locks only when All
+/// was off in the opening snapshot.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let on = |key: &str| result.fields.bool(key).unwrap_or(false);
-    let params = json!({"transparency": on("transparency"), "pixels": on("pixels"), "position": on("position"), "artboard": on("artboard"), "all": on("all")});
+    // Use this dialog's opening snapshot, even if the selection or its locks changed while it was open.
+    let mut opening = result.fields.clone();
+    opening.reset();
+    let params = lock_values(|key| result.fields.bool(key).unwrap_or(false), opening.bool("all") == Some(false));
     let outcome = app.run(LOCK_LAYERS, params).map(|_| ());
     report(app, outcome);
 }
@@ -765,3 +814,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../lock_layers_linked_checkboxes_tests.rs"]
+mod lock_layers_linked_checkboxes_tests;

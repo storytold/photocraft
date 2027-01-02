@@ -92,8 +92,10 @@ fn an_unknown_direction_an_auto_slice_or_a_missing_slice_is_refused_and_changes_
 fn with_floating_piece() -> (Session, [u32; 3]) {
     let (mut s, ids) = session();
     s.execute("layer.new.layer", json!({})).unwrap();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     (s, ids)
 }
 

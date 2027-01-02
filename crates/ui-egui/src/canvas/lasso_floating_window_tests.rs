@@ -197,6 +197,42 @@ fn click_outlines_stay_in_the_floating_window_that_received_the_clicks() {
 }
 
 #[test]
+fn first_command_drag_in_another_window_moves_the_adjustment_and_selection() {
+    let mut h = floating_documents();
+    let app = h.state_mut();
+    app.session.set_active(0);
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 220, "y": 180, "width": 50, "height": 40})).unwrap();
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    h.run_steps(2);
+    click_outline(&mut h, Tool::PolygonLasso);
+    assert_eq!(h.state().session.active_index(), Some(2), "the outline is open in the active window");
+
+    let host = CanvasHost::primary(h.state(), 0);
+    let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the adjustment's window is shown").view;
+    let start = view.to_screen(craft::behavior::kurbo::Point::new(240.0, 200.0));
+    let end = view.to_screen(craft::behavior::kurbo::Point::new(275.0, 200.0));
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
+    h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    h.event(button(start, true));
+    h.run_steps(1);
+    assert_eq!(h.state().session.active_index(), Some(0), "the press activates the adjustment's document");
+    h.event(Event::PointerMoved(end));
+    h.run_steps(2);
+    assert_eq!(super::document_display::ants_shown(h.state(), host), Some((35, 0)), "the first drag previews the move");
+    h.event(button(end, false));
+    h.run_steps(2);
+
+    let documents = h.state().session.documents();
+    let bounds = documents[0].doc.selection.as_ref().unwrap().content_bounds();
+    assert_eq!(bounds, photocraft_geom::Rect::new(255, 180, 305, 220));
+    assert!(documents[2].doc.selection.is_none(), "the unfinished polygon was discarded");
+    assert!(!h.state().canvas_tools.selection.outline_open());
+}
+
+#[test]
 fn hiding_the_owning_canvas_ends_a_click_outline() {
     let mut h = floating_documents();
     click_outline(&mut h, Tool::MagneticLasso);
@@ -234,6 +270,6 @@ fn an_open_click_outline_hides_the_ants_only_in_its_own_window() {
     let app = h.state();
     let (owner, other) = (CanvasHost::primary(app, 2), CanvasHost::primary(app, 0));
     assert!(owner.window.is_some() && owner.window != other.window, "the documents float in their own windows");
-    assert_eq!(ants_shown(app, owner.idx, owner.window), None, "the outline's canvas hides the selection it replaces");
-    assert!(ants_shown(app, other.idx, other.window).is_some(), "another document's window keeps its ants");
+    assert_eq!(ants_shown(app, owner), None, "the outline's canvas hides the selection it replaces");
+    assert!(ants_shown(app, other).is_some(), "another document's window keeps its ants");
 }

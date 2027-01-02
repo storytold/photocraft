@@ -24,6 +24,8 @@ fn app_harness(theme: AppTheme, open: bool, prepare: impl FnOnce(&mut Photocraft
     let shown = theme.clone();
     let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, shown.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        photocraft_raster::spill::use_test_setup_wait(true);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.set_theme(&cc.egui_ctx, shown);
         prepare(&mut app);
@@ -286,7 +288,10 @@ fn real_shortcuts_triangles_menu_and_scope_preferences_roundtrip() {
 #[test]
 fn selected_region_scope_and_preview_share_the_engine_selection_boundary() {
     let mut h = plain_app(16, 8, "#808080");
-    h.state_mut().run("select.rect", json!({"x":0,"y":0,"width":8,"height":8})).unwrap();
+    // Under #28758 a pixel layer's RAW Develop picture is the selection's bounding rectangle;
+    // two opposite-corner 8×4 rectangles give a 16×8 (128 px) picture with 64 selected pixels.
+    h.state_mut().run("select.rect", json!({"x":0,"y":0,"width":8,"height":4})).unwrap();
+    h.state_mut().run("select.rect", json!({"x":8,"y":4,"width":8,"height":4,"mode":"add"})).unwrap();
     let original = h.state().session.active().unwrap().doc.clone();
     request(&mut h, json!({})).unwrap();
     let full = request(&mut h, json!({"ui":{"set":{"exposure":1.0},"scope":{"vectorscope":true}}})).unwrap();

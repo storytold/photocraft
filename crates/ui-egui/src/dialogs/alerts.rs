@@ -32,7 +32,11 @@ pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
 
 /// [`show`] with the alert opened as a child of `parent`: over a dialog in a window of its own it shows in that window.
 pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent: Option<DialogId>) -> DialogId {
-    let dialog = HostedAlert::new(alert);
+    show_hosted_under(app, HostedAlert::new(alert), parent)
+}
+
+/// The same one-per-message rule for an alert the caller has already wrapped to inspect its message.
+pub(super) fn show_hosted_under(app: &mut PhotocraftApp, dialog: HostedAlert, parent: Option<DialogId>) -> DialogId {
     let message = |dialog: &HostedAlert| dialog.json_fields().and_then(|fields| fields.get("message").and_then(Value::as_str).map(str::to_owned));
     let host = &mut app.framework.dialogs;
     if let Some(open) = host.get::<HostedAlert>()
@@ -81,6 +85,8 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
+    // Escape answers OK to the message that announces a transform box (#31596). The other messages close as before.
+    let prompt = if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF { prompt.escape(PromptChoice::Proceed) } else { prompt };
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
@@ -125,7 +131,7 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp, parent: Option<
 
 /// Asks before the reset on quit, over the open Preferences window `parent` as [`ask_reset_warning_dialogs`].
 pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Option<DialogId>) {
-    let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
+    let prompt = StandardPrompt::custom(tl!("Are you sure you want to reset preferences when quitting PhotoCraft?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
@@ -136,8 +142,8 @@ pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Opt
 
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
     use super::{
-        assign_profile_layers_alert, convert_layers_filters_prompt, convert_layers_prompt, delete_layer_prompt, live_shape_prompt, mask_trash_prompt,
-        replace_layer_mask_prompt, video_transform_prompt, warp_grid_prompt,
+        assign_profile_layers_alert, convert_layers_filters_prompt, convert_layers_prompt, delete_layer_comp_prompt, delete_layer_prompt, live_shape_prompt,
+        mask_trash_prompt, replace_layer_mask_prompt, video_transform_prompt, warp_grid_prompt,
     };
     use crate::analysis::note_alerts::{DELETE_NOTE_PREF, NoteQuestion};
 
@@ -151,8 +157,12 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
-    } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
-        Some(super::delete_character_styles_prompt::PREF)
+    } else if prompt.tag_as::<delete_layer_prompt::MenuDelete>().is_some() {
+        Some(delete_layer_prompt::MENU_PREF)
+    } else if prompt.tag_as::<delete_layer_comp_prompt::DeleteComp>().is_some() {
+        Some(delete_layer_comp_prompt::PREF)
+    } else if let Some(asked) = prompt.tag_as::<super::delete_text_styles_prompt::DeleteStyles>() {
+        Some(asked.pref())
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
     } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
@@ -163,12 +173,18 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(assign_profile_layers_alert::PREF)
     } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
         Some(convert_layers_filters_prompt::PREF)
+    } else if prompt.tag_as::<super::convert_smart_filters_info::ConvertInfo>().is_some() {
+        Some(super::convert_smart_filters_info::PREF)
+    } else if prompt.tag_as::<super::create_layer_warning::CreateLayer>().is_some() {
+        Some(super::create_layer_warning::PREF)
     } else if prompt.tag_as::<super::flatten_hidden_alert::FlattenHidden>().is_some() {
         Some(super::flatten_hidden_alert::PREF)
     } else if prompt.tag_as::<super::purge_prompt::PurgeAsk>().is_some() {
         Some(super::purge_prompt::PREF)
     } else if matches!(prompt.tag_as::<NoteQuestion>(), Some(NoteQuestion::Delete { .. })) {
         Some(DELETE_NOTE_PREF)
+    } else if prompt.tag_as::<crate::analysis::DeleteMeasurements>().is_some() {
+        Some(crate::analysis::DELETE_MEASUREMENTS_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
         Some(replace_layer_mask_prompt::PREF)
     } else if let Some(replace) = prompt.tag_as::<super::replace_vector_mask_prompt::ReplaceVectorMask>() {
@@ -205,6 +221,21 @@ pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'st
         .dont_show_again()
         .tag(AlertOnce { pref });
     open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+}
+
+/// [`info_once`] opened as a child of the dialog `parent`, as [`alert_once_in`]: the notice a dialog shows about
+/// itself as it opens (#26617). `None` once the box was ticked for `pref`.
+pub(crate) fn info_once_in(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: DialogId) -> Option<DialogId> {
+    if dismissed(app, pref) {
+        return None;
+    }
+    let prompt = StandardPrompt::custom(message.into())
+        .title(TITLE)
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .dont_show_again()
+        .tag(AlertOnce { pref });
+    open_prompt_under(app, prompt, Some(parent)).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
 /// [`alert_once_in`] titled "Preferences" with the warning icon, for a warning a Preferences row opens over the window
@@ -285,6 +316,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let Some(AlertOnce { pref }) = answer.take_tag::<AlertOnce>() else { return false };
     if answer.skip {
         remember_skip(app, pref);
+    }
+    // The one of these alerts that something waits for: the box over a new symmetry path (#31596).
+    if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF {
+        crate::symmetry_ui::open_panel_box(app);
     }
     true
 }
