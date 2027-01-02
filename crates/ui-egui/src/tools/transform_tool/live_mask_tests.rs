@@ -568,3 +568,22 @@ fn a_mask_moving_beneath_a_blur_layer_redraws_the_blurs_reach() {
     begin(&mut app, &gpu_ctx()).unwrap();
     redraws_all_that_changes(&mut app, (6.0, 0.0), (2.0, 0.0), (28, 16));
 }
+
+/// #36303: in Multichannel mode with every ink targeted (`all_inks`), Free Transform must not
+/// treat the placeholder first-ink target as a lone Cyan plate.
+#[test]
+fn multichannel_all_inks_does_not_open_first_ink_box() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.channel_view.all_inks);
+    assert_eq!(st.doc.channels.len(), 3);
+    assert!(begin(&mut app, &gpu_ctx()).is_err(), "all-ink Multichannel composite must not open a lone Cyan transform box");
+    assert!(app.ui.transform.is_none());
+
+    app.run("channel.target", json!({"channel": 1})).unwrap();
+    assert!(!app.session.active().unwrap().channel_view.all_inks);
+    begin(&mut app, &gpu_ctx()).unwrap();
+    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!({"channel": 1})));
+}

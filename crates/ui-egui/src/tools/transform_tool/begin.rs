@@ -231,6 +231,16 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, message: &'static str) -> S
     message.into()
 }
 
+/// The target for Free Transform and its guards. In Multichannel mode with `all_inks` set, the
+/// first ink only stands for the composite, so keep the ordinary composite/layer target
+/// (matching `targeted_channel` in `channel_cmds::targeting`).
+fn transform_target(app: &PhotocraftApp) -> serde_json::Value {
+    if app.session.active().is_some_and(|st| st.channel_view.all_inks && st.doc.mode == photocraft_doc::ColorMode::Multichannel) {
+        return json!("pixels");
+    }
+    crate::canvas::paint_target(app)
+}
+
 /// The alert that refuses `entry` because of a layer linked to the selected ones (#28317). A mask or channel that opens
 /// a box of its own, and the entries and locks not measured in the reference, give `None`.
 fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
@@ -242,7 +252,7 @@ fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
         Entry::Scaling => tc::linked_background(&st.doc, &targets).map(|_| TRANSFORM_LINKED_LOCKED),
         _ => None,
     }?;
-    let target = json!({ "target": crate::canvas::paint_target(app) });
+    let target = json!({ "target": transform_target(app) });
     matches!(lone_surface(st, &target), Ok(None)).then_some(message)
 }
 
@@ -252,7 +262,7 @@ fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
 fn lock_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
     use photocraft_engine::transform_cmds as tc;
     let st = app.session.active()?;
-    let target = json!({ "target": crate::canvas::paint_target(app) });
+    let target = json!({ "target": transform_target(app) });
     if lone_surface(st, &target).ok()?.is_some() {
         return tc::linked_mask_locked(&st.doc, st.active_layer, &target).then_some(LOCKED);
     }
@@ -318,7 +328,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
     if app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
         app.run("select.drop", json!({}))?;
     }
-    let target = crate::canvas::paint_target(app);
+    let target = transform_target(app);
     let st = app.session.active().ok_or("no document")?;
     let (mut doc, document_path) = (st.doc.clone(), st.link_path().map(str::to_string));
     let target_params = json!({ "target": target });
@@ -605,7 +615,7 @@ fn video_layer(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
     let layer = state.active_layer?;
     if state.doc.layer(layer)?.video.is_none()
         || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
-        || crate::canvas::paint_target(app).as_str() != Some("pixels")
+        || transform_target(app).as_str() != Some("pixels")
     {
         return None;
     }
@@ -810,7 +820,7 @@ pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
 fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let st = app.session.active()?;
     let id = st.active_layer?;
-    let target = crate::canvas::paint_target(app);
+    let target = transform_target(app);
     if lone_surface(st, &json!({ "target": target })).ok()?.is_some() {
         return None;
     }
@@ -828,7 +838,7 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     // A linked layer without a selection: the reference application makes no copy and frames the
     // whole link group, as Free Transform does (measured, #11217). Unlinked layers get the copy,
     // and so does a targeted mask (a lone target).
-    let target = crate::canvas::paint_target(app);
+    let target = transform_target(app);
     let linked = !selection
         && app.session.active().is_some_and(|st| {
             let lone = lone_surface(st, &json!({ "target": target }));
