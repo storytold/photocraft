@@ -53,11 +53,20 @@ fn preserve(name: &str) -> String {
     format!("{name}PreserveDetails")
 }
 
+/// The values of the channels that `fields` hold, as the whole numbers the rows show.
+pub(super) fn whole(fields: &mut DialogFields) {
+    for key in NAMES.iter().flat_map(|name| [strength(name), preserve(name)]) {
+        if let Some(value) = fields.number(&key) {
+            fields.set(key, value.round());
+        }
+    }
+}
+
 /// The command's names of a document's channels with their labels; none where the channels cannot be set.
 fn channels(mode: ColorMode) -> Vec<(&'static str, &'static str)> {
     match mode {
         ColorMode::Rgb => vec![("red", tl!("Red")), ("green", tl!("Green")), ("blue", tl!("Blue"))],
-        ColorMode::Lab => vec![("lightness", tl!("Lightness")), ("a", "a"), ("b", "b")],
+        ColorMode::Lab => vec![("lightness", tl!("Lightness")), ("a", tl!("a")), ("b", tl!("b"))],
         ColorMode::Cmyk => vec![("cyan", tl!("Cyan")), ("magenta", tl!("Magenta")), ("yellow", tl!("Yellow")), ("black", tl!("Black"))],
         _ => Vec::new(),
     }

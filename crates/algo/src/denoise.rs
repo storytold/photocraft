@@ -630,9 +630,12 @@ pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: 
     if ctx.mode != ColorMode::Rgb {
         return;
     }
+    let (w, mask, step) = (t.width() as usize, sel.read_region(t), sel.channels().max(1));
+    if !mask.iter().step_by(step).any(|&k| k > 0.0 && k < 1.0) {
+        return;
+    }
     let smooths_channel = spec.channels.of(ctx.mode).iter().any(|channel| channel.strength > 0.0);
     let overall = smooths_channel.then(|| reduce_overall(src, t, ctx, spec));
-    let (w, mask, step) = (t.width() as usize, sel.read_region(t), sel.channels().max(1));
     for (i, px) in data.chunks_exact_mut(src.ch.max(1)).enumerate() {
         let k = mask.get(i * step).copied().unwrap_or(0.0);
         let [r, g, b, ..] = px else { return };

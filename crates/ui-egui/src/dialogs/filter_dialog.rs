@@ -2570,6 +2570,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
                 opening.set(key, value.round());
             }
         }
+        reduce_noise_rows::whole(&mut opening);
     }
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
