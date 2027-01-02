@@ -78,6 +78,15 @@ fn collect<'a>(layers: &'a [Layer], depth: SampleType, adjustments: bool, items:
                 continue;
             }
             LayerContent::Raster(s) if simple(layer) && s.format().mode == ColorMode::Lab => Item::Layer(s, alpha, mask),
+            LayerContent::Adjustment(adj)
+                if adjust::color_lookup_unapplied(adj, Some(depth), ColorMode::Lab)
+                    && layer.blend == BlendMode::Normal
+                    && !layer.clipped
+                    && !crate::effects::has_effects(layer)
+                    && layer.advanced.knockout == photocraft_doc::Knockout::None =>
+            {
+                continue;
+            }
             LayerContent::Adjustment(adj) if adjustments && simple(layer) => Item::Adjust(adjust::lab_stored_op(adj, Some(depth))?, alpha, mask),
             _ => return None,
         };
