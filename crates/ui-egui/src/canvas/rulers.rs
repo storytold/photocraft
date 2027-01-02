@@ -262,6 +262,20 @@ fn document_looks(g: &GuidesGridAndSlices) -> Looks {
     Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)))
 }
 
+/// The colour [`show`] draws a guide of `doc` in when it has no colour of its own, as a function of (vertical, position):
+/// its look's, so the Artboard or Inactive Artboard preference for a guide on an artboard and the Guides preference
+/// otherwise. A guide that is not drawn (an inactive board's while Show Inactive Artboard Guides is off) has the Guides
+/// preference's. The preferences and the boards are read once, however many guides the function is asked about.
+pub(crate) fn unstored_guide_rgb(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> impl Fn(bool, f64) -> [u8; 3] {
+    let looks = document_looks(&app.session.prefs().guides_grid_and_slices);
+    let active_layer = app.session.documents().iter().find(|st| st.doc.id == doc.id).and_then(|st| st.active_layer);
+    let boards = boards_of(doc, active_layer);
+    move |vertical, position| match place(&boards, GuideKinds::ALL, &looks, vertical, position) {
+        Some(((rgb, _), _)) => rgb,
+        None => looks.canvas.0,
+    }
+}
+
 /// A guide of the document as [`show`] draws it.
 pub(crate) struct DrawnGuide {
     /// The axis it runs along.
@@ -543,7 +557,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let st = app.session.documents().get(host.idx)?;
     let doc = &st.doc;
     let primary = app.session.active_index() == Some(host.idx);
-    let content = ui.max_rect();
+    // A guide let go over the status bar is let go off the canvas, though the view goes on under the bar.
+    let content = super::document_display::above_status(ui, ui.max_rect());
     let prefs = app.session.prefs();
     let g = &prefs.guides_grid_and_slices;
     let ppi = prefs.units_and_rulers.point_size.per_inch();
@@ -618,8 +633,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         guides = guides.selected_guides(std::slice::from_ref(key));
     }
     let output = guides.show_at(ui, content);
+    // The rulers place a new guide anywhere in the view, so one let go below the canvas is dropped here.
+    let below = ruler.is_some() && ui.input(|input| input.pointer.latest_pos()).is_some_and(|at| at.y > content.bottom());
     // A preview's guides are not the document's: nothing they report is an edit.
-    if primary && !previewing {
+    if primary && !previewing && !below {
         let ctx = ui.ctx().clone();
         run_guides(app, &ctx, &shown, &output);
     }
@@ -712,14 +729,20 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         None => {}
     }
     // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
-    // along it the click lands), with the same History operation as a drag; the turned guide stays selected.
-    if let Some((key, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, _, _)| Some((key, passed(key)?.position))) {
+    // along it the click lands), with the same History operation as a drag; the turned guide stays selected. With ⌘ held
+    // too, as measured for the Move tool, no guide is selected afterwards (#29718).
+    if let Some((key, mods, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position))) {
+        let deselect = mods.cmd && !mods.shift && app.ui.tool == Tool::Move;
         let (vertical, index) = guide_select::unkey(key);
         let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
         match app.run("view.moveGuide", params) {
             Ok(_) => {
                 reveal_kind_at(app, !vertical, position);
-                select_position(app, !vertical, position);
+                if deselect {
+                    guide_select::clear(app);
+                } else {
+                    select_position(app, !vertical, position);
+                }
             }
             Err(e) => app.ui.status = e,
         }

@@ -19,6 +19,7 @@ use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
 
 pub mod bg_erase;
+pub mod bristle;
 pub mod brush;
 pub mod curve;
 pub mod dynamics;
@@ -36,6 +37,7 @@ pub mod rng;
 pub mod symmetry;
 pub mod tile;
 
+pub use bristle::{BristleShape, BristleTip, MAX_BRISTLE_SIZE};
 pub use brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MAX_BRUSH_SIZE, MAX_SCATTER, MaskMode, Pattern, PatternStyle, Pose, PresetCaptures,
     PresetEraserMode, Scattering, SectionLocks, ShapeDynamics, Smoothing, TargetColor, Texture, TipShape, Transfer,
@@ -45,7 +47,7 @@ pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
 pub use render::{
     BLOCK_EDGE_AT_ONE_THIRD, BLOCK_EDGE_AT_TWO_THIRDS, BrushContext, MIN_BLOCK_EDGE, StrokeRenderer, UnionLive, block_square, grid_center, grid_square,
-    render_brush_clear_stroke_clipped, render_stroke, render_stroke_clipped,
+    pointer_on_grid, render_brush_clear_stroke_clipped, render_stroke, render_stroke_clipped,
 };
 pub use tile::{GrayTile, StoredTile};
 
@@ -676,6 +678,9 @@ mod pencil_thin_tip_mask_tests;
 
 #[cfg(test)]
 mod pencil_small_tip_square_tests;
+
+#[cfg(test)]
+mod smudge_decay_tests;
 
 #[cfg(test)]
 mod brush_special_modes_strength_tests;

@@ -87,5 +87,6 @@ fn other_tools_keep_their_step_names() {
     assert_eq!(added(&mut app, |a| click(a, [120.0, 40.0], Modifiers::ALT)), ["Convert Point"], "Pen ⌥-click");
     assert_eq!(added(&mut app, |a| drag(a, [40.0, 120.0], [40.0, 140.0], Modifiers::ALT)), ["Convert Point"], "Pen ⌥-drag");
     app.ui.tool = Tool::CurvaturePen;
-    assert_eq!(added(&mut app, |a| testing::double_click(a, [120.0, 120.0], Modifiers::NONE)), ["Toggle Corner Point"], "Curvature Pen double-click");
+    let toggled = added(&mut app, |a| testing::double_click(a, [120.0, 120.0], Modifiers::NONE));
+    assert_eq!(toggled, ["Drag Anchor Point", "Toggle Corner Point"], "Curvature Pen double-click");
 }

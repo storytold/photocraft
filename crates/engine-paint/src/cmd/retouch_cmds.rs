@@ -17,7 +17,7 @@ use photocraft_algo::retouch::{ToneRange, dodge_burn, local_sharpen, sponge};
 use photocraft_color::{BlendMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
-use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke, restore_coverage};
+use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke_at_press, restore_coverage};
 use photocraft_paint::{BrushSettings, Stroke, StrokePoint};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use rayon::prelude::*;
@@ -112,6 +112,11 @@ pub(crate) fn reject_huge_stroke(cmd: &str, stroke: &Stroke) -> Result<()> {
 /// working copy is read. [`reject_huge_stroke`] only sees the input points.
 pub(crate) fn reject_huge_extent(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
     reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area(stroke, halo), max)
+}
+
+/// [`reject_huge_extent`] for the dabs `apply_dab_stroke_at_press` lays.
+pub(crate) fn reject_huge_extent_at_press(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
+    reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area_at_press(stroke, halo), max)
 }
 
 /// Refuse a rendered extent of `area` pixels above `max`.
@@ -555,7 +560,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true,"altSwap":bool=false (a stroke the Burn tool swapped to with Alt held; with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
+                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true (no effect in 32-bit RGB documents),"altSwap":bool=false (a stroke the Burn tool swapped to with Alt held; with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
             ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.dodge"),
@@ -637,7 +642,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
+                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"seed":0..4294967295=0 (the random series the strokes are drawn from: the same seed paints the same strokes, for one `state` row; the tool sends a new one with every press),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
             ),
             enabled: art_history::enabled,
             run: art_history::run,

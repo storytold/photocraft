@@ -6,10 +6,9 @@
 use egui::Modifiers;
 use serde_json::json;
 
-use super::brush_refusal_alert_tests::{active, alerts, app, steps};
+use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps};
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
-use crate::control::{ControlRequest, Reply, handle};
 
 /// A Magic Eraser click on the painted layer.
 fn click(app: &mut PhotocraftApp) {
@@ -17,47 +16,9 @@ fn click(app: &mut PhotocraftApp) {
     tool_event(app, ToolEvent::Up { x: 30.0, y: 30.0 }, Modifiers::NONE);
 }
 
-/// The click opens one alert with `want` and changes nothing; OK closes it.
-fn refused(app: &mut PhotocraftApp, want: &str) {
-    let before = steps(app);
-    click(app);
-    assert_eq!(alerts(app), [want], "the alert, once");
-    assert_eq!(steps(app), before, "nothing erased, no History step");
-    let id = app.framework.dialogs.open_dialogs().first().map(|d| d.id).unwrap();
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(app, &ctx, id).unwrap();
-    assert!(alerts(app).is_empty(), "OK closes the alert");
-}
-
 fn pixel(app: &PhotocraftApp) -> [f32; 4] {
     let st = app.session.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30)
-}
-
-#[test]
-fn a_hidden_target_layer() {
-    let mut app = app(Tool::MagicEraser);
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    refused(&mut app, "Could not use the magic eraser because the target layer is hidden.");
-    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
-    assert_eq!(photocraft_engine::hidden_target::HIDDEN, "Could not complete your request because the target layer is hidden.", "the shared text is unchanged");
-}
-
-#[test]
-fn lock_all_and_lock_image_pixels() {
-    for lock in ["all", "pixels"] {
-        let mut app = app(Tool::MagicEraser);
-        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
-        refused(&mut app, "Could not use the magic eraser because the layer is locked.");
-    }
-}
-
-#[test]
-fn a_group_is_active() {
-    let mut app = app(Tool::MagicEraser);
-    app.run("layer.new.group", json!({})).unwrap();
-    refused(&mut app, "Could not use the magic eraser because the pixels in a group cannot be edited without merging the group.");
 }
 
 #[test]
@@ -77,34 +38,52 @@ fn quick_mask() {
     assert_eq!(pixel(&app)[3], 0.0, "erased");
 }
 
+/// #34062: the click used to erase the layer behind the targeted mask or alpha channel.
 #[test]
-fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
-    let ctx = egui::Context::default();
+fn a_layer_mask_or_an_alpha_channel_is_the_target() {
     let mut app = app(Tool::MagicEraser);
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
-    click(&mut app);
-    let mut call = |method: &str, params: serde_json::Value| {
-        let (req, _rx) = ControlRequest::new(method, params);
-        match handle(&mut app, &ctx, &req) {
-            Reply::Done(v) => v,
-            _ => panic!("{method}: expected an immediate reply"),
-        }
-    };
-    let inspect = call("ui.inspect", json!({}));
-    let dialog = &inspect["result"]["dialogs"][0];
-    assert_eq!(dialog["fields"]["message"], "Could not use the magic eraser because the layer is locked.", "{inspect}");
-    assert_eq!(call("ui.dialog.confirm", json!({"dialog": dialog["id"]}))["ok"], true);
-    assert!(alerts(&app).is_empty());
-}
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_views();
+    let doc = app.session.active().unwrap().doc.clone();
+    refused(&mut app, "Could not use the magic eraser because the target channels do not cover the composite.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "the layer and its mask are unchanged");
+    // On a hidden layer the hidden alert comes first, as it did.
+    let id = active(&app);
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    refused(&mut app, "Could not use the magic eraser because the target layer is hidden.");
+    app.run("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
 
-#[test]
-fn lock_position_still_erases() {
-    let mut app = app(Tool::MagicEraser);
-    app.run("layer.lockLayers", json!({"position": true})).unwrap();
-    let before = steps(&app);
+    app.ui.mask_target = false;
+    app.run("channel.new", json!({"name": "A1"})).unwrap();
+    app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    app.sync_views();
+    let doc = app.session.active().unwrap().doc.clone();
+    refused(&mut app, "Could not use the magic eraser because it does not work with alpha channels.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "the layer and the channel are unchanged");
+
+    // With the layer itself as the target the tool erases, its mask notwithstanding.
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.sync_views();
     click(&mut app);
     assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert_eq!(steps(&app), before + 1);
+    assert_eq!(pixel(&app)[3], 0.0, "erased");
+}
+
+/// The targeted mask is the active layer's, so a script that names another layer erases that one.
+#[test]
+fn another_named_layer_is_erased_while_the_active_mask_is_the_target() {
+    let mut app = app(Tool::MagicEraser);
+    let below = active(&app);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_views();
+    let top = active(&app);
+    app.run("paint.magicEraser", json!({"x": 30, "y": 30, "layer": top})).unwrap_err();
+    app.run("paint.magicEraser", json!({"x": 30, "y": 30, "layer": below})).unwrap();
+    app.run("layer.select", json!({"layer": below})).unwrap();
     assert_eq!(pixel(&app)[3], 0.0, "erased");
 }
 

@@ -1,3 +1,5 @@
+pub use photocraft_algo::tone::levels_gamma;
+
 use super::{Adjustment, Buffer, ColorMode, CurvePoint, LevelsChannel, SampleType, ToneSpace, lab_to_srgb, srgb_to_lab};
 
 /// Float RGB curve channels with no edit must preserve samples outside the LUT domain; edited
@@ -52,7 +54,7 @@ fn tone_luts_qc(adj: &Adjustment, quantum: Option<f32>, curve_levels: bool) -> [
             let row = |c: &LevelsChannel| (0..LUT_SIZE).map(|k| levels_q(m, levels_q(c, x(k), quantum), quantum)).collect();
             [row(&per_channel[0]), row(&per_channel[1]), row(&per_channel[2]), row(if *space == ToneSpace::Cmyk { black } else { &ident })]
         }
-        Adjustment::Curves { master, per_channel, space, black, pencil } => {
+        Adjustment::Curves { master, per_channel, space, black, pencil, .. } => {
             let m = if *space == ToneSpace::Lab { curve_lut(&[]) } else { curve_lut_mode(master, *pencil) };
             // In an 8-bit document the channel curve's output sits on a whole level before the
             // composite curve is applied to it, as every Levels step is above (#14446, measured:
@@ -395,9 +397,17 @@ pub fn modern_contrast(v: f32, contrast: f32) -> f32 {
     if v <= 0.5 { half(v / 0.5) } else { 1.0 - half((1.0 - v) / 0.5) }
 }
 
-/// Photoshop posterize: `n` equal input bins over 0..=255, output levels
-/// `floor(k * 255 / (n - 1))` (exact on the corpus for 3, 7, 13 and 21 levels).
+/// Equal byte bins. At 32 levels the five high bits expand to a byte by repeating
+/// the top three bits (#25892). Other counts use the floored linear scale.
 pub fn posterize(v: f32, levels: u32) -> f32 {
+    if levels == 32 {
+        let bin = (v.clamp(0.0, 1.0) * 255.0).round() as u32 >> 3;
+        return ((bin << 3) | (bin >> 2)) as f32 / 255.0;
+    }
+    posterize_floor(v, levels)
+}
+
+fn posterize_floor(v: f32, levels: u32) -> f32 {
     let n = levels.clamp(2, 255) as f32;
     let x = (v.clamp(0.0, 1.0) * 255.0).round();
     let bin = (x * n / 256.0).floor().min(n - 1.0);
@@ -411,8 +421,10 @@ pub fn posterize(v: f32, levels: u32) -> f32 {
 /// psd-tools posterize_16bits_rgb.psd and posterize_16bits_grayscale.psd (levels 2 to 21),
 /// which the 8-bit rule missed by up to half the range.
 pub fn posterize_in(v: f32, levels: u32, depth: Option<SampleType>) -> f32 {
-    if depth != Some(SampleType::U16) {
-        return posterize(v, levels);
+    match depth {
+        Some(SampleType::F32) => return posterize_floor(v, levels),
+        Some(SampleType::U8) | None => return posterize(v, levels),
+        Some(SampleType::U16) => {}
     }
     let n = f64::from(levels.clamp(2, 255));
     let x = (f64::from(v.clamp(0.0, 1.0)) * 32768.0).round();
@@ -463,36 +475,6 @@ pub fn levels_q(ch: &LevelsChannel, v: f32, quantum: Option<f32>) -> f32 {
     };
     let t = whole(levels_gamma(u, ch.gamma.max(0.01)));
     whole(ch.out_black + t * (ch.out_white - ch.out_black))
-}
-
-/// Exponent of the shadow toe in [`levels_gamma`] (fitted; see there).
-const LEVELS_TOE_POWER: f32 = 2.2;
-
-/// Levels' midtone gamma `g` on `u` in 0..1: `u^(1/g)`, except that above 1, where that power
-/// curve is infinitely steep at black, Photoshop starts along a toe `a·u − b·u^q` of slope
-/// `a = 2^g` that joins the curve with the same value and slope. `q` = [`LEVELS_TOE_POWER`] is
-/// fitted on whole-level oracles at gamma 1.16, 1.22, 1.3, 1.78 and 2.0 (psd-tools levels_rgb
-/// and levels_grayscale, the photoshop corpus's rgb8 and gray8 levels.psd, a measured 0..255
-/// ramp): all but 2 of their 1118 levels exact, the others within one. Below 1 the power curve is
-/// exact (gamma 0.67 and 0.7: every level).
-pub fn levels_gamma(u: f32, g: f32) -> f32 {
-    let c = 1.0 / g;
-    if g <= 1.0 {
-        return u.powf(c);
-    }
-    let (a, q) = (2f32.powf(g), LEVELS_TOE_POWER);
-    // Where the toe meets the curve: a·u1 − b·u1^q = u1^c and a − q·b·u1^(q−1) = c·u1^(c−1).
-    let u1 = ((1.0 - c / q) / (a * (1.0 - 1.0 / q))).powf(1.0 / (1.0 - c));
-    if u >= u1 || u1 <= 0.0 {
-        return u.powf(c);
-    }
-    let b = (a * u1 - u1.powf(c)) / u1.powf(q);
-    // Just above gamma 1 the toe shrinks to nothing: u1^q underflows to 0 while u1 doesn't, and
-    // the power curve is the toe's limit there (otherwise b = inf and black turns NaN).
-    if !b.is_finite() {
-        return u.powf(c);
-    }
-    a * u - b * u.powf(q)
 }
 
 /// [`levels`] in a 32-bit document. Neither the input is clipped to the input range nor the result

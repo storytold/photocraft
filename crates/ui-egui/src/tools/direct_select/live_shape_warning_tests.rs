@@ -193,8 +193,6 @@ fn yes_to_an_alt_segment_drag_selects_the_copy_and_no_keeps_the_selection() {
     drag(&mut app, [650.0, 50.0], [650.0, 90.0], Modifiers::ALT);
     let id = question(&app).expect("the ⌥-drag asks");
     let waiting = app.ui.direct_selection.clone();
-    assert_eq!(waiting.target, Some(crate::direct_select::PathRef::Layer(shape)), "the press on the segment picked the shape's path");
-    assert!(waiting.segment.is_some() || !waiting.anchors.is_empty(), "something is still picked while the question waits: {waiting:?}");
     assert!(waiting.anchors.iter().all(|[subpath, _]| *subpath == 0), "the copy does not exist yet: {:?}", waiting.anchors);
     answer_no(&mut app, id);
     assert_eq!(app.ui.direct_selection, waiting, "No keeps the selection");

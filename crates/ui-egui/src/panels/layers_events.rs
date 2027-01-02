@@ -45,7 +45,7 @@ const ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK: &str = "ui.artboardMaskTargetAfterRo
 
 /// The Move tool is the tool shown and the one chosen: a spring-loaded Move over another tool, or another tool
 /// spring-loaded over Move, is not.
-fn move_is_current(app: &PhotocraftApp) -> bool {
+pub(crate) fn move_is_current(app: &PhotocraftApp) -> bool {
     app.ui.tool == crate::state::Tool::Move && crate::tool_memory::selected(app) == crate::state::Tool::Move
 }
 
@@ -129,7 +129,8 @@ fn unlock_action(doc: &photocraft_doc::Document, id: LayerId) -> Action {
 fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, actions: &mut Vec<Action>) {
     let layer = |id: &LayerId| doc.layer(*id);
     let filter_index = |id: &LayerId, row: usize| layers_tree::filter_index(doc, id, row);
-    // One sweep down the eye column is one gesture, so its steps share a key and are one undo step.
+    // One sweep down the eye column is one gesture, so its steps share a key and are one undo step,
+    // the layers' eyes and those of their effects and smart filters alike.
     let coalesce = crate::history_keys::coalesce("layer-eye-sweep", &toggle.edit);
     let value = match toggle.edit {
         EditEvent::Set { after, .. } | EditEvent::Update { value: after, .. } | EditEvent::Commit { after, .. } => Some(after),
@@ -159,17 +160,22 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
                 if let Some(i) = index {
                     p["index"] = json!(i);
                 }
+                if let Some(key) = &coalesce {
+                    p["coalesce"] = json!(key);
+                }
                 actions.push(("layer.setEffectsVisible".into(), p));
             }
             (LayerColumn::Visibility, LayerRowKey::Filters(id, row)) => {
                 let Some(LayerContent::Smart(sm)) = layer(id).map(|l| &l.content) else { continue };
-                match row.and_then(|r| filter_index(id, r)) {
-                    None if row.is_none() && sm.filters_enabled != on => actions.push(("layer.smartFilter.disableSmartFilters".into(), json!({"layer": id.0}))),
-                    Some(i) if sm.smart_filters.get(i).is_some_and(|f| f.visible != on) => {
-                        actions.push(("layer.smartFilter.setVisible".into(), json!({"layer": id.0, "index": i})))
-                    }
-                    _ => {}
+                let (cmd, mut p) = match row.and_then(|r| filter_index(id, r)) {
+                    None if row.is_none() && sm.filters_enabled != on => ("layer.smartFilter.disableSmartFilters", json!({"layer": id.0})),
+                    Some(i) if sm.smart_filters.get(i).is_some_and(|f| f.visible != on) => ("layer.smartFilter.setVisible", json!({"layer": id.0, "index": i})),
+                    _ => continue,
+                };
+                if let Some(key) = &coalesce {
+                    p["coalesce"] = json!(key);
                 }
+                actions.push((cmd.into(), p));
             }
             (LayerColumn::Lock, LayerRowKey::Layer(id)) if layer(id).is_some() => actions.push(unlock_action(doc, *id)),
             _ => {}
@@ -178,6 +184,8 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
 }
 
 const LOAD_BLANK_VIDEO_SELECTION: &str = "ui.loadBlankVideoSelection";
+/// The Select and Mask command; the mask entries run it with [`crate::select_mask_ui::on_mask_params`].
+const SELECT_AND_MASK: &str = "select.selectAndMask";
 
 /// The commands a click on a layer's thumbnail makes.
 fn thumb_click_actions(st: &photocraft_engine::DocState, id: LayerId, part: LayerPart, mods: Mods, actions: &mut Vec<Action>) {
@@ -562,6 +570,8 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         Some(LayerPart::VectorMask) => {
             app.ui.selected_path = Some("layer".into());
             app.ui.selected_path_saved = false;
+            // As the layer mask's thumbnail does, it switches Properties to the mask (#3369).
+            app.ui.properties_layer = None;
             actions.push(("ui.vectorMaskTarget".into(), json!(true)));
         }
         Some(LayerPart::LayerMask) => {
@@ -773,6 +783,29 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
     }
 }
 
+/// Where the Alt state of the press that opened the footer's fill menu is kept.
+fn fill_menu_alt() -> egui::Id {
+    egui::Id::unique("photocraft-fill-menu-alt")
+}
+
+/// Keeps Alt as it was when a popup of the window last opened, for the fill menu's Solid Color… (#26628). The footer
+/// event carries no modifiers and the menu opens on the button's press, so Alt is noted in every pass that starts with
+/// no popup open: the opening press is such a pass, and the passes with the menu open leave the value alone. A popup
+/// that opens while another is still open (the fill button pressed with the style menu open) is seen one pass late.
+pub(super) fn note_menu_opening_alt(ctx: &egui::Context) {
+    let seen_id = egui::Id::unique("photocraft-fill-menu-popups-seen");
+    let open: Vec<egui::Id> = craft::ui::runtime::overlay::open_popups(ctx).into_iter().map(|(id, ..)| id).collect();
+    let seen = ctx.data(|data| data.get_temp::<Vec<egui::Id>>(seen_id)).unwrap_or_default();
+    let beside_another = !seen.is_empty() && open.iter().any(|id| !seen.contains(id));
+    let alt = ctx.input(|i| i.modifiers.alt);
+    ctx.data_mut(|data| {
+        if open.is_empty() || beside_another {
+            data.insert_temp(fill_menu_alt(), alt);
+        }
+        data.insert_temp(seen_id, open);
+    });
+}
+
 /// A pick in the footer.
 fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, action: LayersFooterAction, actions: &mut Vec<Action>) {
     let Some(st) = app.session.active() else { return };
@@ -838,10 +871,19 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
                 None => actions.push((cmd.into(), json!({}))),
             }
         }
-        LayersFooterAction::Adjustment(id) => actions.push((id, json!({}))),
-        LayersFooterAction::Style(kind) => {
-            crate::layer_style::open(app, (!kind.is_empty()).then_some(kind.as_str()));
+        LayersFooterAction::Adjustment(id) => {
+            let ask = app.ctx().data(|data| data.get_temp::<bool>(fill_menu_alt())).unwrap_or(false);
+            let params = if id == "layer.newFillLayer.solidColor" && !ask { json!({crate::solid_fill_ui::NEW_LAYER_STEP: false}) } else { json!({}) };
+            actions.push((id, params));
         }
+        LayersFooterAction::Style(kind) => match app.session.disabled_reason("layer.layerStyle.blendingOptions") {
+            // The entries look enabled for any non-Background layer, so a refusal (a job running
+            // on the document) is reported instead of dropping the pick.
+            Some(why) => crate::notices::error(app, why),
+            None => {
+                crate::layer_style::open(app, (!kind.is_empty()).then_some(kind.as_str()));
+            }
+        },
         _ => {}
     }
 }
@@ -936,13 +978,13 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         actions.push(("select.loadSelection".into(), json!({"channel": "mask", "layer": id.0, "operation": operation})));
     } else if command == layers_tree::MASK_REFINE {
         actions.push(("ui.maskTarget".into(), json!(true)));
-        actions.push(("select.selectAndMask".into(), Value::Null));
+        actions.push((SELECT_AND_MASK.into(), crate::select_mask_ui::on_mask_params()));
     } else if command == layers_tree::MASK_OPTIONS {
         actions.push(("ui.maskTarget".into(), json!(true)));
         actions.push(("channel.options".into(), Value::Null));
     } else if command == layers_tree::MASK_ENHANCE {
         actions.push(("ui.maskTarget".into(), json!(true)));
-        actions.push(("select.selectAndMask".into(), Value::Null));
+        actions.push((SELECT_AND_MASK.into(), crate::select_mask_ui::on_mask_params()));
     } else {
         let _ = ctx;
         actions.push((command.to_string(), Value::Null));
@@ -1158,13 +1200,21 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         if p.is_null()
+            || id == SELECT_AND_MASK
             || id == "layer.new.frameFromLayers"
             || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
             || id == "layer.newFillLayer.solidColor"
             || id == photocraft_engine::pattern_fill_cmds::CREATE
         {
-            let params = if p.is_null() { json!({}) } else { p };
-            if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
+            // A direct action without a footer menu still takes its own modifiers.
+            let params = if p.is_null() && id == "layer.newFillLayer.solidColor" && !ctx.input(|i| i.modifiers.alt) {
+                json!({crate::solid_fill_ui::NEW_LAYER_STEP: false})
+            } else if p.is_null() {
+                json!({})
+            } else {
+                p
+            };
+            if let Err(e) = crate::menus::invoke::invoke_from_layers_panel(app, ctx, &id, params) {
                 app.ui.status = e;
                 app.ui.status_error = true;
             }

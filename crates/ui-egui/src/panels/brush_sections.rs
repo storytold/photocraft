@@ -13,7 +13,7 @@ use craft::draw::ui::brush_settings::{BrushSettingsWords, BrushSizeField, Dynami
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, EditResponse, Entry, MemoProps, PlainData, Props as _, Show as _, ShowContainer as _, Tracked};
+use craft::ui::contract::{Bind, EditResponse, Entry, MemoProps, PlainData, Props as _, Revision, Show as _, ShowContainer as _, Tracked};
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
@@ -24,11 +24,12 @@ use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::style::{StyleCx, TypeRole};
 use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::tile_grid::CaptionPlace;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_defs::MIN_BRUSH_SIZE;
 use photocraft_engine::brush_key_cmds::panel_layout;
-use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
+use photocraft_engine::paint::{self, BristleShape, BristleTip, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
 use super::brush_panel::SECTIONS;
 use super::brush_panel::brushes::{BrushKey, current_key, pencil_tip_paint, preset_label, tip_paint};
@@ -72,10 +73,12 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Wash, "Wash"),
 ];
 
+/// The tip grids' thumbnail size, as a factor of the grid's large thumbnail (48 pt): 32 pt.
+const TIP_ZOOM: f64 = 2.0 / 3.0;
+/// The rows of tips a grid keeps in a panel too short for its page, which then scrolls.
+const LEAST_TIP_ROWS: u16 = 2;
 /// The Control row of Roundness Jitter, whose Minimum row opens no range alert.
 const ROUNDNESS_CONTROL: &str = "brush-round-ctl";
-/// The tip grids' height before they scroll.
-const GRID_HEIGHT: f32 = 104.0;
 
 /// Accessible name for the warning icon, without adding hover text.
 const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
@@ -270,6 +273,11 @@ fn dual_tip(b: &BrushSettings) -> Option<Tip<'_>> {
     d.enabled.then_some((&d.tip, d.size, d.hardness, d.angle, d.roundness, d.spacing))
 }
 
+/// `tip` as the brush's own tip can have it: a Dual Brush tip can be smaller than the least size the brush accepts.
+fn as_primary_tip((shape, size, hardness, angle, roundness, spacing): Tip<'_>) -> Tip<'_> {
+    (shape, size.max(MIN_BRUSH_SIZE), hardness, angle, roundness, spacing)
+}
+
 /// The numbers that tell two tips apart. Hardness applies to a computed round tip only, so sampled tips leave it out.
 fn tip_numbers((shape, size, hardness, angle, roundness, spacing): Tip<'_>) -> [u32; 5] {
     let hardness = if matches!(shape, TipShape::Round) { hardness } else { 0.0 };
@@ -279,7 +287,12 @@ fn tip_numbers((shape, size, hardness, angle, roundness, spacing): Tip<'_>) -> [
 
 /// Whether two tips are one entry of a tip grid: the same shape with the same numbers.
 fn same_entry(a: Tip<'_>, b: Tip<'_>) -> bool {
-    tip_numbers(a) == tip_numbers(b) && (matches!((a.0, b.0), (TipShape::Round, TipShape::Round)) || same_tip(a.0, b.0))
+    let same_shape = match (a.0, b.0) {
+        (TipShape::Round, TipShape::Round) => true,
+        (TipShape::Bristle(a), TipShape::Bristle(b)) => a == b,
+        (a, b) => same_tip(a, b),
+    };
+    tip_numbers(a) == tip_numbers(b) && same_shape
 }
 
 /// An entry of a tip grid, by the first preset that uses its tip.
@@ -296,6 +309,22 @@ impl TipKey {
         let b = &presets.get(self.preset)?.brush;
         if self.dual { dual_tip(b) } else { Some(main_tip(b)) }
     }
+}
+
+/// The Dual Brush entry last clicked on Brush Tip Shape. The brush got its tip at the least size, where entries that differ
+/// only below that size are one brush, so the brush alone cannot tell which was clicked.
+#[derive(Clone)]
+struct PickedDual {
+    key: TipKey,
+    /// The library `key` points into.
+    library: Revision,
+    /// The current preset at the click.
+    current: Option<BrushKey>,
+}
+
+/// Where [`PickedDual`] is kept: each tool has a brush of its own.
+fn picked_dual_id(tool: Tool) -> egui::Id {
+    egui::Id::unique(("brush-tip-grid-picked-dual", tool))
 }
 
 /// The entries of the tip grids (#28352): each distinct tip once, first the presets' main tips and then their Dual Brush
@@ -334,7 +363,9 @@ fn brush_entry(keys: &[TipKey], presets: &[BrushPreset], brush: &BrushSettings, 
 
 /// The name of a sampled Dual Brush tip. The settings keep none, so it goes by a preset's tip with the same bitmap.
 fn sampled_name<'a>(presets: &'a [BrushPreset], shape: &TipShape) -> Option<&'a String> {
-    presets.iter().filter(|p| p.brush.tip_name.is_some()).find(|p| same_tip(&p.brush.tip, shape))?.brush.tip_name.as_ref()
+    // A preset can keep a sampled tip with a blank name; it names nothing, so a later preset's name is looked for.
+    let named = |p: &&BrushPreset| p.brush.tip_name.as_deref().is_some_and(|name| !name.trim().is_empty());
+    presets.iter().filter(named).find(|p| same_tip(&p.brush.tip, shape))?.brush.tip_name.as_ref()
 }
 
 /// A Dual Brush tip's name as the grid shows it.
@@ -351,19 +382,34 @@ fn dual_tip_name(presets: &[BrushPreset], (shape, _, hardness, _, roundness, _):
     .to_owned()
 }
 
-/// The tip grids' rows: [`tip_entries`] without groups, each showing its tip and size. The flag draws the tips as the
-/// Pencil stamps them (#28356).
-fn tip_rows(&(presets, pencil): &(&Tracked<Arc<Vec<BrushPreset>>>, bool), env: &Env) -> Vec<PresetRow<TipKey>> {
-    let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
+/// Whether a tip can be a Dual Brush tip: one made of bristles can't.
+fn dual_takes(shape: &TipShape) -> bool {
+    shape.bristles().is_none()
+}
+
+/// The tip grids' rows: [`tip_entries`] without groups, each showing its tip over the size number alone. A tip's name is
+/// the tooltip, and its accessible name says both. The first flag draws the tips as the Pencil stamps them (#28356); the
+/// second is for the Dual Brush's grid, where the tips it can't take are faded and named so.
+fn tip_rows(&(presets, pencil, dual): &(&Tracked<Arc<Vec<BrushPreset>>>, bool, bool), env: &Env) -> Vec<PresetRow<TipKey>> {
+    // The grid shows no stroke.
+    let parts = BrushCardParts::ALL.set(BrushCardPart::Stroke, false);
     let presets = presets.as_slice();
     let row = |key: TipKey| {
         let tip = key.tip_in(presets)?;
         let (shape, size, hardness, angle, roundness, _) = tip;
         let name = if key.dual { dual_tip_name(presets, tip) } else { preset_label(presets.get(key.preset)?).to_owned() };
-        // The grid shows no stroke.
         let face = if pencil { pencil_tip_paint(shape, (angle, roundness)) } else { tip_paint(shape, (hardness, angle, roundness)) };
         let paint = BrushRowPaint::new(face, FacePaint::new(0_u64, |_, _| {}));
-        Some(brush_row(key, name, 0, f64::from(size), parts, env, &paint))
+        let mut row = brush_row(key, name, 0, f64::from(size), parts, env, &paint);
+        let shown = env.format().integer(f64::from(size).round() as u64);
+        row.tooltip = Some(std::mem::replace(&mut row.label, shown));
+        row.caption = None;
+        if dual && !dual_takes(shape) {
+            row.dimmed = true;
+            let name = row.accessible_name.take().unwrap_or_else(|| row.label.clone());
+            row.accessible_name = Some(format!("{name}, {}", tl!("not available for Dual Brush")));
+        }
+        Some(row)
     };
     tip_entries(presets).into_iter().filter_map(row).collect()
 }
@@ -429,7 +475,7 @@ impl Pane<'_> {
         // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
         let sampled = match tip {
             TipShape::Round => false,
-            TipShape::Sampled(_) | TipShape::Stored(_) => true,
+            TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Bristle(_) => true,
         };
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
         let row = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
@@ -467,35 +513,67 @@ impl Pane<'_> {
     }
 
     /// The tip grid: every tip the presets use, once, as a locked grid. With `frame`, the brush's own entry shows as
-    /// picked ([`brush_entry`]). Returns the clicked entry. With `right_click_picks` a right-click picks the tip as a left
-    /// click does and there is no menu (#27464). With `pencil` the tips are drawn as the Pencil stamps them (#28356).
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, frame: bool, right_click_picks: bool, pencil: bool) -> Option<TipKey> {
+    /// picked ([`brush_entry`]). With `reveal` it scrolls to the entry of that preset's tip. Returns
+    /// the clicked entry. With `right_click_picks` a right-click picks the tip as a left click does and there is no menu
+    /// (#27464); without it this is the Dual Brush's grid, where the tips made of bristles are listed faded and a click on
+    /// one does nothing. With `pencil` the tips are drawn as the Pencil stamps them (#28356).
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, frame: bool, reveal: Option<BrushKey>, right_click_picks: bool, pencil: bool) -> Option<TipKey> {
         let tools = &self.app.session.tools;
-        let source = PresetSource::new((&tools.presets, pencil), PresetFns::new(tip_rows));
+        let dual = !right_click_picks;
+        let source = PresetSource::new((&tools.presets, pencil, dual), PresetFns::new(tip_rows));
+        let picked_id = picked_dual_id(self.app.ui.tool);
         let selected = frame.then(|| {
+            // The clicked Dual Brush entry, until the brush, the library or the current preset is another: the brush got
+            // its tip at the least size, so it alone cannot tell which entry was clicked.
+            let current = current_key(tools);
+            let picked = ui.data(|data| data.get_temp::<PickedDual>(picked_id)).and_then(|picked| {
+                let tip = picked.key.tip_in(&tools.presets)?;
+                let holds = picked.library == tools.presets.revision() && picked.current == current && same_entry(as_primary_tip(tip), main_tip(&tools.brush));
+                holds.then_some(picked.key)
+            });
+            if picked.is_none() {
+                ui.data_mut(|data| data.remove::<PickedDual>(picked_id));
+            }
             // Kept while the brush and the presets are unchanged: comparing bitmap tips can mean hashing a large one.
-            let facts = (&tools.presets, &tools.brush, current_key(tools));
-            *derived(ui.ctx(), egui::Id::unique((id, "frame")), &facts, || {
-                let rows = source.rows(ui.ctx(), &Env::of(ui));
-                let keys: Vec<TipKey> = rows.iter().map(|row| row.key).collect();
-                let current = facts.2.as_ref().and_then(|key| key.preset_in(&tools.presets));
-                brush_entry(&keys, &tools.presets, &tools.brush, current)
+            let facts = (&tools.presets, &tools.brush, current);
+            picked.or_else(|| {
+                *derived(ui.ctx(), egui::Id::unique((id, "frame")), &facts, || {
+                    let rows = source.rows(ui.ctx(), &Env::of(ui));
+                    let keys: Vec<TipKey> = rows.iter().map(|row| row.key).collect();
+                    let current = facts.2.as_ref().and_then(|key| key.preset_in(&tools.presets));
+                    // Else a Dual Brush tip below the least size, which the brush has at that size.
+                    brush_entry(&keys, &tools.presets, &tools.brush, current).or_else(|| {
+                        let brush = main_tip(&tools.brush);
+                        let loaded = |key: &&TipKey| key.dual && key.tip_in(&tools.presets).is_some_and(|tip| same_entry(as_primary_tip(tip), brush));
+                        keys.iter().find(loaded).copied()
+                    })
+                })
             })
         });
+        // The preset's tip can be listed under an earlier preset that has the same one.
+        let reveal = reveal.as_ref().and_then(|key| key.preset_in(&tools.presets)).and_then(|picked| {
+            let keys: Vec<TipKey> = source.rows(ui.ctx(), &Env::of(ui)).iter().map(|row| row.key).collect();
+            brush_entry(&keys, &tools.presets, &picked.brush, None)
+        });
         let mut state = PresetState::<TipKey>::new();
+        state.zoom = TIP_ZOOM;
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
             .view_lock(PresetView::Grid)
             .toolbar(false)
-            .room_height(GRID_HEIGHT);
+            .caption_place(CaptionPlace::Below)
+            .min_rows(LEAST_TIP_ROWS);
         if right_click_picks {
             browser = browser.row_menu(PresetRowMenu::Off).secondary_picks(true);
         }
         if let Some(key) = selected.flatten() {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
+        if let Some(key) = reveal {
+            browser = browser.reveal(key);
+        }
         browser.show(ui).events.into_iter().find_map(|event| match event {
-            PresetEvent::Select { key, .. } => Some(key),
+            PresetEvent::Select { key, .. } => key.tip_in(&self.app.session.tools.presets).is_some_and(|tip| !dual || dual_takes(tip.0)).then_some(key),
             _ => None,
         })
     }
@@ -696,31 +774,73 @@ impl Pane<'_> {
         }
     }
 
+    /// A bristle tip's number row over the stored `v`, shown as `s` says; a value typed past the range takes the
+    /// closest one and asks for the range alert.
+    fn bristle_field(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown) {
+        let (mut shown, reset) = (s.show(*v), s.show(reset));
+        let field = number_field(label, &mut shown, reset, s, true);
+        let out = if self.blank { field.blank_when_disabled() } else { field }.show(ui);
+        self.out.held(out.out_of_range);
+        if self.out.note(&out.edit) {
+            *v = s.store(shown);
+        }
+    }
+
+    /// The controls a bristle tip has instead of Flip, Roundness and Hardness.
+    fn bristles(&mut self, ui: &mut Ui, b: &mut BrushSettings, held: BristleTip) {
+        let (mut tip, d) = (held, BristleTip::default());
+        let shapes = BristleShape::ALL.map(|shape| Entry::new(shape, tl!(shape.label()).to_string()));
+        Field::new(tl!("Shape")).show(ui, |ui, _| {
+            let edit = Select::new(tl!("Shape"), Bind::bound(&mut tip.shape), &shapes).show(ui);
+            self.out.note(&edit);
+        });
+        let percent = |(min, max): (f32, f32)| Shown::percent(f64::from(min) * 100.0, f64::from(max) * 100.0);
+        self.bristle_field(ui, tl!("Bristles"), &mut tip.density, d.density, percent(BristleTip::DENSITY));
+        self.bristle_field(ui, tl!("Length"), &mut tip.length, d.length, percent(BristleTip::LENGTH));
+        self.bristle_field(ui, tl!("Thickness"), &mut tip.thickness, d.thickness, percent(BristleTip::THICKNESS));
+        self.bristle_field(ui, tl!("Stiffness"), &mut tip.stiffness, d.stiffness, percent(BristleTip::STIFFNESS));
+        self.bristle_field(ui, tl!("Angle:"), &mut b.angle, 0.0, Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees)));
+        // Written only on an edit: the tip's revision tells its readers that it changed.
+        if tip != held {
+            *b.tip = TipShape::Bristle(tip);
+        }
+    }
+
     /// Brush Tip Shape: the tip grid and the tip's own controls. Picking a tip copies the tip fields only (the
     /// dynamics sections stay as they are, as in Photoshop) and reports the first preset with that tip so the caller can
     /// mark it current, unless the current preset has the tip too; the fields are also copied into the working brush so
     /// this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
-        let clicked = self.tip_grid(ui, "brush-tip-grid", true, true, tool == Tool::Pencil);
+        let reveal = newly_picked(self.app, ui);
+        let clicked = self.tip_grid(ui, "brush-tip-grid", true, reveal, true, tool == Tool::Pencil);
         let tools = &self.app.session.tools;
         if let Some(key) = clicked
             && let Some(tip) = key.tip_in(&tools.presets)
             && let Some(p) = tools.presets.get(key.preset)
         {
+            if key.dual {
+                let picked = PickedDual { key, library: tools.presets.revision(), current: current_key(tools) };
+                ui.data_mut(|data| data.insert_temp(picked_dual_id(tool), picked));
+            } else {
+                ui.data_mut(|data| data.remove::<PickedDual>(picked_dual_id(tool)));
+            }
             let tip_name = if key.dual { sampled_name(&tools.presets, tip.0).cloned() } else { p.brush.tip_name.clone() };
             let current = current_key(tools).and_then(|key| key.preset_in(&tools.presets));
             if !key.dual && !current.is_some_and(|c| same_entry(main_tip(&c.brush), tip)) {
                 let nth = tools.presets.iter().take(key.preset).filter(|q| q.name.eq_ignore_ascii_case(&p.name)).count();
                 self.out.picked = Some(BrushKey::preset(&p.name, nth));
             }
-            let (shape, size, hardness, angle, roundness, spacing) = tip;
-            // A Dual Brush tip shrinks with its brush below the least size of a main tip, which `tools.setBrush` refuses.
-            let size = size.max(MIN_BRUSH_SIZE);
+            let (shape, size, hardness, angle, roundness, spacing) = as_primary_tip(tip);
             (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) =
                 (shape.clone().into(), tip_name, size, hardness, angle, roundness, spacing);
             return;
         }
-        self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
+        self.size(ui, &mut b.size, f64::from(b.tip.max_size()), &b.tip.clone());
+        if let Some(bristles) = b.tip.bristles().copied() {
+            self.bristles(ui, b, bristles);
+            self.spacing(ui, b, d.spacing);
+            return;
+        }
         Row::new().wrap(true).show(ui, |ui, _| {
             self.check(ui, tl!("Flip X"), &mut b.flip_x);
             self.check(ui, tl!("Flip Y"), &mut b.flip_y);
@@ -845,7 +965,7 @@ impl Pane<'_> {
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
         // Its right-click is not measured in the reference and keeps the menu.
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", false, false, false)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", false, None, false, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = key.tip_in(&self.app.session.tools.presets)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip.clone(), size, hardness, angle, roundness, spacing);
@@ -920,6 +1040,45 @@ impl Pane<'_> {
     }
 }
 
+/// Files the current preset for the Brush Tip Shape grid to scroll to (#28355) when it differs from the one last seen,
+/// or was picked on a tool that had none. It runs every frame, whichever page or panel shows, so a pick made while the
+/// grid was away is kept even when the preset is back to the one the grid last showed. A switch to another tool's brush
+/// with no preset is not a pick: what was seen stays, so switching back leaves the grid where it was scrolled. The grid
+/// takes the preset with [`newly_picked`]. The brushes the performance report takes up are not the user's picks.
+pub(crate) fn note_preset_change(app: &mut PhotocraftApp) {
+    if crate::shortcuts::measuring(app) {
+        return;
+    }
+    let tool = app.ui.brush_tool;
+    let Some(key) = current_key(&app.session.tools) else {
+        if app.ui.brush_tip_seen.as_ref().is_some_and(|(owner, _)| *owner != tool) {
+            app.ui.brush_tip_bare = Some(tool);
+        } else {
+            // Cleared on the tool that had it (Reset Tool): picking it again scrolls the grid.
+            app.ui.brush_tip_seen = None;
+            app.ui.brush_tip_reveal = None;
+        }
+        return;
+    };
+    let picked_on_bare_tool = app.ui.brush_tip_bare.take() == Some(tool);
+    if picked_on_bare_tool || app.ui.brush_tip_seen.as_ref().is_none_or(|(_, seen)| *seen != key) {
+        app.ui.brush_tip_reveal = Some(key.clone());
+    }
+    app.ui.brush_tip_seen = Some((tool, key));
+}
+
+/// The preset the Brush Tip Shape grid has yet to scroll to (#28355): the grid shows it once, and scrolling by hand
+/// afterwards stays. A measuring run draws nothing, so it leaves the request to the real one. All tools share
+/// this grid and its scroll position, so it takes the request even while the tool shown has no preset: kept for later, it
+/// would undo a scroll by hand made in between.
+fn newly_picked(app: &mut PhotocraftApp, ui: &Ui) -> Option<BrushKey> {
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+        return None;
+    }
+    note_preset_change(app);
+    app.ui.brush_tip_reveal.take()
+}
+
 /// Whether the options bar pressure toggles take over the Control rows of `tool` (#17767, #25342).
 pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
     matches!(tool, Tool::Pencil | Tool::Brush)
@@ -992,6 +1151,14 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_bristle_page_tests.rs"]
+mod brush_bristle_page_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_tip_grid_reveal_tests.rs"]
+mod brush_settings_tip_grid_reveal_tests;
 
 #[cfg(test)]
 #[path = "brush_settings_tip_grid_entries_tests.rs"]

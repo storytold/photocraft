@@ -83,6 +83,57 @@ pub(crate) fn import_gradients_dialog(app: &mut PhotocraftApp) {
     }
 }
 
+/// Properties panel menu › Save Levels Preset… (#25709): asks where to write, gets the file's bytes from
+/// `levels.presets.save` for the Levels layer `layer` and lays them at the chosen path through the app's writer.
+/// The answer is settled in the document the menu was opened in, whichever is active by then.
+pub(crate) fn save_levels_preset(app: &mut PhotocraftApp, layer: photocraft_doc::LayerId) -> Result<Value, String> {
+    let suggested = format!("Levels.{}", photocraft_engine::presets::levels::EXT);
+    let doc = app.active_doc_id()?;
+    app.pick_save(&suggested, move |app, path| {
+        let mut asked = json!({"layer": layer.0});
+        if let Some(name) = std::path::Path::new(&path).file_stem().map(|stem| stem.to_string_lossy().trim().to_string()).filter(|stem| !stem.is_empty()) {
+            asked["name"] = json!(name);
+        }
+        let saved = app.with_document(doc, |app| app.run(photocraft_engine::presets::levels::SAVE, asked))?;
+        let bytes = saved["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the preset command returned no bytes")?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        let template = "Saved Levels preset {name} to {file}";
+        app.ui.status =
+            crate::i18n::fmt(tl!(template), &[("name", saved["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&path))]);
+        Ok(json!({"path": path, "name": saved["name"]}))
+    })
+}
+
+/// Properties panel menu › Load Levels Preset… (#25709): asks for a Levels preset file and runs
+/// `levels.presets.load` for the Levels layer `layer`, in the document the menu was opened in. A file the command
+/// refuses (damaged, another colour mode, larger than a preset can be) leaves the layer as it was; the refusal goes
+/// to the status bar as an error.
+pub(crate) fn load_levels_preset(app: &mut PhotocraftApp, layer: photocraft_doc::LayerId) -> Result<Value, String> {
+    use photocraft_engine::presets::levels::{EXT, LOAD, MAX_FILE_BYTES};
+    let doc = app.active_doc_id()?;
+    // The picker reads no more than a preset can hold: an oversized file is refused before it is read.
+    app.pick_file_bytes_limited(&[EXT], MAX_FILE_BYTES, move |app, picked| {
+        let (name, bytes) = picked?;
+        let mut asked = source(&name, &bytes);
+        asked["layer"] = json!(layer.0);
+        let loaded = app.with_document(doc, |app| {
+            let loaded = app.run(LOAD, asked)?;
+            app.live_adjust = None;
+            Ok(loaded)
+        })?;
+        app.ui.status_error = false;
+        // A preset without a name, loaded from bytes (the browser), has no file stem from the engine: use the picked
+        // file's, else the default name Save gives.
+        let stem = std::path::Path::new(&name).file_stem().map(|stem| stem.to_string_lossy().trim().to_string()).filter(|stem| !stem.is_empty());
+        let preset = loaded["name"].as_str().filter(|preset| !preset.is_empty()).map(str::to_owned).or(stem).unwrap_or_else(|| "Levels".to_owned());
+        let template = "Loaded Levels preset {name} from {file}";
+        app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &preset), ("file", &crate::file_open::display_name(&name))]);
+        Ok(loaded)
+    })
+}
+
 /// Command params for the file: a real path keeps the journal small; browser files arrive as bytes.
 fn source(name: &str, bytes: &[u8]) -> Value {
     #[cfg(not(target_arch = "wasm32"))]
@@ -156,7 +207,7 @@ fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what
     }
     // A group of the same name with the user's presets: ask before importing (#10640).
     if matches!(what, "brushes" | "gradients") {
-        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p };
+        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p, dropped: crate::file_open::in_preset_drop() };
         return match crate::preset_group_prompt::intercept(app, held) {
             Ok(Some(held)) => run_import(app, held.cmd, held.what, &held.stem, held.params),
             Ok(None) => Ok(()),
@@ -174,6 +225,13 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status_error = false;
             let template = "Importing {what} from {file}…";
             app.ui.status = crate::i18n::fmt(tl!(template), &[("what", tl!(what)), ("file", stem)]);
+            // A dropped file's brushes are reported without showing the panel when the job ends.
+            if what == "brushes"
+                && crate::file_open::in_preset_drop()
+                && let Some(job) = crate::jobs_ui::pending_job(&r)
+            {
+                app.jobs.dropped_brush_imports.push(job);
+            }
             return;
         }
         let n = r.get("count").and_then(Value::as_u64).unwrap_or(0);
@@ -195,7 +253,9 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status = imported.clone();
             crate::notices::io_warnings(app, &imported, &warnings);
             // Show them: Brush Settings › Brushes tab.
-            let _ = show_panel(app, "brushes", Some(true));
+            if !crate::file_open::in_preset_drop() {
+                let _ = show_panel(app, "brushes", Some(true));
+            }
         } else {
             app.ui.status = match warnings.first() {
                 Some(warning) => {
@@ -205,7 +265,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
                 None => imported,
             };
         }
-        if what == "styles" {
+        if what == "styles" && !crate::file_open::in_preset_drop() {
             let _ = show_panel(app, "styles", Some(true));
         }
     })
@@ -295,6 +355,23 @@ mod tests {
         assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         assert_eq!(size(&app), Some(9.0), "the file's own brush replaced the edited one");
         assert!(prompt(&app).is_none());
+    }
+
+    /// #30935: opening or dropping a styles file a second time adds the group "d 2" and leaves the
+    /// first "d" as it is, without asking.
+    #[test]
+    fn opening_a_styles_file_again_adds_a_numbered_group() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let data = app.run("style.presets.exportAsl", json!({"group": "Text Effects"})).unwrap()["data"].as_str().unwrap().to_string();
+        let asl = photocraft_engine::paint::tile::b64_decode(&data).unwrap();
+        let styles = |app: &PhotocraftApp, g: &str| app.session.presets().styles.iter().find(|x| x.name == g).map(|x| x.items.len());
+        open(&mut app, "d.asl", &asl).unwrap().unwrap();
+        let first = styles(&app, "d").unwrap();
+        assert!(first > 0 && styles(&app, "d 2").is_none());
+        open(&mut app, "d.asl", &asl).unwrap().unwrap();
+        assert!(app.ui.status.ends_with("from d into “d 2”"), "{}", app.ui.status);
+        assert_eq!((styles(&app, "d"), styles(&app, "d 2")), (Some(first), Some(first)));
+        assert!(!app.ui.status_error);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -453,7 +530,7 @@ mod tests {
         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
     }
 
-    /// Importing an `.abr` with unsupported bristle/erodible/airbrush tips posts a visible notice
+    /// Importing an `.abr` with unsupported erodible/airbrush tips posts a visible notice
     /// naming the tip kinds and skipped presets, while computed round brushes import without one (#25339).
     #[test]
     fn abr_import_posts_a_notice_for_unsupported_tips_and_stays_quiet_for_round() {
@@ -464,19 +541,12 @@ mod tests {
         let px = |v: f64| DV::UnitFloat { unit: *b"#Pxl", value: v };
         let preset = |name: &str, tip: Descriptor| Descriptor::new("brushPreset").with("Nm  ", text(name)).with("Brsh", DV::Descriptor(tip));
         let round = Descriptor::new("computedBrush").with("Dmtr", px(19.0));
-        let bristle = Descriptor::new("dBrush").with("Dmtr", px(25.0));
         let erodible = Descriptor::new("dTips").with("Dmtr", px(20.0)).with("dtipsType", DV::Integer(0));
         let airbrush = Descriptor::new("dTips").with("Dmtr", px(40.0)).with("dtipsType", DV::Integer(1));
 
         let clean = write_v6(2, &[], &[], &[preset("Plain Round", round.clone())], true).unwrap();
-        let mixed = write_v6(
-            2,
-            &[],
-            &[],
-            &[preset("Plain Round", round), preset("Round Point Stiff", bristle), preset("Square Charcoal", erodible), preset("Watercolor Wash", airbrush)],
-            true,
-        )
-        .unwrap();
+        let mixed =
+            write_v6(2, &[], &[], &[preset("Plain Round", round), preset("Square Charcoal", erodible), preset("Watercolor Wash", airbrush)], true).unwrap();
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         open(&mut app, "Clean.abr", &clean).unwrap().unwrap();
@@ -484,7 +554,6 @@ mod tests {
 
         open(&mut app, "Mixed.abr", &mixed).unwrap().unwrap();
         let notice = app.ui.notices.last().expect("unsupported tips post a notice");
-        assert!(notice.lines.iter().any(|l| l.contains("bristle") && l.contains("Round Point Stiff")), "{:?}", notice.lines);
         assert!(notice.lines.iter().any(|l| l.contains("erodible") && l.contains("Square Charcoal")), "{:?}", notice.lines);
         assert!(notice.lines.iter().any(|l| l.contains("airbrush") && l.contains("Watercolor Wash")), "{:?}", notice.lines);
         assert!(is_shown(&app, "brushes"));
