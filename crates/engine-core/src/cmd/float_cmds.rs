@@ -705,6 +705,8 @@ fn keeps_floating(id: &str) -> bool {
             | "type.paragraphStyle.load"
             // Opens the frames as a new document and leaves the open one as it was, a floating piece included (#26742).
             | "file.import.videoFramesToLayers"
+            // Listing the Adjustments panel's presets only reads the document (#27430).
+            | crate::cmd::adjustment_presets_cmds::LIST
     ) || ["view.", "window.", "help.", "prefs.", "library."].iter().any(|p| id.starts_with(p))
 }
 

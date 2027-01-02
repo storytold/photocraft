@@ -22,6 +22,9 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 
+#[path = "adjustment_presets_tab.rs"]
+mod presets_tab;
+
 /// The Adjustments panel body shows every adjustment kind in the framework's order. A plain click or keyboard
 /// activation adds the layer immediately and brings Properties forward. An Alt-click opens New Layer first and adds
 /// the layer on OK. Each activation belongs to one pass, so a rerun of the frame adds no second layer.
@@ -29,6 +32,10 @@ use crate::app::framework::{SourceStates, derived_states};
 /// A kind whose command can't run now is greyed, as in the Layer menu and the Layers panel's new-adjustment
 /// menu, and says why (#26481, #27419).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    // The Presets tab (#27430) has its own page; the single adjustments stay the page below.
+    if presets_tab::tabs(ui) == presets_tab::Page::Presets {
+        return presets_tab::show(app, ui);
+    }
     let env = Env::of(ui);
     let words = env.words::<AdjustWords>();
     let gap = Gap::Tight;

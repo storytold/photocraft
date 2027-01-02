@@ -28,6 +28,7 @@ pub mod adjust_cmds;
 mod adjust_params;
 #[cfg(test)]
 mod adjustment_modify_history_tests;
+pub mod adjustment_presets_cmds;
 #[cfg(test)]
 mod adjustment_vibrance_history_merge_tests;
 pub mod analysis_cmds;
