@@ -631,9 +631,15 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         finish(app, Some(document), LayerId(t.layer), t.made, landed);
     }
     let ctx = app.ctx().clone();
+    // A close that saves first was asked for after the shape was dropped: the document is saved as it is, without the shape.
+    let closing = crate::discard_ui::waiting_for_transform(app);
     crate::discard_ui::transform_finished(app, &ctx, e.id, landed);
     if let Some(shape) = shape {
-        crate::panels::preset_browser::place_waiting_shape(app, &ctx, shape, document, landed);
+        if closing {
+            crate::panels::preset_browser::shape_still_waits(app);
+        } else {
+            crate::panels::preset_browser::place_waiting_shape(app, &ctx, shape, document, landed);
+        }
     }
     let Some((id, params)) = after.filter(|_| landed) else { return };
     let result = if opens_export_dialog(&id) {
