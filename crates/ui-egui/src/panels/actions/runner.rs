@@ -294,6 +294,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(object) = values.as_object_mut() {
         photocraft_engine::render_cmds::current_flame_values(id, object);
     }
+    // A Picture Frame step recorded without an angle turns nothing, so its editor opens at 0, not the dialog's 10.
+    if id == photocraft_engine::render_cmds::PICTURE_FRAME
+        && let Some(object) = values.as_object_mut().filter(|object| !object.contains_key("angle"))
+    {
+        object.insert("angle".into(), json!(0));
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {

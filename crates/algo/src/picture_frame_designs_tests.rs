@@ -385,8 +385,8 @@ fn fade_leaves_frames_alone_and_a_small_doubled_frame_is_doubled() {
         let faded = picture_frame(&FrameSpec { fade: 50.0, ..measured(name) }, CANVAS);
         assert_eq!(prims_hash(&plain), prims_hash(&faded), "{name}: Fade has no ornaments to act on");
     }
-    // At any width the doubled bevel is two bands, so it is not the straight one: on a 32 px canvas at the default Size
-    // (a frame under 2 px wide) and in the primitives of a frame at a Size of 1.
+    // Under about 3 px the gap cannot show, but the primitives still differ: the doubled bevel is two bands at any
+    // width, on a 32 px canvas at the default Size and at a Size of 1.
     let small = Rect::new(0, 0, 32, 32);
     let draw = |name: &str, size: f32, canvas: Rect| prims_hash(&picture_frame(&FrameSpec { frame: number(name), size, ..Default::default() }, canvas));
     assert_ne!(draw("bevelDoubled", 20.0, small), draw("bevelStraight", 20.0, small));
@@ -397,16 +397,42 @@ fn fade_leaves_frames_alone_and_a_small_doubled_frame_is_doubled() {
     assert!(middle("bevelDoubled") < middle("bevelStraight") - 0.5, "{} against {}", middle("bevelDoubled"), middle("bevelStraight"));
 }
 
+/// The smallest x any primitive of the drawing reaches.
+fn left_edge(prims: &[Prim]) -> f32 {
+    prims
+        .iter()
+        .map(|p| match p.shape {
+            Shape::Capsule { a, b, ra, rb } => (a.0 - ra).min(b.0 - rb),
+            Shape::Ellipse { c, rx, .. } => c.0 - rx,
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 #[test]
 fn the_whole_margin_range_moves_a_frame_in() {
-    let left_edge = |margin: f32| {
-        let spec = FrameSpec { margin, ..measured("bevelNotched") };
-        picture_frame(&spec, CANVAS)
-    };
-    let mut prev = left_edge(1.0);
+    let mut prev = left_edge(&picture_frame(&FrameSpec { margin: 1.0, ..measured("bevelNotched") }, CANVAS));
     for margin in [14.0, 50.0, 75.0, 90.0, 100.0] {
-        let now = left_edge(margin);
-        assert_ne!(prims_hash(&now), prims_hash(&prev), "Margin {margin} differs from the step before");
+        let now = left_edge(&picture_frame(&FrameSpec { margin, ..measured("bevelNotched") }, CANVAS));
+        assert!(now > prev, "Margin {margin} puts the frame further in than the step before: {now} against {prev}");
         prev = now;
+    }
+}
+
+#[test]
+fn the_whole_size_range_widens_a_frame() {
+    // How many pixels of the left side the row through the middle crosses.
+    let width = |margin: f32, size: f32| {
+        let spec = FrameSpec { margin, size, ..measured("bevelStraight") };
+        let drawn = draw_as(&spec, SampleType::U8);
+        let solid: Vec<bool> = (0..200).map(|x| drawn.rgba(x, 150)[3] >= 0.5).collect();
+        solid.iter().skip_while(|o| !**o).take_while(|o| **o).count()
+    };
+    for margin in [14.0, 100.0] {
+        let mut prev = width(margin, 1.0);
+        for size in [20.0, 40.0, 70.0, 90.0, 100.0] {
+            let now = width(margin, size);
+            assert!(now > prev, "Margin {margin}: Size {size} is wider than the step before: {now} against {prev}");
+            prev = now;
+        }
     }
 }

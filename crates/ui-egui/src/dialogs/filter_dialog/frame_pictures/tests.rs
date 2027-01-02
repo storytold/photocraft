@@ -126,3 +126,16 @@ fn editing_a_recorded_step_without_angle_opens_at_no_turn() {
     assert_eq!(open_with(json!({"frame": "stars"})), Some(0.0), "a step without angle turns nothing, so OK must not add a turn");
     assert_eq!(open_with(json!({"frame": "stars", "angle": 45})), Some(45.0));
 }
+
+#[test]
+fn an_actions_step_without_angle_opens_at_no_turn() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 96, "height": 72})).unwrap();
+    for (recorded, want) in [(json!({"frame": "stars"}), 0.0), (json!({}), 0.0), (json!({"frame": "stars", "angle": 45}), 45.0)] {
+        let id = crate::panels::actions::open_recorded_editor(&mut app, PICTURE_FRAME, &recorded).unwrap();
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone();
+        assert_eq!(fields.number("angle"), Some(want), "{recorded}");
+        let sent = super::super::command_params(PICTURE_FRAME, &fields);
+        assert_eq!(sent["angle"].as_f64(), Some(want), "OK sends what the step had: {sent}");
+    }
+}

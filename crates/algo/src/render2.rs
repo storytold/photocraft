@@ -1908,6 +1908,11 @@ impl FrameLayout {
 
 mod frame_designs;
 
+/// Whether a design is a bevelled frame or a line box: a whole frame with no ornaments, which Fade does not act on.
+pub fn is_whole_frame(style: &str) -> bool {
+    style.starts_with("bevel") || style.starts_with("lineBox")
+}
+
 /// Builds picture-frame primitives inside `canvas`.
 pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
     let mut out = Vec::new();
@@ -1924,8 +1929,7 @@ pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
     }
     let fade = spec.fade.clamp(0.0, 100.0) / 100.0;
     // A frame or line box has no ornaments to fade: its overlapping outlines would each lose alpha and add back up.
-    let whole_frame = layout.style.starts_with("bevel") || layout.style.starts_with("lineBox");
-    if fade > 0.0 && !whole_frame {
+    if fade > 0.0 && !is_whole_frame(layout.style) {
         layout.apply_fade(&mut out, fade, canvas);
     }
     out

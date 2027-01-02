@@ -10,13 +10,17 @@ use photocraft_geom::Rect;
 
 use super::{FRAME_YELLOW, FrameLayout, FrameSpec, Prim, Rng, flower, leaf, shade, wave_off};
 
-/// The share of the canvas' shorter side that one step of Margin moves a frame or line box in from the edge.
-const MARGIN_SHARE: f32 = 17.0 / 300.0 / MEASURED_MARGIN;
-/// The Margin at which the box was measured, and the largest inset (Margin 100) as a share of the shorter side.
+/// The Margin at which the box was measured.
 const MEASURED_MARGIN: f32 = 14.0;
+/// The largest inset (at Margin 100) as a share of the shorter side.
 const MAX_INSET: f32 = 0.3;
-/// The share of the canvas' shorter side that one step of Size adds to a frame's width.
-const WIDTH_SHARE: f32 = 15.0 / 300.0 / 20.0;
+/// The share of the canvas' shorter side that one step of Margin moves a frame or line box in from the edge, up to
+/// [`MEASURED_MARGIN`].
+const MARGIN_SHARE: f32 = 17.0 / 300.0 / MEASURED_MARGIN;
+/// The Size at which the width was measured.
+const MEASURED_SIZE: f32 = 20.0;
+/// The share of the canvas' shorter side that one step of Size adds to a frame's width, up to [`MEASURED_SIZE`].
+const WIDTH_SHARE: f32 = 15.0 / 300.0 / MEASURED_SIZE;
 /// How dark a bevel's top and left sides are at its outer edge, as a share of the frame colour.
 const DARK: f32 = 0.5;
 /// How far a bevel's right and bottom sides go from the frame colour towards white, at the middle of the frame.
@@ -87,7 +91,16 @@ impl FrameBox {
         };
         let inset = (short * share).min(short * MAX_INSET);
         // The frame keeps half of the box free, so two corners never meet on a side.
-        let width = (short * WIDTH_SHARE * number(spec.size, 1.0, 100.0)).min(0.25 * (short - 2.0 * inset)).max(1.0);
+        // Size is linear up to the measured 20; from there it runs on to the widest frame the box allows at 100.
+        let cap = 0.25 * (short - 2.0 * inset);
+        let size = number(spec.size, 1.0, 100.0);
+        let at_measured = short * WIDTH_SHARE * MEASURED_SIZE;
+        let width = if size <= MEASURED_SIZE {
+            short * WIDTH_SHARE * size
+        } else {
+            at_measured + (cap - at_measured).max(0.0) * (size - MEASURED_SIZE) / (100.0 - MEASURED_SIZE)
+        };
+        let width = width.min(cap).max(1.0);
         Self {
             x0: canvas.x0 as f32 + inset,
             y0: canvas.y0 as f32 + inset,

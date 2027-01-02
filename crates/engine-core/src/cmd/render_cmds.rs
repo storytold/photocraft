@@ -295,7 +295,12 @@ fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let spec: FrameSpec = spec_from(m)?;
     let prims = render2::picture_frame(&spec, canvas(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
-    draw(s, "Picture Frame", p, prims, json!({ "frame": name }))
+    // Fade is accepted for every design; say so where it has nothing to act on (no row is greyed for it yet).
+    let mut result = json!({ "frame": name });
+    if spec.fade > 0.0 && render2::is_whole_frame(name) {
+        result["note"] = json!("Fade does not apply to bevelled frames and line boxes");
+    }
+    draw(s, "Picture Frame", p, prims, result)
 }
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -396,6 +401,14 @@ mod tests {
             // Invert changes a bevel and is off when left out.
             let bevel = run(json!({})).1;
             assert_eq!(bevel, run(json!({"invert": false})).1, "@{depth}");
+            // Fade does nothing on a bevel and the result says so; on an ornament design it does not.
+            let mut s = session(depth);
+            let faded = s.execute(PICTURE_FRAME, json!({"fade": 50})).unwrap();
+            assert_eq!(pixels(&s), bevel, "@{depth}");
+            assert!(faded["note"].as_str().is_some_and(|n| n.contains("Fade")), "{faded}");
+            assert!(s.execute("edit.undo", json!({})).is_ok());
+            let ornament = s.execute(PICTURE_FRAME, json!({"frame": "roses", "fade": 50})).unwrap();
+            assert!(ornament.get("note").is_none(), "{ornament}");
             assert_ne!(bevel, run(json!({"invert": true})).1, "@{depth}");
         }
         let mut s = session(8);
