@@ -2590,8 +2590,7 @@ impl Session {
                     st.channel_view.all_inks = true;
                 }
                 if ink_filter || crate::channel_cmds::ink_adjustment(id) {
-                    let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
-                    self.journal_inks_as_one_step(journal_mark, own_key, captured_background);
+                    self.journal_inks_as_one_step(journal_mark, &params, captured_background);
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
                     self.edit_state.fade = None;
                 }
@@ -2622,8 +2621,8 @@ impl Session {
     }
 
     /// A filter that ran on every ink is one step without a channel: played in another document it
-    /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
-    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool, captured_background: bool) {
+    /// finds the inks there, which may be fewer (#27246). `given`: the caller's parameters.
+    fn journal_inks_as_one_step(&mut self, mark: usize, given: &Value, captured_background: bool) {
         if self.journal.len() <= mark {
             return;
         }
@@ -2633,17 +2632,23 @@ impl Session {
             if captured_background {
                 object.remove("background");
             }
-            if own_key {
+            if given.get("coalesce").and_then(Value::as_str).is_none() {
                 object.remove("coalesce");
             }
+            // The last ink's own seed is not the caller's (#27303).
+            match given.get("seed") {
+                Some(seed) => object.insert("seed".into(), seed.clone()),
+                None => object.remove("seed"),
+            };
         }
         self.journal.truncate(mark);
         self.journal.push((id, params));
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
-        for &ink in inks {
+        for (nth, &ink) in inks.iter().enumerate() {
             let mut each = if params.is_object() { params.clone() } else { json!({}) };
+            crate::filters_ext::vary_ink_noise(id, nth, &mut each);
             each["target"] = json!({ "channel": ink });
             each["coalesce"] = json!(key);
             match self.dispatch(id, each, false)? {
@@ -3087,6 +3092,13 @@ fn panic_at(step: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "add_noise_multichannel_tests.rs"]
+mod add_noise_multichannel_tests;
+#[cfg(test)]
+#[path = "crystallize_multichannel_tests.rs"]
+mod crystallize_multichannel_tests;
 
 #[cfg(test)]
 #[path = "box_blur_multichannel_tests.rs"]

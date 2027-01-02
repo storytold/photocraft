@@ -37,10 +37,32 @@ fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
 /// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
-/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872). Other
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872),
+/// Add Noise (#27281), Diffuse (#29471), Extrude (#29801), Tiles (#32167) and Wind (#32459). Other
 /// seeded filters keep seed 0 as a seed.
-fn draws_new_pattern(id: &str) -> bool {
-    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+pub fn draws_new_pattern(id: &str) -> bool {
+    matches!(
+        id,
+        "filter.render.clouds"
+            | "filter.render.differenceClouds"
+            | "filter.pixelate.crystallize"
+            | "filter.pixelate.mezzotint"
+            | "filter.noise.addNoise"
+            | "filter.stylize.diffuse"
+            | "filter.stylize.extrude"
+            | "filter.stylize.tiles"
+            | "filter.stylize.wind"
+    )
+}
+
+/// Whether the settings `p` of a [`draws_new_pattern`] filter are random: Anisotropic Diffuse and Level-based Extrude
+/// give the same result on every run.
+fn has_random_settings(id: &str, p: &Value) -> bool {
+    match id {
+        "filter.stylize.diffuse" => s(p, "mode", "normal") != "anisotropic",
+        "filter.stylize.extrude" => s(p, "depthMode", "random") != "levelBased",
+        _ => true,
+    }
 }
 
 /// Draws the seed for a run on every ink of a Multichannel document, so that the inks share its pattern as the
@@ -56,6 +78,19 @@ pub(crate) fn share_pattern(id: &str, p: &mut Value) {
     if let Value::Object(m) = p {
         m.insert(DRAWN_SEED.into(), json!(shared));
     }
+}
+
+/// Gives ink `nth` of a Multichannel document its own Add Noise pattern, made from the run's one seed, as each channel
+/// of an RGB image has. Monochromatic keeps one pattern for all of them (#27303), as Crystallize does its cells (#27722).
+pub(crate) fn vary_ink_noise(id: &str, nth: usize, p: &mut Value) {
+    if id != "filter.noise.addNoise" || b(p, "monochromatic", false) {
+        return;
+    }
+    // The seed as Add Noise reads it, so the first ink looks the same alone as in a run on all of them.
+    let run = Some(crate::filters::seed(p)).filter(|seed| *seed != 0).or_else(|| drawn_seed(p)).unwrap_or(0);
+    // Seed 0 would draw a new pattern.
+    let own = run.wrapping_add((nth as u32).wrapping_mul(0x9E37_79B9)).max(1);
+    p["seed"] = json!(own);
 }
 
 /// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
@@ -76,11 +111,11 @@ pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
     if !draws_new_pattern(id) {
         return;
     }
-    let explicit = seed(p) != 0;
+    let draw = seed(p) == 0 && has_random_settings(id, p);
     let drawn = drawn_seed(p);
     if let Value::Object(m) = p {
         m.remove(DRAWN_SEED);
-        if !explicit {
+        if draw {
             m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
         }
     }

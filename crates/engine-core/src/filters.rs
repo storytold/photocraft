@@ -44,7 +44,7 @@ fn b(p: &Value, k: &str, d: bool) -> bool {
 fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
     p.get(k).and_then(Value::as_str).unwrap_or(d)
 }
-fn seed(p: &Value) -> u32 {
+pub(crate) fn seed(p: &Value) -> u32 {
     // New calls accept the entire documented u32 range; keep legacy record decoding otherwise.
     p.get("seed").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or_else(|| i(p, "seed", 0) as u32)
 }
