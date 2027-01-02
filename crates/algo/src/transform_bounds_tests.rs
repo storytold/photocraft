@@ -314,3 +314,16 @@ fn a_thin_line_keeps_its_width_as_alpha_wherever_it_falls_and_a_tiny_scale_does_
         assert!(warp_surface(&src, line, &tiny, interp).is_ok(), "{interp:?}");
     }
 }
+
+/// #34372: a sheared thin box maps its destination pixels to slanted source footprints, so the
+/// axis-preserving coverage share must not erase the line.
+#[test]
+fn a_sheared_thin_line_keeps_nonzero_alpha() {
+    let line = Rect::new(101, 75, 102, 225);
+    let mut src = Surface::new(PixelFormat::RGBA8);
+    src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
+    let h = Homography([0.02, 0.0, 99.459, 100.0, 1.0, -10100.0, 0.0, 0.0, 1.0]);
+    let warped = warp_surface(&src, line, &h, Interp::Bilinear).unwrap();
+    let alpha = warped.sample_channel(101, 200, 3);
+    assert!(alpha > 0.0, "the sheared thin line vanished: {alpha}");
+}

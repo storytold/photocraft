@@ -168,6 +168,15 @@ fn axis_scales(h: &Homography, r: Rect) -> Option<(f64, f64)> {
     (still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1) && m[6] == 0.0 && m[7] == 0.0).then(|| (whole(m[0].abs()), whole(m[4].abs())))
 }
 
+/// Whether `h` keeps the axes of `r` without skew: a scale, flip, half turn or quarter turn, with
+/// no projective term. Rounding leaves a trace of rotation in a quarter turn; it counts only by
+/// how far it moves the pixels of `r`.
+fn axis_keeping(h: &Homography, r: Rect) -> bool {
+    let Some(Homography(m)) = normalized(h) else { return false };
+    let still = |v: f64, a: i32, b: i32| v.abs() * f64::from(a).abs().max(f64::from(b).abs()) < 1e-4;
+    m[6] == 0.0 && m[7] == 0.0 && ((still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1)) || (still(m[0], r.x0, r.x1) && still(m[4], r.y0, r.y1)))
+}
+
 /// The scale to reduce the source's x and y axes by before an affine `h` samples it, 1 for one that
 /// doesn't shrink; `None` for a perspective map, whose scale changes over `r`. `one` is `h`'s
 /// single scale √|det J|, which a uniform scale, turned or not, keeps for both axes.
@@ -1222,6 +1231,9 @@ fn warp(
     // A box that rounds to no pixel may hold no pixel centre: the sampler below then reaches as far
     // as its coverage does (#34372).
     let thin = side.is_some() && crop_method.is_none() && rounded.is_some_and(|b| b.is_empty());
+    // The interval-product coverage below is exact only when the footprint stays a rectangle in
+    // source space, i.e. the map keeps the axes. A sheared thin map keeps the previous coverage.
+    let thin_axis_keeping = thin && axis_keeping(&h, src_rect);
     // A source straddling the horizon draws only its front side: the inverse w at a pixel has the
     // sign of the forward w at the source point it samples, and the other side would show as a
     // mirrored copy wrapped round infinity (#4863).
@@ -1428,7 +1440,7 @@ fn warp(
                     // Canvas-aware Keys weights include interior transparency, so their coverage uses
                     // only the outer edge. Other direct samplers retain their content-edge coverage.
                     let (uc, vc) = (u + 0.5, v + 0.5);
-                    let (cu, cv) = if thin {
+                    let (cu, cv) = if thin_axis_keeping {
                         // A box that rounds to no pixel: the destination pixel's footprint may hold
                         // the whole source, so the coverage is the part of the footprint the source
                         // fills, whatever the placement.
