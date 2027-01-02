@@ -72,18 +72,17 @@ enum StatusEvent {
     CancelJob,
 }
 
-/// Retain the shell status slot when an arrangement shows multiple docked document groups.
-pub(crate) fn uses_shell_slot(app: &PhotocraftApp) -> bool {
-    let windows = &app.ui.document_windows;
-    let count = windows.docked.len();
-    count >= 2 && windows.arrangement.is_some_and(|layout| layout.group_count(count).is_some())
+/// Whether the main window shows a status bar: Window › Status Bar is on and the screen mode shows one.
+pub(crate) fn shown(app: &PhotocraftApp) -> bool {
+    app.ui.panels.status_bar && app.ui.view.shows_status_bar()
 }
 
-/// Lay out the single status bar at the bottom of the dock's document area.
+/// Lay out the single status bar at the bottom of the dock's document area. Arranged panes have bars of their own
+/// ([`pane_status`]).
 pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let normal_body = env.get::<ShellEntry>().0.is_some_and(|shell| shell.body_mode() == BodyMode::Normal);
-    if !normal_body || !app.ui.panels.status_bar || app.home_screen_up() || uses_shell_slot(app) {
+    if !normal_body || !shown(app) || app.home_screen_up() || crate::canvas::document_area::panes_show(app) {
         return;
     }
     let label = env.words::<ShellWords>().status.clone();
@@ -116,6 +115,16 @@ fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
     ui.expand_to_include_rect(region.rect);
 }
 
+/// The document a status bar reads: its values, size, file size and zoom.
+struct Readout {
+    /// The document whose values these are, and whose status bar item the bar shows and sets (#27867).
+    doc: Option<photocraft_doc::DocId>,
+    values: StatusValues,
+    document: Option<Size>,
+    file_size: Option<u64>,
+    zoom: Option<f64>,
+}
+
 /// The status bar: the zoom readout of the active document and the latest status
 /// message, and at the far end the render-path note, the background redraw and the background jobs' progress with
 /// Cancel (#210). The surrounding region replays while its version holds. The body and the trailing group each
@@ -123,9 +132,7 @@ fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
 /// It fills the pane's height and centres its content there, where a memoized view around it
 /// would be moved down onto the slot row's line and clipped at the window's bottom edge.
 pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let job = crate::jobs_ui::status_job(app);
     let values = chrome_ui::status_values(app);
-    let item = chrome_ui::status_item(&app.ui.chrome);
     let active = app.session.active();
     let document = active.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
     let file_size = active.and_then(|st| app.document_file_size(st));
@@ -135,6 +142,20 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx))
         .map(|overview| overview.original().zoom)
         .or_else(|| crate::canvas::active_view(app).map(|view| view.zoom));
+    let doc = active.map(|st| st.doc.id);
+    if let Some(zoom) = readout_bar(app, ui, &Readout { doc, values, document, file_size, zoom })
+        && let Some(i) = app.session.active_index()
+    {
+        let ppp = app.canvas_ppp();
+        app.ui.views[i].set_zoom(zoom, ppp);
+    }
+}
+
+/// The bar of [`status_bar`] over `readout`. Returns the zoom its field set.
+fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout) -> Option<f64> {
+    let job = crate::jobs_ui::status_job(app);
+    let active = readout.doc;
+    let item = chrome_ui::status_item(&app.ui.chrome, active);
     let message =
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)
@@ -155,7 +176,15 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
         })
         .show(ui, |ui, _| {
-            let props = StatusProps { values: values.clone(), item, document, file_size, zoom, message: message.clone(), out: Outbox::new(&mut body_sent) };
+            let props = StatusProps {
+                values: readout.values.clone(),
+                item,
+                document: readout.document,
+                file_size: readout.file_size,
+                zoom: readout.zoom,
+                message: message.clone(),
+                out: Outbox::new(&mut body_sent),
+            };
             let _ = MemoView::new("status-bar", props, body_view).show(ui);
         });
     let (mut picked, mut edited, mut invalid_zoom, mut cancelled) = (None, None, None, false);
@@ -168,18 +197,51 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     if let Some(picked) = picked {
-        chrome_ui::set_status_item(&mut app.ui.chrome, picked);
-    }
-    if let Some(zoom) = edited
-        && let Some(i) = app.session.active_index()
-    {
-        let ppp = app.canvas_ppp();
-        app.ui.views[i].set_zoom(zoom, ppp);
+        chrome_ui::set_status_item(&mut app.ui.chrome, active, picked);
     }
     if cancelled && let Some((id, _)) = &job {
         crate::jobs_ui::cancel(app, *id);
     }
     chrome_ui::zoom_alert(app, invalid_zoom);
+    edited
+}
+
+/// The status bar of an arranged pane, over all of `rect` (#28304): the readout of the document of `host`, as a floating
+/// window's ([`document_window_status`]), and with `window_info` also what [`status_bar`] shows beside its readout.
+/// Returns a view the zoom field set.
+pub(crate) fn pane_status(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    host: crate::canvas::CanvasHost,
+    view: Option<CanvasView>,
+    window_info: bool,
+) -> Option<CanvasView> {
+    let label = Env::of(ui).words::<ShellWords>().status.clone();
+    // In a bottom pane the bar takes the pane's height; on its own it is taller than the row and cut off by it.
+    let pane = ShellPane::new("pane_status").edge(PaneEdge::Bottom).at(rect);
+    let mut edited = None;
+    ShellRegion::chrome(pane).label(label).show(ui, |ui, _| {
+        if !window_info {
+            edited = document_window_status(app, ui, host, view);
+            return;
+        }
+        let document = app.session.documents().get(host.idx);
+        let readout = Readout {
+            doc: document.map(|st| st.doc.id),
+            values: chrome_ui::status_values_of(app, host.idx),
+            document: document.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64)),
+            file_size: document.and_then(|st| app.document_file_size(st)),
+            zoom: view.map(|view| crate::canvas::tools::floating_status_zoom(app, host, view.zoom)),
+        };
+        if let Some(zoom) = readout_bar(app, ui, &readout)
+            && let Some(mut zoomed) = view
+        {
+            zoomed.zoom = zoom;
+            edited = Some(zoomed);
+        }
+    });
+    edited
 }
 
 /// The status bar's trailing group, in a row of its own centred down the bar's height, so its members stand on the
@@ -249,8 +311,8 @@ fn file_size_readout(ui: &mut egui::Ui, item: StatusItem, bytes: Option<u64>) {
     }
 }
 
-/// The status bar of a floating document window: the readout of its own document `doc` (the zoom field, then the item
-/// picked in the main status bar's menu, which picking here changes too), as the reference application's floating
+/// The status bar of a floating document window: the readout of its own document `doc` (the zoom field, then that
+/// document's item, which the main status bar shows too while it is active, #27867), as the reference application's floating
 /// document windows have along their bottom (#16415). `view` is the window's canvas as its last pass showed it; a window
 /// not shown yet has an empty bar. Returns a view the zoom field set.
 pub(crate) fn document_window_status(
@@ -261,7 +323,8 @@ pub(crate) fn document_window_status(
 ) -> Option<CanvasView> {
     let doc = host.idx;
     let values = chrome_ui::status_values_of(app, doc);
-    let item = chrome_ui::status_item(&app.ui.chrome);
+    let id = app.session.documents().get(doc).map(|st| st.doc.id);
+    let item = chrome_ui::status_item(&app.ui.chrome, id);
     let document = app.session.documents().get(doc);
     let size = document.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
     let file_size = document.and_then(|st| app.document_file_size(st));
@@ -281,7 +344,7 @@ pub(crate) fn document_window_status(
         }
     });
     if let Some(picked) = picked {
-        chrome_ui::set_status_item(&mut app.ui.chrome, picked);
+        chrome_ui::set_status_item(&mut app.ui.chrome, id, picked);
     }
     chrome_ui::zoom_alert(app, invalid_zoom);
     edited

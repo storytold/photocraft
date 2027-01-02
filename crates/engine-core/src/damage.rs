@@ -48,7 +48,7 @@ fn surface_damage(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface
 }
 
 /// Whether two surfaces hold identical pixels (see [`surface_damage`]).
-fn surfaces_equal(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface) -> bool {
+pub(crate) fn surfaces_equal(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface) -> bool {
     surface_damage(a, b) == Some(Rect::EMPTY)
 }
 
@@ -237,6 +237,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         channels,
         guides: _,
         ruler_origin: _,
+        artboard_origin: _,
         selection: _,
         metadata: _,
         global_light,
@@ -255,6 +256,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         duotone,
         layer_comps: _,
         last_applied_comp: _,
+        layout_comp: _,
         last_document_state: _,
         measurement: _,
         notes: _,
@@ -263,7 +265,13 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         variables: _,
         timeline: _,
         file_encoding: _,
+        content_credentials: _,
         from_artboard,
+        first_ids: _,
+        // Only the menu's label: nothing composited.
+        effects_hidden: _,
+        // Session bookkeeping; the canvas size is compared above.
+        canvas_state: _,
     } = a;
     *size == b.size
         && resolution_dpi.to_bits() == b.resolution_dpi.to_bits()
@@ -379,6 +387,32 @@ fn video_frames_equal(a: &VideoData, b: &VideoData) -> bool {
         }
 }
 
+/// Whether every video layer of `a` holds the same frames as the one of `b` at the same place
+/// (painted and original, by tile pointer). `VideoData`'s own equality only compares the shape of
+/// the stacks, so a step that changes frames behind an unchanged display needs this on top of
+/// `Document`'s equality. Conservative (`false`) when the layer trees differ or past a nesting
+/// depth no real document reaches.
+pub(crate) fn same_video_frames(a: &Document, b: &Document) -> bool {
+    fn walk(xs: &[Layer], ys: &[Layer], depth: usize) -> bool {
+        depth < 256
+            && xs.len() == ys.len()
+            && xs.iter().zip(ys).all(|(x, y)| {
+                let video = match (&x.video, &y.video) {
+                    (None, None) => true,
+                    (Some(vx), Some(vy)) => video_frames_equal(vx, vy),
+                    _ => false,
+                };
+                video
+                    && match (x.children(), y.children()) {
+                        (Some(xc), Some(yc)) => walk(xc, yc, depth + 1),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+    }
+    walk(&a.layers, &b.layers, 0)
+}
+
 /// Whether `a` and `b` differ at most in their selection (#6865): a selection step, which must
 /// not mark a clean document modified. Pixels compare by tile pointer (as in [`same_pixels`],
 /// plus every frame of a video layer, whose own equality is shallow); every other field compares
@@ -398,6 +432,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         channels: _,
         guides,
         ruler_origin,
+        artboard_origin,
         selection: _,
         metadata,
         global_light: _,
@@ -416,6 +451,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         duotone: _,
         layer_comps,
         last_applied_comp,
+        layout_comp,
         last_document_state,
         measurement,
         notes,
@@ -424,17 +460,24 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         variables,
         timeline,
         file_encoding,
+        content_credentials,
         // Compared with the pixels it changes.
         from_artboard: _,
+        first_ids,
+        effects_hidden,
+        // Session bookkeeping, not content.
+        canvas_state: _,
     } = a;
     // The ignored fields above are the pixel ones `pixels_equal_with` already compares.
     pixels_equal_with(a, b, video_frames_equal)
         && *id == b.id
         && *name == b.name
         && *gray_before_linear == b.gray_before_linear
+        && *effects_hidden == b.effects_hidden
         && *layers == b.layers
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin
+        && *artboard_origin == b.artboard_origin
         && *metadata == b.metadata
         && *paths == b.paths
         && *work_path == b.work_path
@@ -442,6 +485,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *quick_mask_unselected == b.quick_mask_unselected
         && *layer_comps == b.layer_comps
         && *last_applied_comp == b.last_applied_comp
+        && *layout_comp == b.layout_comp
         && *last_document_state == b.last_document_state
         && *measurement == b.measurement
         && *notes == b.notes
@@ -450,6 +494,8 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *variables == b.variables
         && *timeline == b.timeline
         && *file_encoding == b.file_encoding
+        && *first_ids == b.first_ids
+        && *content_credentials == b.content_credentials
 }
 
 /// Pixels a single history step can have changed between `a` and `b` (the documents on either
@@ -662,8 +708,14 @@ fn layer_damage(a: &Document, b: &Document) -> Option<Rect> {
     if !walk(&a.layers, &b.layers, (&[], &[]), Around { reach: 0, spans_frame: false }, a, b, &mut out) {
         return None;
     }
-    // A Clarity and Dehaze layer shows an edit beneath it up to its reach beyond the edit.
-    let spatial = photocraft_compose::spatial_reach_in(&a.layers).max(photocraft_compose::spatial_reach_in(&b.layers));
+    // A layer that reads other pixels (Clarity and Dehaze, Light) shows an edit beneath it up to its
+    // reach beyond the edit. One whose own mask was painted has the same input as before.
+    let first = a.layers.iter().zip(&b.layers).position(|(x, y)| x != y).unwrap_or(a.layers.len().min(b.layers.len()));
+    let own_edit =
+        |x: &Layer, y: &Layer| x.id == y.id && matches!((&x.content, &y.content), (LayerContent::Adjustment(p), LayerContent::Adjustment(q)) if p == q);
+    let from = first + usize::from(a.layers.get(first).zip(b.layers.get(first)).is_some_and(|(x, y)| own_edit(x, y)));
+    let reach = |d: &Document| photocraft_compose::spatial_reach_in(d.layers.get(from..).unwrap_or_default());
+    let spatial = reach(a).max(reach(b));
     if spatial > 0 && !out.is_empty() {
         out = out.inflate(spatial).intersect(&a.bounds().union(&b.bounds()));
     }
@@ -735,6 +787,19 @@ pub(crate) fn hint_misses(before: &Document, after: &Document, hint: Rect) -> us
 /// layer over a hidden base, and everything inside a hidden group): a change there shows nowhere,
 /// and growing by a hidden layer's effects widened every dab elsewhere.
 pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
+    grow_spatial(doc, grow_by_effects(doc, hint))
+}
+
+/// `damage`, on whichever of `doc`'s layers, grown by what the spatial adjustment layers (Clarity
+/// and Dehaze, Light) can carry it. [`step_damage`] has grown by those the change passes through.
+pub(crate) fn grow_spatial(doc: &Document, damage: Rect) -> Rect {
+    if damage.is_empty() { damage } else { damage.inflate(photocraft_compose::spatial_reach_in(&doc.layers)) }
+}
+
+/// [`grow_hint`] without the spatial adjustment layers, for damage that already covers their reach
+/// ([`crate::DocState::last_damage`]): growing it again redrew the whole canvas for a dab into a
+/// Light layer's mask.
+pub(crate) fn grow_by_effects(doc: &Document, hint: Rect) -> Rect {
     fn walk(layers: &[Layer], reach: i32, hint: Rect, out: &mut Rect) {
         let mut base_visible = true;
         for l in layers {
@@ -758,8 +823,6 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
             return hint.union(&doc.bounds());
         }
         walk(&doc.layers, 0, hint, &mut out);
-        // Spatial adjustment layers (Clarity and Dehaze) show a change beneath them that far out.
-        out = out.inflate(photocraft_compose::spatial_reach_in(&doc.layers));
     }
     out
 }
@@ -886,12 +949,15 @@ pub(crate) fn small_change_pct(a: &Document, b: &Document) -> Option<u64> {
     (pct < 25).then_some(pct)
 }
 
-/// Content bounds of a layer's pixels as stored (type and shape layers: their cached render), or
-/// the union of a group's children. Fill and adjustment layers have none. Cheap: Layers list,
-/// artboards, copy and slices call it for every layer.
+/// Bounds of a layer's pixels: those of a pixel layer with any opacity, as the transform box measures
+/// them (the Eraser and some files leave a colour in clear pixels, #27071), or the stored content of a
+/// type or shape layer's cached render, or the union of a group's children. Fill and adjustment layers
+/// have none, nor has a pixel layer that shows nothing. Cheap: the tile scans are cached, as the
+/// Layers list, artboards and copy call it for every layer.
 pub fn layer_bounds(l: &Layer) -> Option<Rect> {
     let r = match &l.content {
         LayerContent::Group(g) => g.children.iter().filter_map(layer_bounds).fold(Rect::EMPTY, |a, b| a.union(&b)),
+        LayerContent::Raster(s) => photocraft_compose::bounds::painted_bounds(s),
         _ => l.surface().map(|s| s.content_bounds()).unwrap_or(Rect::EMPTY),
     };
     (!r.is_empty()).then_some(r)

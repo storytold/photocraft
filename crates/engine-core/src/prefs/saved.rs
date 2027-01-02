@@ -277,7 +277,8 @@ pub trait SavedPrefsExt {
     /// [`Self::set_saved_prefs`]. The returned list names the values both left at their
     /// defaults. Only text that isn't a JSON object fails as a whole.
     fn load_prefs_json(&mut self, s: &str) -> std::result::Result<Vec<InvalidPref>, String>;
-    /// Everything the settings file holds, as the session has it now.
+    /// Everything the settings file holds, as the session has it now, except that a Memory Usage the
+    /// load converted stays as the file had it until it is changed or reset.
     fn saved_prefs(&self) -> SavedPrefs;
     /// Takes `saved` as the session's preferences, colour settings and presets, from either source
     /// (the settings file, or an older `preferences.json` through [`parse_prefs_json`]), and
@@ -292,7 +293,9 @@ impl SavedPrefsExt for Session {
     }
 
     fn prefs_value(&self) -> Value {
-        let mut v = self.prefs().to_json();
+        let mut prefs = self.prefs().clone();
+        self.prefs.keep_stored_memory(&mut prefs.performance);
+        let mut v = prefs.to_json();
         if let Value::Object(m) = &mut v {
             m.insert("colorSettings".into(), serde_json::to_value(&self.color().settings).unwrap_or(Value::Null));
             m.insert("version".into(), json!(PREFS_VERSION));
@@ -314,16 +317,23 @@ impl SavedPrefsExt for Session {
         // them from the file, never finds them equal and every launch rewrites the file.
         let mut presets = self.presets().to_saved_json(self);
         strip_nulls(&mut presets);
-        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets }
+        let mut prefs = self.prefs().clone();
+        self.prefs.keep_stored_memory(&mut prefs.performance);
+        SavedPrefs { prefs, color_settings: self.color().settings.clone(), presets }
     }
 
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {
         let SavedPrefs { mut prefs, color_settings, presets } = saved;
         let mut invalid = Vec::new();
+        // The retired read-only mode becomes Ignore, preserving the user's opt-out from automatic writes.
+        let raw = &mut prefs.raw_defaults;
+        raw.set_ignore_sidecars(raw.ignore_xmp_sidecars || !raw.write_xmp_sidecars);
         // An Effect Cache the field no longer accepts (above the 32-bit cap, saved before the cap
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
+        let stored_performance = prefs.performance.clone();
+        prefs.performance.adopt_memory_percent(crate::memory::reachable_memory());
         prefs.global_light = super::normalize_global_light(prefs.global_light);
         // Open Recent slots change with the file list. Old bindings must not reserve keys,
         // even after switching to a saved shortcut set.
@@ -334,7 +344,8 @@ impl SavedPrefsExt for Session {
             alternates.retain(|id, _| !id.starts_with("file.openRecent."));
         }
         invalid.extend(settle_tool_keys(&mut prefs));
-        self.color_mut().settings = color_settings;
+        // Also a merge of another window's save: documents that are open keep their proof profile.
+        crate::color_cmds::replace_settings(self, color_settings);
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
         // Color Settings edit: reset it like an unreadable value.
         let gain = self.color().settings.spot_dot_gain;
@@ -359,6 +370,7 @@ impl SavedPrefsExt for Session {
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
         self.prefs.edit(|p| *p = prefs);
+        self.prefs.loaded_memory(&stored_performance);
         self.load_saved_presets_json(presets);
         self.apply_prefs();
         invalid
@@ -418,10 +430,19 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     let mut candidate = Candidate::of(s);
     let color_changed = stage_pref(s, &mut candidate, path, value, validate_color)?;
     if color_changed {
-        s.color_mut().settings = candidate.color;
+        crate::color_cmds::replace_settings(s, candidate.color);
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     Ok(color_changed)
+}
+
+/// Refuses `next` when it changes the deleted workspaces of `current`. The live list is the shell's, and a deletion is
+/// judged as its own command: a write by `prefs.set` or `prefs.reset` would skip both.
+pub(super) fn keeps_deleted_workspaces(current: &Preferences, next: &Preferences) -> std::result::Result<(), String> {
+    if next.deleted_workspaces == current.deleted_workspaces {
+        return Ok(());
+    }
+    Err("`deletedWorkspaces` is read-only: use `window.workspace.deleteWorkspace` and `workspace.restoreDefaults`".into())
 }
 
 /// [`set_pref`] on `candidate` instead of the session, which it only reads.
@@ -474,6 +495,7 @@ pub(super) fn stage_pref(s: &Session, candidate: &mut Candidate, path: &str, val
     } else {
         next.set_inner(path, value, true)?;
     }
+    keeps_deleted_workspaces(&candidate.prefs, &next)?;
     if next.actions.create_single_history_state != candidate.prefs.actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
         return Err("cannot change action history settings during playback".into());
     }
