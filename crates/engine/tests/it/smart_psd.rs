@@ -13,7 +13,7 @@ use serde_json::json;
 const W: i32 = 96;
 const H: i32 = 64;
 
-fn session(depth: u64) -> Session {
+pub(crate) fn session(depth: u64) -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": W, "height": H, "depth": depth})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -35,7 +35,7 @@ fn session(depth: u64) -> Session {
     s
 }
 
-fn smart(doc: &Document) -> (u64, SmartObject) {
+pub(crate) fn smart(doc: &Document) -> (u64, SmartObject) {
     doc.walk()
         .into_iter()
         .find_map(|(_, _, l)| match &l.content {
@@ -125,7 +125,9 @@ fn smart_objects_and_filters_survive_psd() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 64})).unwrap();
         s.execute("filter.noise.addNoise", json!({"amount": 20, "seed": 3, "distribution": "gaussian"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": "screen"})).unwrap();
+        // RGB 32-bit documents refuse Screen (#26619).
+        let blend = if depth == 32 { "multiply" } else { "screen" };
+        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": blend})).unwrap();
         s.execute("filter.stylize.emboss", json!({"angle": 120, "height": 2, "amount": 80})).unwrap();
         s.execute("layer.smartFilter.setVisible", json!({"index": 2, "visible": false})).unwrap();
         let id = s.active().unwrap().active_layer.unwrap().0;
@@ -153,6 +155,8 @@ fn smart_objects_and_filters_survive_psd() {
             }
         }
         assert_eq!(after.filters_enabled, before.filters_enabled);
+        assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+        assert_eq!(after.drawn_interpolation, before.drawn_interpolation, "depth {depth}: drawing method");
         // The filter mask covers the same pixels (PSD extends it with white past its bounds).
         let (ma, mb) = (after.filter_mask.as_ref().unwrap(), before.filter_mask.as_ref().unwrap());
         assert_eq!((ma.enabled, ma.linked), (mb.enabled, mb.linked));
@@ -696,6 +700,8 @@ fn cs2_plld_only_smart_object_opens_its_contents() {
     for (a, b) in after.transform.m.iter().zip(before.transform.m) {
         assert!((a - b).abs() < 1e-9, "transform {:?} vs {:?}", after.transform, before.transform);
     }
+    assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+    assert_eq!(after.drawn_interpolation, before.drawn_interpolation);
     let (name, src) = photocraft_engine::smart_cmds::contents_of(&back, photocraft_doc::LayerId(bid)).expect("the contents are available");
     let inner = decode_source(&name, &src).unwrap();
     assert_eq!((inner.size, inner.layers.len()), (nested.size, nested.layers.len()));
@@ -887,7 +893,7 @@ fn hue_saturation_smart_filter_survives_psd_and_re_renders() {
 /// `doc` saved as PSD with each placed layer's stored size (`Sz  ` in `SoLd`) set to `k` times its
 /// contents' pixel size, its corners and pixels kept: the file frames the same art in the same
 /// place, by a stored size that isn't the contents' pixel size.
-fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
+pub(crate) fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
     use craft_psd::descriptor::{Descriptor, Id, Value, VersionedDescriptor};
     let out = photocraft_io::export(doc, "psd", &Default::default()).unwrap();
     let mut file = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
@@ -912,7 +918,7 @@ fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
 }
 
 /// The visible pixels' box of smart object `id`.
-fn shown(doc: &Document, id: u64) -> Rect {
+pub(crate) fn shown(doc: &Document, id: u64) -> Rect {
     match &doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
         LayerContent::Smart(sm) => sm.cache.as_ref().expect("rendered").content_bounds(),
         _ => panic!("not a smart object"),
@@ -920,7 +926,7 @@ fn shown(doc: &Document, id: u64) -> Rect {
 }
 
 /// Every edge of `got` within a pixel of `want`'s.
-fn same_frame(got: Rect, want: Rect) -> bool {
+pub(crate) fn same_frame(got: Rect, want: Rect) -> bool {
     [(got.x0, want.x0), (got.y0, want.y0), (got.x1, want.x1), (got.y1, want.y1)].iter().all(|(a, b)| (a - b).abs() <= 1)
 }
 
@@ -1223,6 +1229,76 @@ fn convert_to_layers_restates_nested_psd_placed_layer_when_embedding() {
         after_scale.width(),
         after_scale.height()
     );
+}
+
+/// Convert to Layers restates a nested PSD placed layer through `restate_units`, so an imported
+/// Puppet Warp mesh that matched the placement before embedding keeps matching afterwards (without
+/// changing its document-space vertices), while a later real transform still invalidates it.
+#[test]
+fn convert_to_layers_preserves_nested_puppet_mesh_placement_when_embedding() {
+    let mut inner = session(8);
+    inner.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let inner_id = inner.active().unwrap().active_layer.unwrap().0;
+    inner.execute("edit.transform", json!({"layer": inner_id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
+    let inner_psd = with_stored_size_scaled(&inner.active().unwrap().doc, 2.0);
+    let mut inner_doc = photocraft_io::import("inner.psd", &inner_psd).unwrap().document;
+    let (inner_bid, _) = smart(&inner_doc);
+    let pins = json!([{"src": [30, 25], "dst": [36, 29]}]);
+    let verts = json!([[8.0, 8.0], [62.0, 8.0], [62.0, 42.0], [8.0, 42.0]]);
+    let deformed = json!([[8.0, 8.0], [64.0, 9.0], [62.0, 42.0], [8.0, 42.0]]);
+    let was = {
+        let LayerContent::Smart(sm) = &mut inner_doc.layer_mut(photocraft_doc::LayerId(inner_bid)).unwrap().content else { panic!("smart") };
+        let placement = sm.placement_json();
+        let mesh = json!({"pins": pins, "verts": verts, "deformed": deformed, "tris": [[0, 1, 2], [0, 2, 3]], "placement": placement});
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: "layer.smartObjects.puppetWarp".into(),
+            params: json!({"pins": pins, "interpolation": "bilinear", "mesh": mesh}),
+            blend: photocraft_doc::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        placement
+    };
+    let inner_pcraft = photocraft_io::export(&inner_doc, "pcraft", &Default::default()).unwrap().bytes;
+
+    // Place the `.pcraft` contents at identity so only `embed_nested`'s units-only restatement moves the nested layer.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": W, "height": H})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[1.0, 1.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let outer_id = s.active().unwrap().active_layer.unwrap();
+    photocraft_engine::smart_cmds::replace_contents_bytes(&mut s, outer_id, "inner.pcraft", inner_pcraft).unwrap();
+
+    s.execute("layer.smartObjects.convertToLayers", json!({"layer": outer_id.0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let (nested_id, nested_sm) = smart(doc);
+    assert!(nested_sm.psd_raw.is_none(), "embed_nested detached the nested PSD record");
+    assert!(matches!(nested_sm.source, SmartSource::Embedded { .. }), "embed_nested embedded the nested source");
+    assert_ne!(nested_sm.placement_json(), was, "embed_nested restated the nested placement");
+    assert_eq!(nested_sm.smart_filters[0].params["mesh"]["placement"], nested_sm.placement_json(), "mesh placement follows restatement");
+    assert_eq!(nested_sm.smart_filters[0].params["mesh"]["verts"], verts, "document-space vertices are unchanged");
+    assert_eq!(nested_sm.smart_filters[0].params["mesh"]["deformed"], deformed, "deformed vertices are unchanged");
+    let kept = photocraft_engine::commands::distort_cmds::placed_puppet_params("layer.smartObjects.puppetWarp", &nested_sm.smart_filters[0].params, &nested_sm);
+    assert!(kept.get("mesh").is_some(), "stored mesh remains valid after units-only restatement");
+
+    let mut nested = doc.layer(photocraft_doc::LayerId(nested_id)).unwrap().clone();
+    assert!(refresh_layer(doc, &mut nested).unwrap());
+    let LayerContent::Smart(refreshed) = &nested.content else { panic!("smart") };
+    let after_refresh =
+        photocraft_engine::commands::distort_cmds::placed_puppet_params("layer.smartObjects.puppetWarp", &refreshed.smart_filters[0].params, refreshed);
+    assert!(after_refresh.get("mesh").is_some(), "stored mesh remains valid across refresh");
+
+    // A later actual transform still invalidates the stored mesh.
+    s.execute("edit.transform", json!({"layer": nested_id, "matrix": [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]})).unwrap();
+    let (_, moved_sm) = smart(&s.active().unwrap().doc);
+    let invalidated =
+        photocraft_engine::commands::distort_cmds::placed_puppet_params("layer.smartObjects.puppetWarp", &moved_sm.smart_filters[0].params, &moved_sm);
+    assert!(invalidated.get("mesh").is_none(), "a later transform invalidates the stored mesh");
 }
 
 /// #10518: a PSD opened in a fresh session with an original smart object ("Design") and two

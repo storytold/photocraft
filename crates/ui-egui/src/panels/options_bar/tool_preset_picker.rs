@@ -22,7 +22,7 @@
 //! The view only draws and reports [`PickerEvent`]s; the options bar applies them through the panel's paths
 //! (`tool.presets.select`, and the panel menu's own commands for the gear, New and the row menu).
 
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::cell::{Cell, RefCell};
 
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{IconId, Selection, SelectionChange};
@@ -32,23 +32,29 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{Anchor, Place, ResizeEdges};
 use craft::ui::contract::{Bind, Entry, MemoProps, Outcome as _, Props as _, SaveKey, Show as _, ShowContainer as _, SizeLimits, Trigger, clicked};
 use craft::ui::layout_components::Stack;
+use craft::ui::list::{ListRow, ThumbSize};
 use craft::ui::menu::Menu;
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetOutput, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::popover::Popover;
 use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::CloseReason;
+use craft::ui::style::StyleCx;
 
 use crate::PhotocraftApp;
 use crate::panels::preset_browser::{
-    PresetKey, ToolPresetsCommand, tool_preset_picker_row_items, tool_preset_picker_row_run, tool_preset_rows, tool_presets_menu_entries, tool_presets_run,
+    PresetKey, ToolPresetsCommand, report_stale_tool_preset, tool_preset_row_items, tool_preset_row_run, tool_preset_rows, tool_presets_menu_entries,
+    tool_presets_run,
 };
 use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only, tool_presets};
 
-/// The rows the list shows before the user first resizes the picker, and keeps room for at the least (#19788).
+/// The most rows the list is sized for before the user first resizes the picker, and the room it asks for at the least
+/// (#19788). It scrolls in the room the picker's size leaves it.
 const ROWS: u16 = 6;
 
 /// The picker's size until the user resizes it, and the least it may be resized to, in points: the reference
-/// application's measured default (#19786). A list whose least rows need more room makes it that much larger.
+/// application's measured default (#19786). A list that needs more room scrolls.
 // design: allow[literal-size/vec2](the tool preset picker's measured default and least size in points)
 const DEFAULT_SIZE: egui::Vec2 = egui::vec2(267.0, 169.0);
 
@@ -64,6 +70,8 @@ pub(super) struct PickerProps {
     only: bool,
     /// The presets listed, as (name, tool name).
     presets: Vec<(String, String)>,
+    /// [`tool_presets::rows_changes`] at render time.
+    changes: u64,
     /// The selected tool preset, which the list highlights.
     selected: Option<String>,
     /// The gear menu's rows: the Tool Presets panel menu's, with its enabled and checked states (#16797).
@@ -84,6 +92,8 @@ impl PickerProps {
             open: app.ui.tool_preset_picker,
             only: current_tool_only(app),
             presets: if app.ui.tool_preset_picker { tool_presets::listed(app) } else { Vec::new() },
+            // [`raw_keys`] brings it up to date before every frame.
+            changes: app.ui.presets_ui.tool_rows.changes(),
             selected: app.ui.presets_ui.selected.get("toolPresets").cloned(),
             gear: if app.ui.tool_preset_picker { tool_presets_menu_entries(app) } else { Vec::new() },
             size: app.ui.tool_preset_picker_size,
@@ -96,7 +106,7 @@ impl PickerProps {
 pub(super) enum PickerEvent {
     /// The picker opened (`true`) or closed (`false`).
     Open(bool),
-    /// A row was picked: apply the preset of this name.
+    /// A row was picked: apply the preset identified by this browser key.
     Apply(String),
     /// The list's empty part was clicked: clear the picker's selected preset, applying nothing (#19788).
     Deselect,
@@ -105,25 +115,39 @@ pub(super) enum PickerEvent {
     /// A row of the gear menu, or the New button (`ToolPresetsCommand::New`), was picked: run it as the Tool Presets
     /// panel menu does.
     Command(ToolPresetsCommand),
-    /// A row of a preset's right-click menu was picked: the preset's name and the row's command (#19787).
-    RowMenu(String, String),
+    /// A row of a preset's right-click menu was picked: the browser key and command (#19787).
+    RowMenu(String, String, u64),
     /// The picker was shown at this size, in points, other than the one last reported (#19786).
     Size(egui::Vec2),
 }
 
-/// Where the picker keeps, between passes, what its keys need: its popover's layer and its controls' ids from the
-/// last pass, and a preset to scroll into view.
+/// Where the picker's key state is stored between passes.
 fn keys_id() -> egui::Id {
     egui::Id::unique("photocraft.tool-preset-picker.keys")
 }
 
+/// Forgets that the picker was resized in this session, as a restart does while the size the user left it at stays
+/// saved.
+#[cfg(test)]
+pub(crate) fn forget_resized(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<bool>(keys_id().with("resized")));
+}
+
 /// What the picker keeps between passes for its keys: its popover's id, to tell whether it is the top layer, the
-/// controls whose own keys it leaves alone, and a preset to scroll into view.
+/// controls whose own keys it leaves alone, a preset to scroll into view, and what a click on the list's empty part
+/// asks of the list.
 #[derive(Clone, Debug, Default)]
 struct KeyState {
     popover: Option<egui::Id>,
     controls: Vec<egui::Id>,
     reveal: Option<String>,
+    /// How often the list's empty part was clicked in this opening. A list marks the row it was last on while it has the
+    /// key focus, selected or not; each such click makes it forget that row and stay scrolled where it is (#32015).
+    cleared: u64,
+    /// The list takes the key focus after such a click, so the keys stay in the picker.
+    focus_list: bool,
+    /// The actual context-menu target and [`tool_presets::rows_changes`] when its request first appeared.
+    menu_stamp: Option<(String, u64)>,
 }
 
 /// Whether `key` is a letter or a digit key.
@@ -138,6 +162,8 @@ fn key_is(key: egui::Key, letter: bool) -> bool {
 /// nothing; a letter goes on to the app and closes the picker; Home, End and Page Down go on to the document, the
 /// list's focus given up for them. Enter closes the picker; Escape is its own close.
 pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    tool_presets::reconcile_selection(app);
+    tool_presets::rows_changes(app);
     if !app.ui.tool_preset_picker {
         return;
     }
@@ -192,7 +218,7 @@ pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut e
         if apply {
             tool_presets::pick(app, &name);
         } else {
-            app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+            tool_presets::remember_selection(app, &name);
         }
     }
     if passed && let Some(id) = focused.filter(|id| !kept.controls.contains(id)) {
@@ -237,10 +263,16 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         // The list's view state (its open groups, search and zoom) lives with the opener for the session.
         let key = opener.id.with("tool-preset-picker");
         let mut state: PresetState<PresetKey> = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
-        let mut version = DefaultHasher::new();
-        props.presets.hash(&mut version);
-        let version = version.finish();
-        let reveal = kept.reveal.take();
+        // The browser calls row_items for the requested target, including keyboard and
+        // accessibility requests. Keep the first note until that target is gone.
+        let menu_stamp = RefCell::new(kept.menu_stamp.take());
+        let menu_seen = Cell::new(false);
+        // A measuring run shows nothing, so it leaves the request to the run that does: with the row brought into view
+        // the list moves its own mark to it, and only the selected row is lit (#32015).
+        let measuring = craft::ui::runtime::measure::active(ui.ctx());
+        let reveal = if measuring { kept.reveal.clone() } else { kept.reveal.take() };
+        let browser_id = key.with("list");
+        let focus_list = std::cell::Cell::new(kept.focus_list);
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
         // Whether the user has resized the picker with its grip in this session: until then the list keeps to six
@@ -267,7 +299,9 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                     .place(Place::anchored(Anchor::Response, Side::Below, Align::Start))
                     .resize_edges(side.union(ResizeEdges::BOTTOM))
                     .resize_corners_only()
-                    .size(DEFAULT_SIZE)
+                    .resize_corner_marks()
+                    // Placed by the size it opens at, so its start corner is under the icon in both reading directions.
+                    .opening_size(DEFAULT_SIZE)
                     .size_limits(SizeLimits::new(DEFAULT_SIZE, most))
                     .bounds(bounds)
             })
@@ -296,10 +330,17 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                             .show(ui, |ui, _| {
                                 let presets = props.presets.as_slice();
                                 let mut browser = PresetBrowser::new(tl!("Tool Presets").to_owned(), Bind::bound(&mut state), &source)
+                                    .browser_id(browser_id)
+                                    .lead_version(kept.cleared)
                                     .view_lock(PresetView::List)
                                     .row_menu(PresetRowMenu::Host)
-                                    .row_items(move |key: &PresetKey| tool_preset_picker_row_items(presets, key))
-                                    .host_version(version)
+                                    .row_items(|key: &PresetKey| {
+                                        if let PresetKey::Item(name) = key {
+                                            menu_seen.set(true);
+                                            tool_presets::observe_menu(&mut menu_stamp.borrow_mut(), name, props.changes);
+                                        }
+                                        tool_preset_row_items(presets, key)
+                                    })
                                     // A right-click below the rows opens nothing (#19787).
                                     .row_menu_needs_row(true)
                                     // Room for six rows at the least, so a tool with fewer presets leaves empty room
@@ -316,7 +357,22 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                     browser = browser.reveal(PresetKey::Item(name.clone()));
                                 }
                                 let out = browser.show(ui);
-                                let empty_click = empty_click(ui, opener, props, &out);
+                                let list = FocusTarget::Id(PresetBrowser::<PresetKey>::list_id(browser_id));
+                                if focus_list.get() && focus::request(ui.ctx(), list) {
+                                    focus_list.set(false);
+                                }
+                                // The height the list's scroll bar spans from the top of the browser, if it draws one. Until the
+                                // user resizes the picker its list shows six rows and more presets scroll, whatever room the
+                                // browser has below them. After it, the list scrolls when its rows are taller than the browser.
+                                // The rows carry a thumbnail (the browser draws a list's at the medium size, the zoom this
+                                // picker keeps), so they are as tall as the list lays out a row with one, not a plain row.
+                                let row = ListRow::row_height(&StyleCx::of_env(ui.ctx(), &Env::of(ui)), ThumbSize::Medium, false);
+                                let bar = if !resized {
+                                    (presets.len() > usize::from(ROWS)).then_some(f32::from(ROWS) * row)
+                                } else {
+                                    (presets.len() as f32 * row > out.response.rect.height()).then_some(out.response.rect.height())
+                                };
+                                let empty_click = empty_click(ui, opener, &out, bar);
                                 // A body may run more than once in a pass; only a run that read input reports anything.
                                 if listed.is_none() || !out.events.is_empty() || empty_click {
                                     listed = Some((out.events, empty_click));
@@ -361,6 +417,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         ui.ctx().data_mut(|d| d.insert_temp(key, state));
         kept.popover = popover_layer.get();
         kept.controls = controls;
+        kept.focus_list = focus_list.get();
         let area = layer.get().and_then(|layer| ui.ctx().memory(|m| m.area_rect(layer.id)));
         let size = area.map(|rect| rect.size());
         if let Some(size) = size {
@@ -388,8 +445,12 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         if let Some(command) = command {
             events.push(PickerEvent::Command(command));
         }
-        if let Some((name, command)) = row_menu {
-            events.push(PickerEvent::RowMenu(name, command));
+        kept.menu_stamp = if menu_seen.get() { menu_stamp.into_inner() } else { None };
+        if let Some((name, command)) = row_menu
+            && let Some((target, changes)) = kept.menu_stamp.take()
+            && target == name
+        {
+            events.push(PickerEvent::RowMenu(name, command, changes));
         }
     }
     if !open {
@@ -425,8 +486,12 @@ fn room(ctx: &egui::Context, icon: egui::Rect) -> (egui::Rect, ResizeEdges, egui
 /// report it: its collection's allow-empty press is not threaded through PresetBrowser, so no Clear event arrives, and
 /// its response never reports a click (only its rows sense clicks). So the empty press is read from the pointer: a
 /// primary press inside the browser and a release there, barely moved, that picked no row. egui clears press_origin on
-/// the release pass, so the press point is kept across passes.
-fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out: &PresetOutput<PresetKey>) -> bool {
+/// the release pass, so the press point is kept across passes. A list that scrolls still has an empty part when the
+/// browser around it is taller than the list (a picker that opens at a remembered larger size, its list capped at six
+/// rows). A press that began on the list's scroll bar's track or thumb is no press on the empty part: the click pages
+/// or grabs the list and clears nothing. `bar` is the height the bar spans from the browser's top, `None` when the
+/// list draws none, so a press in that strip of a list without a bar still counts as empty.
+fn empty_click(ui: &egui::Ui, opener: &egui::Response, out: &PresetOutput<PresetKey>, bar: Option<f32>) -> bool {
     let rect = out.response.rect;
     let press_key = opener.id.with("tool-preset-picker-empty-press");
     let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
@@ -455,8 +520,14 @@ fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out:
         ui.ctx().data_mut(|d| d.remove_temp::<egui::Pos2>(press_key));
     }
     let at = ui.ctx().input(|i| i.pointer.interact_pos());
-    props.selected.is_some()
-        && rect.is_finite()
+    // The bar's track lies along the end edge of the rows, as wide as the bar is thick (the left edge when mirrored).
+    let thickness = Env::of(ui).tokens.tokens().size.handle.sm;
+    let on_bar = |p: egui::Pos2| {
+        let along = if crate::direction::is_rtl() { p.x < rect.left() + thickness } else { p.x > rect.right() - thickness };
+        along && bar.is_some_and(|span| p.y < rect.top() + span)
+    };
+    rect.is_finite()
+        && !press_at.is_some_and(on_bar)
         && released
         && at.is_some_and(|p| rect.contains(p))
         // Not a click on a menu or dialog over the picker.
@@ -497,13 +568,66 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
         // No preset is applied and the picker stays open; only its highlight goes (#19788).
         PickerEvent::Deselect => {
             app.ui.presets_ui.selected.remove("toolPresets");
+            ctx.data_mut(|d| {
+                let kept = d.get_temp_mut_or_default::<KeyState>(keys_id());
+                kept.cleared = kept.cleared.wrapping_add(1);
+                kept.focus_list = true;
+            });
+            ctx.request_repaint();
         }
         PickerEvent::CurrentToolOnly(on) => remember_current_tool_only(app, on),
         // The same path as the panel menu's row: New, Rename and Delete open their dialogs, the rest apply at once.
         PickerEvent::Command(command) => {
             let _ = tool_presets_run(app, ctx, &CommandRef::from(command));
         }
-        PickerEvent::RowMenu(name, command) => tool_preset_picker_row_run(app, ctx, &name, &command),
+        PickerEvent::RowMenu(name, command, changes) => {
+            if changes == tool_presets::rows_changes(app) {
+                tool_preset_row_run(app, ctx, &name, &command);
+            } else {
+                report_stale_tool_preset(app);
+            }
+        }
         PickerEvent::Size(size) => app.ui.tool_preset_picker_size = Some(size),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
+    use serde_json::json;
+
+    #[test]
+    fn menu_stamp_keeps_the_first_note_for_the_same_target() {
+        let mut stamp = None;
+        tool_presets::observe_menu(&mut stamp, "Ink", 2);
+        tool_presets::observe_menu(&mut stamp, "Ink", 3);
+        assert_eq!(stamp, Some(("Ink".into(), 2)));
+        tool_presets::observe_menu(&mut stamp, "Other", 3);
+        assert_eq!(stamp, Some(("Other".into(), 3)));
+        stamp = None;
+        tool_presets::observe_menu(&mut stamp, "Ink", 3);
+        assert_eq!(stamp, Some(("Ink".into(), 3)));
+    }
+
+    #[test]
+    fn delayed_row_menu_rejects_changed_occurrences() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.presets_mut().tool_presets =
+            [10, 80].map(|size| ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": size}) }).into();
+        let changes = tool_presets::rows_changes(&mut app);
+        let key = tool_presets::row_key("Ink", 1);
+        app.run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0})).unwrap();
+        let ctx = app.ctx().clone();
+        let command = CommandRef::from(ToolPresetsCommand::Rename).id.to_string();
+        apply(&mut app, &ctx, PickerEvent::RowMenu(key, command.clone(), changes));
+        let dialog_open = |app: &PhotocraftApp| app.framework.dialogs.get::<craft::ui::patterns::form_dialogs::HostedParamDialog>().is_some();
+        assert!(!dialog_open(&app));
+        assert!(app.ui.status_error, "the dropped pick is reported");
+        let changes = tool_presets::rows_changes(&mut app);
+        // A write to another kind of preset moves no row.
+        app.session.presets_mut().pattern = None;
+        apply(&mut app, &ctx, PickerEvent::RowMenu("Ink".into(), command, changes));
+        assert!(dialog_open(&app), "the row's own command runs");
     }
 }

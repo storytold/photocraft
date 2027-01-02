@@ -6,9 +6,9 @@
 
 use photocraft_geom::Point;
 
-use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
+use crate::brush::{BrushSettings, Control, Dynamic, MAX_BRUSH_SIZE, Smoothing};
 use crate::rng::{rand_signed, rand01, stream};
-use crate::{Dab, StrokePoint};
+use crate::{Dab, FineDab, StrokePoint};
 
 /// Maximum pulled-string length at 100 % smoothing, in screen pixels: 150 px at 50 %, as measured
 /// in the reference application (#11888).
@@ -68,6 +68,8 @@ const MAX_STEPS_PER_STROKE: u64 = 1 << 21;
 /// Bounds work on a hostile segment even when variable pitch prevents skipping rejected candidates.
 const MAX_BACKGROUND_CANDIDATES_PER_SEGMENT: usize = 2 * MAX_DISTANCE_STEPS_PER_SEGMENT;
 const MIN_BACKGROUND_GRID_STEP: f64 = 0.0001;
+/// The shortest step, in document pixels, of a Block square smaller than a pixel: a screen pixel at 3200 % zoom.
+const MIN_BLOCK_STEP: f64 = 1.0 / 32.0;
 /// Relative slack at a segment's end for the Background Eraser's summed grid positions.
 const GRID_END_SLACK: f64 = 1e-6;
 
@@ -589,6 +591,9 @@ pub struct StepInput {
     pub initial_direction: f32,
     /// Sequential step number (0 = first).
     pub step: u64,
+    /// Path length walked from the stroke's start to this step, in px: the polyline's own length,
+    /// not the straight distance between dab centres, so a pointer that doubles back still adds to it.
+    pub path: f64,
     /// Laid by the airbrush's clock (Build-up) rather than by distance along the path: the dabs
     /// a pointer held still keeps adding. Dodge's held build-up goes past its stroke's cap with
     /// these dabs only (#12682).
@@ -604,9 +609,16 @@ pub struct PathWalker {
     min_distance_step: f64,
     /// First point, emitted lazily once the initial direction is known.
     pending_first: Option<StrokePoint>,
+    /// Hold the first step until the path moves, so it has a direction (see `PathWalker::aim_first`).
+    aim_first: bool,
     initial_dir: Option<f32>,
     dir: f32,
     step: u64,
+    /// Length of the polyline up to `last`, in px.
+    walked: f64,
+    /// How far along its segment (from `last`) the last pixel-grid step was, in px: 0 once the
+    /// segment has just begun, since the step then belongs to the segment before.
+    cell_along: f64,
     /// Airbrush interval in ms (None = off).
     interval: Option<f64>,
     time_acc: f64,
@@ -624,7 +636,17 @@ pub struct PathWalker {
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
+    /// Hold back a distance step that falls on the last point so far until the path runs past it
+    /// (see [`DabGenerator::for_color_replacement`]).
+    open_end: bool,
+    /// The step [`PathWalker::open_end`] holds back, with the direction of travel and the path length
+    /// ([`StepInput::path`]) it was due with.
+    held: Option<(StrokePoint, f32, f64)>,
 }
+
+/// How close to the path's end, in pixels, a step counts as on it ([`PathWalker::open_end`]): the
+/// summed `f32` spacing drifts, and a screen round trip moves the end by a fraction of a pixel.
+const OPEN_END_SLACK: f64 = 1.0 / 256.0;
 
 impl PathWalker {
     pub fn new(build_up_interval_ms: Option<f64>) -> Self {
@@ -633,9 +655,12 @@ impl PathWalker {
             next_at: 0.0,
             min_distance_step: 0.25,
             pending_first: None,
+            aim_first: false,
             initial_dir: None,
             dir: 0.0,
             step: 0,
+            walked: 0.0,
+            cell_along: 0.0,
             interval: build_up_interval_ms,
             time_acc: 0.0,
             speed: None,
@@ -644,7 +669,17 @@ impl PathWalker {
             cell: None,
             end_step_tolerance: None,
             stepped: None,
+            open_end: false,
+            held: None,
         }
+    }
+
+    /// Wait with the first step while the path rests on its first point, for a tip that turns with the
+    /// stroke: Smoothing repeats the press point before it moves on, and a step taken there has no
+    /// direction (#35266). A stroke that never moves takes the step in [`PathWalker::finish`].
+    fn aim_first(mut self) -> Self {
+        self.aim_first = true;
+        self
     }
 
     /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
@@ -683,6 +718,8 @@ impl PathWalker {
             return false;
         }
         let dir = (m1 - m0).signum();
+        let len = (p.x - a.x).hypot(p.y - a.y);
+        self.cell_along = 0.0;
         for i in 1..=n as u64 {
             let c = m0 + dir * i as f64;
             // The last column's centre can sit up to half a pixel past `p`: the line goes on to
@@ -691,9 +728,15 @@ impl PathWalker {
             let mut q = lerp_pt(a, p, t.clamp(0.0, 1.0));
             let cn = grid_cell(an + dn * t, offset);
             (q.x, q.y) = if steep { (cn, c) } else { (c, cn) };
-            self.bridge(&q, out);
-            self.emit(q, out);
+            // Progress along the segment itself: the step's centre is snapped to the grid, which can
+            // put it off the segment and make the path depend on how the pointer's input is cut up.
+            // The last cell's centre can lie past the segment's end; its progress goes on to it, so
+            // a split inside that cell leaves the recorded path unchanged.
+            let along = t.max(0.0) * len;
+            self.bridge(&q, along, out);
+            self.emit_along(q, along, false, out);
             self.cell = Some(q);
+            self.cell_along = along;
         }
         true
     }
@@ -701,7 +744,7 @@ impl PathWalker {
     /// Fills the pixels between the last grid step and `q` when they don't touch. Each segment
     /// samples its own line, so where a freehand stroke turns, the last pixel of one segment and
     /// the first of the next can sit two pixels apart, and the 1 px Pencil line breaks (#8040).
-    fn bridge(&mut self, q: &StrokePoint, out: &mut impl FnMut(StepInput)) {
+    fn bridge(&mut self, q: &StrokePoint, q_along: f64, out: &mut impl FnMut(StepInput)) {
         let Some(last) = self.cell else { return };
         let (mut x, mut y) = (last.x, last.y);
         let n = (q.x - x).abs().max((q.y - y).abs()).round();
@@ -719,7 +762,8 @@ impl PathWalker {
             }
             // Pressure, tilt and time run on across the filled-in cells too.
             i += 1.0;
-            self.emit(StrokePoint { x, y, ..lerp_pt(&last, q, i / n) }, out);
+            let along = self.cell_along + (q_along - self.cell_along) * (i / n).min(1.0);
+            self.emit_along(StrokePoint { x, y, ..lerp_pt(&last, q, i / n) }, along, false, out);
         }
     }
 
@@ -739,6 +783,7 @@ impl PathWalker {
         }
     }
 
+    /// A step on the segment that starts at `last`.
     fn emit(&mut self, point: StrokePoint, out: &mut impl FnMut(StepInput)) {
         self.emit_step(point, false, out);
     }
@@ -749,10 +794,17 @@ impl PathWalker {
     }
 
     fn emit_step(&mut self, point: StrokePoint, timed: bool, out: &mut impl FnMut(StepInput)) {
+        let along = self.last.map_or(0.0, |a| (point.x - a.x).hypot(point.y - a.y));
+        self.emit_along(point, along, timed, out);
+    }
+
+    /// A step `along` px from `last` on its segment, wherever `point` itself lies.
+    fn emit_along(&mut self, point: StrokePoint, along: f64, timed: bool, out: &mut impl FnMut(StepInput)) {
         if self.step >= MAX_STEPS_PER_STROKE {
             return;
         }
-        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, timed };
+        let path = self.walked + along;
+        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, path, timed };
         self.step += 1;
         self.stepped = Some((point.x, point.y));
         out(s);
@@ -775,11 +827,15 @@ impl PathWalker {
         if len > 1e-9 {
             self.note_direction(dx, dy);
         }
-        if let Some(f) = self.pending_first.take() {
+        let aiming = self.aim_first && self.initial_dir.is_none();
+        if !aiming && let Some(f) = self.pending_first.take() {
             if let Some(g) = self.grid {
                 self.cell = Some(StrokePoint { x: grid_cell(f.x, g), y: grid_cell(f.y, g), ..f });
             }
             self.emit_first(f, out);
+        }
+        if self.held.is_some_and(|(at, ..)| (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK) {
+            self.release_held(out);
         }
         if len > 1e-9 {
             // Speed spacing needs the segment's duration; without timestamps (a straight ⇧-click
@@ -791,6 +847,13 @@ impl PathWalker {
                         let mut emitted = 0usize;
                         while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            // A pointer trembling around the held step can travel a whole spacing.
+                            self.release_held(out);
+                            if self.open_end && self.next_at > len - OPEN_END_SLACK {
+                                self.held = Some((q, self.dir, self.walked + self.next_at));
+                                self.next_at += step_len(&q, self.step).max(self.min_distance_step);
+                                break;
+                            }
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
@@ -826,6 +889,7 @@ impl PathWalker {
                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
                     self.time_acc = 0.0;
                     self.emit_timed(p, out);
+                    self.advance(&a, &p);
                     self.last = Some(p);
                     return;
                 }
@@ -845,13 +909,31 @@ impl PathWalker {
                 }
             }
         }
+        self.advance(&a, &p);
         self.last = Some(p);
+    }
+
+    /// Lays the step [`PathWalker::open_end`] held back, where, in the direction and at the path length it was due.
+    fn release_held(&mut self, out: &mut impl FnMut(StepInput)) {
+        if let Some((at, dir, path)) = self.held.take() {
+            let travel = std::mem::replace(&mut self.dir, dir);
+            self.emit_along(at, path - self.walked, false, out);
+            self.dir = travel;
+        }
     }
 
     fn note_direction(&mut self, dx: f64, dy: f64) {
         self.dir = (-dy).atan2(dx) as f32;
         if self.initial_dir.is_none() {
             self.initial_dir = Some(self.dir);
+        }
+    }
+
+    /// Adds the segment `a` to `p` to the walked path.
+    fn advance(&mut self, a: &StrokePoint, p: &StrokePoint) {
+        let len = (p.x - a.x).hypot(p.y - a.y);
+        if len.is_finite() {
+            self.walked += len;
         }
     }
 
@@ -879,6 +961,7 @@ pub fn control_value(c: Control, fade_steps: u32, s: &StepInput) -> f32 {
         Control::Fade => 1.0 - (s.step as f32 / fade_steps.max(1) as f32).min(1.0),
         Control::PenPressure => p.pressure.clamp(0.0, 1.0),
         // Upright pen = 1, flat pen = 0 (a mouse reports no tilt, so paints at full value).
+        // Size does not use this value: see `unfloored_base_diameter`.
         Control::PenTilt => 1.0 - (p.tilt_x.hypot(p.tilt_y) / 90.0).clamp(0.0, 1.0),
         Control::StylusWheel => p.wheel.clamp(0.0, 1.0),
         Control::Rotation => (p.rotation.rem_euclid(360.0)) / 360.0,
@@ -985,7 +1068,7 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
     sat = if pu >= 0.0 { sat + (1.0 - sat) * pu } else { sat * (1.0 + pu) };
     v = (v + rand_signed(seed, index, stream::BRIGHT) * cd.brightness_jitter.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     let o = hsv_to_rgb(h, sat, v);
-    [o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t]
+    b.on_target([o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t])
 }
 
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
@@ -1011,7 +1094,7 @@ pub(crate) fn pencil_pressure_minimum(b: &BrushSettings) -> Option<f32> {
 /// Whether pressure enlarged this dab before jitter. Only pressure-controlled size can get
 /// the floor, so the other StepInput fields cannot affect this comparison.
 pub(crate) fn pencil_pressure_floor_applies(b: &BrushSettings, pressure: f32) -> bool {
-    let s = StepInput { point: StrokePoint { pressure, ..Default::default() }, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
+    let s = StepInput { point: StrokePoint { pressure, ..Default::default() }, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0, timed: false };
     base_diameter(b, &s) > unfloored_base_diameter(b, &s)
 }
 /// Size control before the Pencil footprint floor. Background Eraser uses this for its
@@ -1023,25 +1106,94 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     // Diameter, as in the reference (#17766).
     if b.pressure_size {
         f = s.point.pressure.clamp(0.0, 1.0);
-    } else if sd.enabled && sd.size.control != Control::Off {
+    } else if sd.enabled && !matches!(sd.size.control, Control::Off | Control::PenTilt) {
+        // Pen Tilt does not shrink the size; Tilt Scale stretches the tip's height (`tilt_height`).
         let min = sd.size.minimum.clamp(0.0, 1.0);
         f = min + (1.0 - min) * dynamic_value(&sd.size, s);
     }
     b.size * f
 }
 
+/// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
+/// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
+/// Nothing where Brush Projection lengthens the tip instead (#28480).
+/// Pressure for Size replaces the size control and its Tilt Scale (#28482); flat and sampled tips
+/// were not measured with it and still stretch.
+fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
+    let sd = &b.shape_dynamics;
+    let replaced = b.pressure_size && b.roundness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round);
+    if !sd.enabled || sd.size.control != Control::PenTilt || replaced || projection_lengthens(b) {
+        return 1.0;
+    }
+    let k = 1.0 + sd.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
+    if k.is_finite() { k } else { 1.0 }
+}
+
+/// How much Brush Projection lengthens a round tip per unit of the pen's slope (the tangent of its tilt).
+const PROJECTION_PER_SLOPE: f32 = 0.25;
+/// The steepest measured tilt in degrees; a pen leaning further lengthens the tip no more.
+const PROJECTION_MAX_TILT: f32 = 75.0;
+
+/// Whether Brush Projection lengthens the tip of `b` along the pen's lean, as measured with a round computed tip
+/// (#28480). Flat, sampled and varied-roundness tips were not measured: they are still foreshortened.
+fn projection_lengthens(b: &BrushSettings) -> bool {
+    let sd = &b.shape_dynamics;
+    sd.enabled
+        && sd.brush_projection
+        && matches!(&*b.tip, crate::brush::TipShape::Round)
+        && b.roundness >= 1.0
+        && sd.roundness.control == Control::Off
+        && sd.roundness.jitter <= 0.0
+}
+
+/// Brush Projection of a tip `diameter` pixels across for the pen at `p`: the direction of the lean (radians,
+/// counter-clockwise, y up) and the tip's factor along it, as [`Dab::proj_angle`] and [`Dab::proj_scale`] hold them.
+/// `(0, 1)` without it and for an upright pen.
+///
+/// A round tip grows by a quarter of the pen's slope, a smooth curve through the measured 41 px tip: 51 px long at 45
+/// degrees, 79 at 75 (#28480).
+pub fn pen_projection(b: &BrushSettings, p: &StrokePoint, diameter: f32) -> (f32, f32) {
+    let sd = &b.shape_dynamics;
+    if !(sd.enabled && sd.brush_projection) {
+        return (0.0, 1.0);
+    }
+    if projection_lengthens(b) {
+        // Short of flat, where the slope has no end; only the length stops at the steepest measured tilt.
+        let slope = |degrees: f32| degrees.clamp(-89.0, 89.0).to_radians().tan();
+        let (x, y) = (slope(p.tilt_x), slope(p.tilt_y));
+        let lean = x.hypot(y);
+        // Also false for a tilt that is not a number.
+        if lean > 0.0 {
+            // The long side stops at the largest brush size.
+            let scale = 1.0 + PROJECTION_PER_SLOPE * lean.min(slope(PROJECTION_MAX_TILT));
+            return ((-y).atan2(x), scale.min((MAX_BRUSH_SIZE / diameter).max(1.0)));
+        }
+        return (0.0, 1.0);
+    }
+    let tilt = p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0);
+    if tilt > 0.0 { ((-p.tilt_y).atan2(p.tilt_x), tilt.to_radians().cos().max(0.05)) } else { (0.0, 1.0) }
+}
+
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
-    nominal_step_len(brush, p, step).max(0.5)
+    if brush.block_below_a_pixel() {
+        // Half a pixel would step over pixels the small square covers.
+        return f64::from(brush.size * brush.spacing).max(MIN_BLOCK_STEP);
+    }
+    // The reference lays the square dabs of a 1 px tip a pixel apart, however small Spacing is
+    // (#31954): closer ones would darken the second row of a line between two pixel rows.
+    let square = crate::render::one_pixel_tip(brush) && tilt_height(brush, p) == 1.0;
+    nominal_step_len(brush, p, step).max(if square { 1.0 } else { 0.5 })
 }
 
 fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
-    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, timed: false };
+    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, path: 0.0, timed: false };
     let d = base_diameter(brush, &s).max(1.0);
-    let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
+    let short_axis =
+        if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * (brush.roundness.clamp(0.01, 1.0) * tilt_height(brush, p)).min(1.0) };
     f64::from(short_axis * brush.spacing.max(0.01))
 }
 
@@ -1129,23 +1281,26 @@ impl DabBuilder {
                     }
                 }
             }
-            // Tilt Scale and Brush Projection (Shape Dynamics).
-            let (mut proj_angle, mut proj_scale) = (0.0, 1.0);
-            if sd.enabled {
-                let tilt = s.point.tilt_x.hypot(s.point.tilt_y).clamp(0.0, 90.0);
-                if sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0 {
-                    let k = 1.0 - sd.tilt_scale.clamp(0.0, 2.0) * 0.5 * tilt / 90.0;
-                    roundness = (roundness * k).clamp(0.01, 1.0);
-                }
-                if sd.brush_projection {
-                    angle += s.point.rotation;
-                    if tilt > 0.0 {
-                        proj_angle = (-s.point.tilt_y).atan2(s.point.tilt_x);
-                        proj_scale = tilt.to_radians().cos().max(0.05);
-                    }
-                }
+            // After the flips: they mirror the tip on the screen.
+            if b.view_angle != 0.0 && BrushSettings::follows_screen(&b.tip, b.roundness, sd) {
+                angle += b.view_angle;
             }
-            let radius = (diameter / 2.0).max(0.5);
+            // Tilt Scale and Brush Projection (Shape Dynamics).
+            // The stretched height stops at the largest brush size.
+            let height = tilt_height(b, &s.point).min((MAX_BRUSH_SIZE / (diameter * roundness)).max(1.0));
+            let (proj_angle, proj_scale) = pen_projection(b, &s.point, diameter);
+            if sd.enabled && sd.brush_projection {
+                angle += s.point.rotation;
+            }
+            // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
+            // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
+            let tilt_scaled = sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0;
+            let round_varied = sd.roundness.jitter > 0.0 || sd.roundness.control != Control::Off || sd.brush_projection || tilt_scaled;
+            let varied = sd.enabled && (sd.size.jitter > 0.0 || round_varied);
+            let plain_circle = !varied && roundness >= 1.0;
+            let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
+            let least = if b.block_below_a_pixel() { 0.0 } else { 0.5 };
+            let radius = fine.map_or((diameter / 2.0).max(least), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
             let mut c = Point::new(s.point.x, s.point.y);
             if sc.enabled && sc.scatter.jitter > 0.0 {
@@ -1181,7 +1336,7 @@ impl DabBuilder {
             }
             if self.eraser {
                 // Pressure sets this ceiling; random size jitter does not indicate lighter pressure.
-                opacity *= eraser_small_dab_ceiling(b, s, base_d);
+                opacity *= fine.map_or_else(|| eraser_small_dab_ceiling(b, s, base_d), |(_, strength)| strength);
             }
             if self.history_brush {
                 opacity *= history_brush_small_dab_ceiling(b, s, diameter);
@@ -1212,6 +1367,7 @@ impl DabBuilder {
                 alpha: flow.clamp(0.0, 1.0),
                 angle: angle.to_radians(),
                 roundness,
+                height,
                 flip_x: fx,
                 flip_y: fy,
                 opacity: opacity.clamp(0.0, 1.0),
@@ -1223,7 +1379,9 @@ impl DabBuilder {
                 wet,
                 mix,
                 pressure: s.point.pressure.clamp(0.0, 1.0),
+                path: s.path as f32,
                 timed: s.timed,
+                fine: fine.map(|(shape, _)| shape),
             });
         }
     }
@@ -1269,6 +1427,7 @@ impl DualBuilder {
                 alpha: 1.0,
                 angle: d.angle.to_radians(),
                 roundness: d.roundness.clamp(0.01, 1.0),
+                height: 1.0,
                 flip_x: flip,
                 flip_y: false,
                 opacity: 1.0,
@@ -1280,25 +1439,62 @@ impl DualBuilder {
                 wet: 1.0,
                 mix: 1.0,
                 pressure: 1.0,
+                path: s.path as f32,
                 timed: s.timed,
+                fine: None,
             });
         }
     }
 }
 
-/// Tiny hard Eraser dabs retain their unfloored area as an accumulation ceiling: the radius
-/// and spacing floors must not make repeated light-pressure dabs erase a whole pixel.
-/// This measured area model reaches the legacy ceiling at diameter sqrt(2), before the
-/// already-matching 41 px / 0.05 and 101 px / 0.02 strokes. Unmeasured paths keep their ceiling,
-/// as do tips whose set size is itself below sqrt(2): pressure did not shrink those below the floor.
+/// Tiny hard Eraser dabs that keep the plain round shape (see [`eraser_fine_dab`] for the measured one)
+/// retain their unfloored area as an accumulation ceiling: the radius and spacing floors must not make
+/// repeated light-pressure dabs erase a whole pixel. Unmeasured paths keep their ceiling, as do tips whose
+/// set size is itself below sqrt(2): pressure did not shrink those below the floor.
 fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter: f32) -> f32 {
+    if eraser_light_pressure(b, s) && b.size >= std::f32::consts::SQRT_2 && pressure_diameter < std::f32::consts::SQRT_2 {
+        pressure_diameter.max(0.0).powi(2) * 0.5
+    } else {
+        1.0
+    }
+}
+
+/// Shape and strength of the hard Eraser dab that pressure shrank to `diameter`, below 3.3 px. The
+/// reference spreads such a dab over about three rows, clears none of them fully below 3 px, and
+/// lets neither overlapping dabs nor the Spacing build it up (#19086). The rows are (diameter,
+/// strength, core, shoulder), fitted to taps and strokes measured at sub-pixel positions; the last
+/// one meets a stroke of plain dabs, whose edge builds up to that width. A tip set below that size keeps its plain dab.
+fn eraser_fine_dab(b: &BrushSettings, s: &StepInput, diameter: f32) -> Option<(FineDab, f32)> {
+    const FINE: [[f32; 4]; 8] = [
+        [0.0, 0.0, 0.0, 0.95],
+        [0.13, 0.022, 0.0, 0.95],
+        [0.4, 0.072, 0.0, 1.37],
+        [0.67, 0.183, 0.0, 1.52],
+        [0.93, 0.375, 0.0, 1.7],
+        [1.33, 0.67, 0.0, 1.72],
+        [2.1, 0.91, 0.3, 1.7],
+        [3.3, 1.0, 1.136, 1.185],
+    ];
+    let measured = eraser_light_pressure(b, s) && !(b.scattering.enabled || b.texture.enabled || b.dual_brush.enabled || b.noise || b.wet_edges);
+    if !measured || b.size < FINE[FINE.len() - 1][0] {
+        return None;
+    }
+    FINE.windows(2).find_map(|pair| {
+        let &[from, to] = pair else { return None };
+        let t = (diameter - from[0]) / (to[0] - from[0]);
+        let at = |i: usize| from[i] + (to[i] - from[i]) * t;
+        (0.0..1.0).contains(&t).then(|| (FineDab { core: at(2), shoulder: at(3) }, at(1)))
+    })
+}
+
+/// The Eraser strokes whose light-pressure dabs were measured (#17701, #19086): a hard round tip
+/// sized by pressure, at full Flow and Opacity, without smoothing, Transfer or Airbrush.
+fn eraser_light_pressure(b: &BrushSettings, s: &StepInput) -> bool {
     let sd = &b.shape_dynamics;
     // Match base_diameter: the toolbar's Pressure for Size overrides a preset's control.
     let pressure_size = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
-    if pressure_size
+    pressure_size
         && s.point.pressure < 1.0
-        && b.size >= std::f32::consts::SQRT_2
-        && pressure_diameter < std::f32::consts::SQRT_2
         && b.hardness >= 1.0
         && b.flow >= 1.0
         && b.opacity >= 1.0
@@ -1308,11 +1504,6 @@ fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter:
         && !b.pressure_opacity
         && !(b.smoothing.enabled && b.smoothing.amount > 0.0)
         && matches!(&*b.tip, crate::brush::TipShape::Round)
-    {
-        pressure_diameter.max(0.0).powi(2) * 0.5
-    } else {
-        1.0
-    }
 }
 
 /// A tiny hard History Brush dab cannot restore a whole pixel even after overlapping dabs.
@@ -1456,20 +1647,27 @@ struct BackgroundEraserSpacing {
 }
 
 impl BackgroundEraserSpacing {
-    fn stamp(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, point: StrokePoint, dabs: &mut Vec<Dab>) -> bool {
+    /// Stamps `point`, `path` px along the stroke, unless it is too close to the last stamp.
+    fn stamp(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, point: StrokePoint, path: f64, dabs: &mut Vec<Dab>) -> bool {
         let at = Point::new(point.x, point.y);
         if self.last.as_ref().is_some_and(|last| !last.reaches_half_tip(at)) {
             return false;
         }
         let first = dabs.len();
         builder.build_step(
-            StepInput { point, direction: walker.dir, initial_direction: walker.initial_dir.unwrap_or(walker.dir), step: self.nominal_step, timed: false },
+            StepInput {
+                point,
+                direction: walker.dir,
+                initial_direction: walker.initial_dir.unwrap_or(walker.dir),
+                step: self.nominal_step,
+                path,
+                timed: false,
+            },
             dabs,
         );
         if let Some(tip) = dabs.get(first) {
             let (sin, cos) = f64::from(tip.angle).sin_cos();
-            self.last =
-                Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from((tip.radius * tip.roundness).max(0.5)), sin, cos });
+            self.last = Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from(tip.half_height()), sin, cos });
             walker.step += 1;
         }
         true
@@ -1480,19 +1678,24 @@ impl BackgroundEraserSpacing {
     }
 
     fn constant_pitch(brush: &BrushSettings, from: &StrokePoint, to: &StrokePoint, step: u64) -> bool {
+        let shape = &brush.shape_dynamics;
+        // The lean stretches the tip, and with it the pitch, at every size and Pressure for Size. Not
+        // at Tilt Scale 0, nor on a round tip, whose short axis is its width.
+        let stretches = shape.enabled && shape.size.control == Control::PenTilt && shape.tilt_scale > 0.0 && brush.roundness < 1.0;
+        if stretches && (from.tilt_x != to.tilt_x || from.tilt_y != to.tilt_y) {
+            return false;
+        }
         if brush.size <= 1.0 {
             return true;
         }
         if brush.pressure_size {
             return from.pressure == to.pressure;
         }
-        let shape = &brush.shape_dynamics;
         !shape.enabled
             || match shape.size.control {
-                Control::Off | Control::Direction | Control::InitialDirection => true,
+                Control::Off | Control::Direction | Control::InitialDirection | Control::PenTilt => true,
                 Control::Fade => step >= u64::from(shape.size.fade_steps.max(1)),
                 Control::PenPressure => from.pressure == to.pressure,
-                Control::PenTilt => from.tilt_x == to.tilt_x && from.tilt_y == to.tilt_y,
                 Control::StylusWheel => from.wheel == to.wheel,
                 Control::Rotation => from.rotation == to.rotation,
             }
@@ -1510,6 +1713,8 @@ impl BackgroundEraserSpacing {
             walker.note_direction(dx, dy);
         }
         self.finish(walker, builder, dabs);
+        let walked = walker.walked;
+        walker.advance(&from, &point);
         if !len.is_finite() || len <= 1e-9 || walker.step >= MAX_STEPS_PER_STROKE {
             return;
         }
@@ -1528,7 +1733,7 @@ impl BackgroundEraserSpacing {
             }
             let candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
             let pitch = Self::pitch(brush, &candidate, self.nominal_step);
-            let accepted = self.stamp(walker, builder, candidate, dabs);
+            let accepted = self.stamp(walker, builder, candidate, walked + walker.next_at.min(len), dabs);
             let advance = if !accepted && constant {
                 // Beyond this segment the pointer direction and pitch can both change.
                 let after_end = (((end - walker.next_at) / pitch).floor() as u64).saturating_add(1);
@@ -1553,7 +1758,7 @@ impl BackgroundEraserSpacing {
 
     fn finish(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, dabs: &mut Vec<Dab>) {
         if let Some(first) = walker.pending_first.take() {
-            self.stamp(walker, builder, first, dabs);
+            self.stamp(walker, builder, first, walker.walked, dabs);
             self.nominal_step = 1;
         }
     }
@@ -1569,6 +1774,17 @@ impl DabGenerator {
         // Treat a dab already within a small fraction of a document pixel as the endpoint.
         // A screen round trip can otherwise make a second dab build up almost on top of it.
         self.walker.end_step_tolerance = Some(1.0 / 256.0);
+        self
+    }
+
+    /// Color Replacement lays no dab on the stroke's very end: one that spacing puts there waits
+    /// until the pointer moves past it, so the end is covered by fewer dabs than the middle, as
+    /// the reference application measures (#12524). A click still lays its one dab. A small aliased
+    /// tip, which the tool doesn't offer, still draws its line pixel by pixel to the end.
+    #[must_use]
+    pub fn for_color_replacement(mut self) -> Self {
+        self.walker.open_end = true;
+        self.walker.end_step_tolerance = None;
         self
     }
 
@@ -1613,11 +1829,19 @@ impl DabGenerator {
         let interval = brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)));
         let dual_on = brush.dual_brush.enabled;
         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
+        // Build-up lays dabs in time from the press on, before there is a direction, as in the reference.
+        let along_stroke = brush.shape_dynamics.enabled && matches!(brush.shape_dynamics.angle.control, Control::Direction | Control::InitialDirection);
+        if along_stroke && brush.smoothing.enabled && interval.is_none() {
+            walker = walker.aim_first();
+        }
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
         // The Block's square follows the pointer's sub-pixel position, so it steps on the line
         // itself and ends on its last point (#17667).
         if brush.aliased && brush.square {
             walker = walker.end_step();
+            if brush.block_below_a_pixel() {
+                walker.min_distance_step = MIN_BLOCK_STEP;
+            }
         } else if brush.aliased && brush.size * brush.spacing.max(0.01) <= 1.0 {
             walker = walker.pixel_grid(f64::from(crate::render::grid_center(0.0, 0.0, brush.size).0));
         }
@@ -1638,6 +1862,16 @@ impl DabGenerator {
             stationary_airbrush: None,
             background_spacing: None,
         }
+    }
+
+    /// Lay the first dab at the press, before the path has a direction, as a stroke without
+    /// `PathWalker::aim_first` does. For a stroke whose live preview cannot show a held first dab:
+    /// the retouching tools, which have no finishing preview (their effect carries state from dab to
+    /// dab, so it cannot run on a copy at every sample).
+    #[must_use]
+    pub fn at_press(mut self) -> Self {
+        self.walker.aim_first = false;
+        self
     }
 
     pub(crate) fn use_stationary_airbrush(&mut self) {
@@ -1762,20 +1996,35 @@ impl DabGenerator {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
             let before = sm.len();
+            let resting = self.last_input == Some((p.x, p.y));
             self.smooth_point(p, pen, &mut sm);
             // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
             // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
             // it is, and the time still elapses there. The stationary airbrush clock (Erase to History)
             // lays its own held dabs in `smooth_point`.
+            let time_is_due = match &self.curve {
+                None => sm.len() == before,
+                // A waiting arc carries the time once the next point draws it: a hold here would cut
+                // it to a chord. A resting pointer's arc is drawn already, with the older sample's
+                // time, so the hold still has to follow it.
+                Some(curve) => !curve.pending && (sm.len() == before || (resting && sm.last().is_some_and(|q| q.time < p.time))),
+            };
             if self.stationary_airbrush.is_none()
-                && sm.len() == before
+                && time_is_due
                 && self.walker.interval.is_some()
                 && p.time.is_finite()
                 && p.x.is_finite()
                 && p.y.is_finite()
                 && let Some(held) = self.smoother.brush_position()
             {
-                sm.push(StrokePoint { time: p.time, ..held });
+                let held = StrokePoint { time: p.time, ..held };
+                if let Some(curve) = self.curve.as_mut() {
+                    // Through the curve, so it knows the brush rested here.
+                    curve.push(held, &mut sm);
+                    curve.finish(&mut sm);
+                } else {
+                    sm.push(held);
+                }
             }
         }
         self.walk(&sm, dabs, dual);

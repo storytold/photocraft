@@ -172,6 +172,7 @@ impl Compositor {
             fx: HashMap::new(),
             prefix: prefix::Prefix::default(),
             suffix: suffix::Suffix::default(),
+            foreground_composite_caching: true,
             temps: Vec::new(),
             patterns: HashMap::new(),
             pattern_space: photocraft_compose::pattern::PatternSpace::Mode(photocraft_color::ColorMode::Rgb),
@@ -306,6 +307,15 @@ impl Compositor {
         self.prefix.bytes().saturating_add(self.suffix.bytes())
     }
 
+    /// Enable or disable reuse of the stack above an edit, independently of lower-stack reuse.
+    /// Disabling releases the cached renders and their working texture immediately.
+    pub fn set_foreground_composite_caching(&mut self, enabled: bool) {
+        if self.foreground_composite_caching && !enabled {
+            self.suffix = suffix::Suffix::default();
+        }
+        self.foreground_composite_caching = enabled;
+    }
+
     /// Cap lower-stack reuse (default at most 512 MiB); zero disables it. The released allowance
     /// goes back to effect maps, preserving the total budget and layer-page allowance.
     pub fn set_composite_cache_budget(&mut self, bytes: u64) {
@@ -395,8 +405,9 @@ impl Compositor {
     /// Half-float accumulation keeps Color Burn, Color Dodge, Vivid Light and Hard Mix with
     /// Transparency Shapes Layer off on the CPU: below full Fill their formulas divide by a quantity
     /// the content's alpha is part of (`plan::fill_divides`), so the precision the slots lose shows.
-    /// A layer with effects takes its alpha through the effect passes instead, which this does not
-    /// refuse.
+    /// A layer with effects is refused the same way when its premerge pass carries that flag (an
+    /// enabled effect with Transparency Shapes Layer off and Blend Interior Effects as Group off),
+    /// because the premerge feeds the content's relative alpha through the same Fill formula.
     ///
     /// It also keeps Darker Color and Lighter Color on 8-bit RGB documents on the CPU: they compare
     /// luminosities rounded to a whole level (`level_lum`), and a backdrop read back from half

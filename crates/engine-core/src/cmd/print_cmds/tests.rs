@@ -1,5 +1,46 @@
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+#[path = "tests/ipp_fixture.rs"]
+mod ipp_fixture;
+
 use super::*;
 use photocraft_doc::{Knot, NamedPath, Path, Subpath};
+
+/// The threads of this process that waited for the spooler lock, once per wait.
+static SPOOLER_WAITS: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+/// The holder `hold_spooler` started, released by the first wait for the lock.
+static ON_SPOOLER_WAIT: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::sync::Mutex::new(None);
+
+/// Called by `with_spooler` before it waits for the lock held by another thread. It records the
+/// waiting thread and releases the holder `hold_spooler` started, so a call that waits returns and
+/// the test fails on the record.
+pub(super) fn spooler_waited() {
+    SPOOLER_WAITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(std::thread::current().id());
+    if let Some(release) = ON_SPOOLER_WAIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let _ = release.send(());
+    }
+}
+
+/// How many times this thread has waited for the spooler lock.
+fn spooler_waits() -> usize {
+    let me = std::thread::current().id();
+    SPOOLER_WAITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|&&t| t == me).count()
+}
+
+/// Holds the spooler lock on another thread until the returned sender is used, or until a thread
+/// waits for the lock. Returns once the lock is held.
+fn hold_spooler() -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    *ON_SPOOLER_WAIT.lock().unwrap() = Some(release.clone());
+    let holder = std::thread::spawn(move || {
+        with_spooler(|| {
+            held_tx.send(()).unwrap();
+            let _ = released.recv();
+        });
+    });
+    held.recv().unwrap();
+    (release, holder)
+}
 
 /// Compares signed-offset layout with actual PDF image operators and whole-page mirroring
 /// across scale/fit/orientation cases, while checking the source document stays unchanged.
@@ -298,6 +339,7 @@ fn page_of(channels: usize, data: Vec<u8>, emulsion_down: bool) -> PrintPage {
         description: None,
         label: None,
         emulsion_down,
+        style: PageStyle::default(),
     }
 }
 
@@ -562,6 +604,159 @@ fn a_vanished_remembered_printer_falls_back_to_the_default() {
 }
 
 #[test]
+fn print_one_copy_keeps_saved_settings_while_the_spooler_is_busy() {
+    // In a child, so no other test's print waits for the lock and adds to the count.
+    if !in_child("cmd::print_cmds::tests::print_one_copy_keeps_saved_settings_while_the_spooler_is_busy", &[("PHOTOCRAFT_NO_PRINT", "1")]) {
+        return;
+    }
+    for cached in [false, true] {
+        let mut s = session("rgb", 8);
+        *s.printer_source_mut() = Some(test_printers());
+        s.file_menu.last_print = Some(json!({"printer": "Saved printer", "printerSettings": "0011", "paper": "a5"}));
+        if cached {
+            s.execute("file.printers", json!({})).unwrap();
+        }
+        let (release, holder) = hold_spooler();
+        let before = spooler_waits();
+        let result = s.start("file.printOneCopy", json!({"dryRun": true}));
+        let waits = spooler_waits() - before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        result.unwrap();
+        let remembered = last_print(&s).unwrap();
+        assert_eq!(remembered["printer"], "Saved printer");
+        assert_eq!(remembered["printerSettings"], "0011");
+        assert_eq!(remembered["copies"], 1);
+    }
+}
+
+/// While another print holds the spooler lock, Print One Copy of settings that name no printer
+/// sends without waiting for the lock on any thread.
+#[test]
+fn print_one_copy_without_a_remembered_printer_does_not_wait_for_the_spooler() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_without_a_remembered_printer_does_not_wait_for_the_spooler", &[]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = SPOOLER_WAITS.lock().unwrap().len();
+    let r = match s.start("file.printOneCopy", json!({})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let waits = SPOOLER_WAITS.lock().unwrap().len() - before;
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "the print waited for the spooler lock");
+    r.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// While another print holds the spooler lock, Print One Copy does not wait to list the printers;
+/// the job lists them before it sends, a remembered printer they no longer list gives way to the
+/// default, and the settings kept for the next print no longer name it. Its driver settings are
+/// dropped too; a printer or driver settings the caller passes are kept.
+#[test]
+fn print_one_copy_checks_the_printer_in_the_job_while_the_spooler_is_busy() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_checks_the_printer_in_the_job_while_the_spooler_is_busy", &[]) {
+        return;
+    }
+    for (extra, printer, settings) in
+        [(json!({}), None, None), (json!({"printer": "Named"}), Some("Named"), None), (json!({"printerSettings": "00ee"}), None, Some("00ee"))]
+    {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut s = session("rgb", 8);
+        *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+        *s.printer_source_mut() = Some(test_printers());
+        s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+        let (release, holder) = hold_spooler();
+        let before = spooler_waits();
+        let all_before = SPOOLER_WAITS.lock().unwrap().len();
+        let started = s.start("file.printOneCopy", extra);
+        let waits = spooler_waits() - before;
+        let r = match started {
+            Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+            other => other.map(|done| match done {
+                crate::jobs::Started::Done(v) => v,
+                crate::jobs::Started::Job(_) => Value::Null,
+            }),
+        };
+        let job_waits = SPOOLER_WAITS.lock().unwrap().len() - all_before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(job_waits, 1, "the print job listed the printers under the spooler lock");
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        r.unwrap();
+        let jobs = seen.lock().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].printer.as_deref(), printer, "the printer the job went to");
+        let kept = last_print(&s).unwrap();
+        assert_eq!(kept.get("printer").and_then(Value::as_str), printer, "{kept}");
+        assert_eq!(kept.get("printerSettings").and_then(Value::as_str), settings, "{kept}");
+    }
+}
+
+#[test]
+fn print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy", &[]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = spooler_waits();
+    let started = s.start("file.printOneCopy", json!({"printServer": ""}));
+    let waits = spooler_waits() - before;
+    let r = match started {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+    r.unwrap();
+    let jobs = seen.lock().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].printer, None);
+    let kept = last_print(&s).unwrap();
+    assert!(kept.get("printer").is_none(), "{kept}");
+    assert!(kept.get("printerSettings").is_none(), "{kept}");
+}
+
+#[test]
+fn disabled_print_one_copy_does_not_wait_for_the_spooler() {
+    if !in_child("cmd::print_cmds::tests::disabled_print_one_copy_does_not_wait_for_the_spooler", &[("PHOTOCRAFT_NO_PRINT", "1")]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = SPOOLER_WAITS.lock().unwrap().len();
+    let r = match s.start("file.printOneCopy", json!({})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let waits = SPOOLER_WAITS.lock().unwrap().len() - before;
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "the print waited for the spooler lock");
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains("printing is disabled"), "{e}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
 fn print_one_copy_repeats_the_last_settings() {
     let mut s = session("rgb", 8);
     let first = s.execute("file.print", json!({"dryRun": true, "copies": 3, "paper": "a5", "scale": 50})).unwrap();
@@ -588,7 +783,7 @@ fn package_copies_links_and_relinks() {
     let mut s = session("rgb", 8);
     s.execute("file.placeLinked", json!({"path": link})).unwrap();
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    let copied = format!("{dir}/pkg/Print Me/Links/art.png");
+    let copied = format!("{dir}/pkg/Print Me Folder/Links/art.png");
     assert_eq!(r["links"], json!([copied]));
     assert!(std::path::Path::new(&copied).is_file());
     // Reported paths are `/`-spelt on every platform, not the native separator up to `dir` and
@@ -597,7 +792,7 @@ fn package_copies_links_and_relinks() {
     for p in [r["folder"].as_str().unwrap(), docp, r["links"][0].as_str().unwrap()] {
         assert!(!p.contains('\\'), "{p}");
     }
-    assert!(docp.ends_with("Print Me/Print Me.pcraft"));
+    assert!(docp.ends_with("Print Me Folder/Print Me.pcraft"));
     let back = photocraft_io::import("Print Me.pcraft", &std::fs::read(docp).unwrap()).unwrap().document;
     let linked: Vec<String> = back
         .walk()
@@ -1208,17 +1403,17 @@ fn lp_takes_the_job_only_when_cups_lists_a_printer_and_picks_the_only_one() {
     assert_eq!(lp_route(&asked, &[]).and_then(|j| j.printer), Some("Lab".into()));
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 mod cups {
-    use super::*;
-    use photocraft_ipp::{
-        Attribute, OP_CUPS_GET_CLASSES, OP_CUPS_GET_DEFAULT, OP_CUPS_GET_PRINTERS, OP_PRINT_JOB, Printer, Request, TAG_JOB_GROUP, TAG_NAME, TAG_PRINTER_GROUP,
+    use super::ipp_fixture::{
+        Attribute, OP_CUPS_GET_CLASSES, OP_CUPS_GET_DEFAULT, OP_CUPS_GET_PRINTERS, OP_PRINT_JOB, Request, TAG_JOB_GROUP, TAG_NAME, TAG_PRINTER_GROUP,
     };
+    use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::mpsc;
 
-    fn printer(name: &str, is_default: bool) -> Printer {
-        Printer { name: name.into(), info: String::new(), state: 3, accepting_jobs: true, is_default, is_class: false }
+    fn printer(name: &str, is_default: bool) -> craft_print::cups::Queue {
+        craft_print::cups::Queue { name: name.into(), info: String::new(), state: 3, accepting_jobs: true, is_default, is_class: false }
     }
 
     #[test]
@@ -1244,8 +1439,10 @@ mod cups {
             Err(SpoolError::Failed(e)) => assert!(e.contains("`Office`") && e.contains("none"), "{e}"),
             _ => panic!("a named printer never falls through"),
         }
-        // A stale default that the server no longer lists falls through to the only printer.
-        assert_eq!(resolve_printer(None, Some("Gone"), &two[..1]).ok(), Some("Office".into()));
+        // A missing configured default must never redirect the document to another printer.
+        assert!(matches!(resolve_printer(None, Some("Gone"), &two[..1]), Err(SpoolError::Failed(_))));
+        // With no printer listed there is nothing to redirect to, so the app's fallback route stays open.
+        assert!(matches!(resolve_printer(None, Some("Gone"), &[]), Err(SpoolError::NoRoute(_))));
     }
 
     /// What the fake received per request: op, attributes, document.
@@ -1254,6 +1451,15 @@ mod cups {
     /// A fake CUPS on a TCP port: lists `printers` and `classes`, names `default`, accepts jobs
     /// as id 42. Answers for as long as the test process lives.
     fn fake_cups(printers: &'static [&'static str], classes: &'static [&'static str], default: Option<&'static str>) -> (String, mpsc::Receiver<Seen>) {
+        fake_cups_with_failure(printers, classes, default, None)
+    }
+
+    fn fake_cups_with_failure(
+        printers: &'static [&'static str],
+        classes: &'static [&'static str],
+        default: Option<&'static str>,
+        failed_op: Option<u16>,
+    ) -> (String, mpsc::Receiver<Seen>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
         let (tx, rx) = mpsc::channel();
@@ -1279,12 +1485,13 @@ mod cups {
                 }
                 let mut body = vec![0u8; len];
                 reader.read_exact(&mut body).unwrap();
-                let (op, attrs, doc) = photocraft_ipp::parse_request(&body).unwrap();
+                let (op, attrs, doc) = super::ipp_fixture::parse_request(&body).unwrap();
+                let request_id = u32::from_be_bytes(body[4..8].try_into().unwrap());
                 let list = |names: &[&str]| {
                     if names.is_empty() {
-                        return Request::new(0x0406, 1).end();
+                        return Request::new(0x0406, request_id).end();
                     }
-                    let mut r = Request::new(0, 1);
+                    let mut r = Request::new(0, request_id);
                     for p in names {
                         r.group(TAG_PRINTER_GROUP);
                         r.attr(TAG_NAME, "printer-name", p.as_bytes());
@@ -1292,24 +1499,25 @@ mod cups {
                     r.end()
                 };
                 let reply = match op {
+                    op if Some(op) == failed_op => Request::new(0x0500, request_id).end(),
                     OP_CUPS_GET_PRINTERS => list(printers),
                     OP_CUPS_GET_CLASSES => list(classes),
                     OP_CUPS_GET_DEFAULT => match default {
                         Some(d) => {
-                            let mut r = Request::new(0, 1);
+                            let mut r = Request::new(0, request_id);
                             r.group(TAG_PRINTER_GROUP);
                             r.attr(TAG_NAME, "printer-name", d.as_bytes());
                             r.end()
                         }
-                        None => Request::new(0x0406, 1).end(),
+                        None => Request::new(0x0406, request_id).end(),
                     },
                     OP_PRINT_JOB => {
-                        let mut r = Request::new(0, 1);
+                        let mut r = Request::new(0, request_id);
                         r.group(TAG_JOB_GROUP);
                         r.integer("job-id", 42);
                         r.end()
                     }
-                    _ => Request::new(0x0501, 1).end(),
+                    _ => Request::new(0x0501, request_id).end(),
                 };
                 let _ = tx.send((op, attrs, doc));
                 let mut out = reader.into_inner();
@@ -1319,6 +1527,45 @@ mod cups {
             }
         });
         (server, rx)
+    }
+
+    #[test]
+    fn uncertain_default_never_submits_to_the_only_visible_printer() {
+        for failed_op in [Some(OP_CUPS_GET_CLASSES), Some(OP_CUPS_GET_DEFAULT), None] {
+            let (server, rx) = fake_cups_with_failure(&["Office"], &[], Some("PrivateClass"), failed_op);
+            let mut job = PrintJob {
+                pdf: b"%PDF-1.4\n".to_vec(),
+                printer: None,
+                copies: 1,
+                title: "Routing test".into(),
+                server: Some(server),
+                paper: (612., 792.),
+                landscape: false,
+            };
+            assert!(cups_spool(&job).is_err(), "uncertain or unavailable default must not redirect: {failed_op:?}");
+            assert!(!rx.try_iter().any(|(op, _, _)| op == OP_PRINT_JOB), "no document may be sent");
+            job.printer = Some("Office".into());
+            assert_eq!(cups_spool(&job).ok().as_deref(), Some("job 42 on Office"));
+            assert!(rx.try_iter().any(|(op, _, _)| op == OP_PRINT_JOB), "explicit known printer remains usable");
+        }
+    }
+
+    /// The shared client refuses a reply whose IPP version or request id differs from its request,
+    /// so a job is only accepted when the fake echoes both.
+    #[test]
+    fn fake_reply_preserves_shared_ipp_version_and_request_id() {
+        let (server, rx) = fake_cups(&["Office"], &[], None);
+        let job = PrintJob {
+            pdf: b"%PDF-1.4\n".to_vec(),
+            printer: Some("Office".into()),
+            copies: 1,
+            title: "Echo test".into(),
+            server: Some(server),
+            paper: (612., 792.),
+            landscape: false,
+        };
+        assert_eq!(cups_spool(&job).ok().as_deref(), Some("job 42 on Office"));
+        assert!(rx.try_iter().any(|(op, _, _)| op == OP_PRINT_JOB));
     }
 
     #[test]
@@ -1354,6 +1601,27 @@ mod cups {
             (r["printers"][1]["default"].as_bool(), r["printers"][1]["class"].as_bool(), r["printers"][0]["class"].as_bool()),
             (Some(true), Some(true), Some(false))
         );
+    }
+
+    /// A printer remembered on a named server that no longer lists it gives way to the server's
+    /// default even while another print holds the local spooler lock.
+    #[test]
+    fn print_one_copy_checks_a_named_server_while_the_spooler_is_busy() {
+        if !in_child("cmd::print_cmds::tests::cups::print_one_copy_checks_a_named_server_while_the_spooler_is_busy", &[]) {
+            return;
+        }
+        let (server, _rx) = fake_cups(&["Office"], &[], Some("Office"));
+        let mut s = session("rgb", 8);
+        s.file_menu.last_print = Some(json!({"printServer": server, "printer": "Gone"}));
+        let (release, holder) = super::hold_spooler();
+        let before = super::spooler_waits();
+        let r = s.execute("file.printOneCopy", json!({}));
+        let waits = super::spooler_waits() - before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        let r = r.unwrap();
+        assert_eq!((r["backend"].as_str(), r["spooler"].as_str()), (Some("ipp"), Some("job 42 on Office")));
     }
 
     #[test]
@@ -1584,9 +1852,10 @@ fn package_of_a_document_named_after_a_windows_device_is_written() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "name": "nul.psd"})).unwrap();
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    assert_eq!(r["folder"].as_str().unwrap(), format!("{dir}/pkg/nul_"));
+    // The folder is "nul Folder" (#13098), no device name; the document in it still is renamed.
+    assert_eq!(r["folder"].as_str().unwrap(), format!("{dir}/pkg/nul Folder"));
     let document = r["document"].as_str().unwrap();
-    assert!(document.ends_with("pkg/nul_/nul_.pcraft"), "{document}");
+    assert!(document.ends_with("pkg/nul Folder/nul_.pcraft"), "{document}");
     assert!(std::path::Path::new(document).is_file());
 }
 
@@ -1709,7 +1978,7 @@ fn package_skips_links_the_session_refuses() {
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
     assert_eq!(r["links"], json!([]));
     assert_eq!(r["missing"], json!([link]));
-    assert!(!std::path::Path::new(&format!("{dir}/pkg/Print Me/Links/art.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/pkg/Print Me Folder/Links/art.png")).exists());
 }
 
 /// A gate that allows `file.package` but refuses the command the renderer reads linked files with
@@ -1757,4 +2026,16 @@ fn package_source_check_keeps_the_package_params() {
 #[test]
 fn postscript_comment_text_cannot_end_its_line() {
     assert_eq!(ps_comment_text("a\nshowpage\r%x"), "a showpage %x");
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+#[test]
+fn local_cups_routes_keep_ipv4_fallback_after_localhost() {
+    let name = |server: Option<craft_print::cups::Server>| server.map(|s| cups_server_name(&s));
+    // Only the IPv4 loopback answers: the route list still reaches it after `localhost`.
+    assert_eq!(name(first_local_cups(|s| cups_server_name(s) == "127.0.0.1:631")).as_deref(), Some("127.0.0.1:631"));
+    // `localhost` is preferred over the IPv4 address when both answer.
+    let both = name(first_local_cups(|s| matches!(cups_server_name(s).as_str(), "localhost:631" | "127.0.0.1:631")));
+    assert_eq!(both.as_deref(), Some("localhost:631"));
+    assert!(first_local_cups(|_| false).is_none());
 }

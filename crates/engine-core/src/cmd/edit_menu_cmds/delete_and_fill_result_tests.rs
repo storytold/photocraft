@@ -164,3 +164,84 @@ fn pixel_and_transparency_locks_are_respected() {
         }
     }
 }
+
+#[test]
+fn soft_edges_on_opaque_content_still_give_an_opaque_fill() {
+    // #20157: one half-transparent row, or a 12-pixel feather, along the content's top edge.
+    for soft_rows in [1, 12] {
+        let painted = Rect::new(100, 100, 300, 250);
+        let selection = Rect::new(150, 150, 450, 400);
+        let (mut s, id) = fixture(800, 600, 8, painted, 1.0);
+        s.edit("Synthetic soft edge", |doc, _| {
+            let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            for row in 0..soft_rows {
+                let alpha = (row + 1) as f32 / (soft_rows + 1) as f32;
+                surface.fill_rect(Rect::new(painted.x0, painted.y0 + row, painted.x1, painted.y0 + row + 1), &[1.0, 0.0, 0.0, alpha]);
+            }
+            Ok(())
+        })
+        .unwrap();
+        select(&mut s, selection);
+        s.execute(COMMAND, json!({})).unwrap();
+        let pixels = surface(&s, id).read_region(selection);
+        let lowest = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).fold(f32::INFINITY, f32::min);
+        assert!(lowest > 0.99, "{soft_rows} soft rows: the fill is as opaque as most of the content, lowest alpha {lowest}");
+    }
+}
+
+#[test]
+fn a_hole_in_partial_content_stays_partial_next_to_a_larger_opaque_region() {
+    // An uneven split: half-transparent red on the left, a wider opaque blue region on the right.
+    // The sampling window covers both, and blue owns most of the samples.
+    let (mut s, id) = fixture(100, 100, 8, Rect::new(0, 0, 48, 100), 0.5);
+    s.edit("Synthetic opaque region", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(48, 0, 100, 100), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let hole = Rect::new(16, 44, 28, 56);
+    let surrounding = surface(&s, id).pixel(hole.x0 - 1, hole.y0)[3];
+    select(&mut s, hole);
+    s.execute(COMMAND, json!({})).unwrap();
+    let pixels = surface(&s, id).read_region(hole);
+    let highest = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).fold(0.0, f32::max);
+    assert!(
+        highest < 1.0 && (highest - surrounding).abs() < 0.25,
+        "the fill is about as transparent as its surroundings ({surrounding}), highest alpha {highest}"
+    );
+}
+
+#[test]
+fn uniform_content_away_from_the_hole_still_decides_its_coverage() {
+    // Only an opaque one-pixel strip at the left edge is usable, far from the hole, so no
+    // sample lies near the hole. Every usable sample is opaque, so the fill keeps that.
+    let (mut s, id) = fixture(100, 100, 8, Rect::new(0, 0, 1, 100), 1.0);
+    let source = surface(&s, id).pixel(0, 50)[3];
+    let hole = Rect::new(50, 50, 51, 51);
+    select(&mut s, hole);
+    s.execute(COMMAND, json!({})).unwrap();
+    let filled = surface(&s, id).pixel(hole.x0, hole.y0)[3];
+    assert!(filled >= source, "the fill is as opaque as the only usable content ({source}), alpha {filled}");
+}
+
+#[test]
+fn a_hole_across_two_opacities_keeps_each_side_at_its_own_opacity() {
+    // The hole crosses from half-transparent red (columns 0-49) into opaque blue (columns 50-99).
+    // Red holds more than half the ring around the hole, but blue still holds a large share.
+    let (mut s, id) = fixture(100, 100, 8, Rect::new(0, 0, 50, 100), 0.5);
+    s.edit("Synthetic opaque region", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(50, 0, 100, 100), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let (partial, opaque) = (surface(&s, id).pixel(10, 50)[3], surface(&s, id).pixel(90, 50)[3]);
+    select(&mut s, Rect::new(36, 40, 56, 60));
+    s.execute(COMMAND, json!({})).unwrap();
+    let alphas = |area: Rect| surface(&s, id).read_region(area).as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect::<Vec<_>>();
+    let opaque_side = alphas(Rect::new(52, 42, 56, 58));
+    let lowest = opaque_side.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(lowest > opaque - 0.1, "the fill over the opaque side stays about as opaque as it ({opaque}), lowest alpha {lowest}");
+    let partial_side = alphas(Rect::new(36, 42, 46, 58));
+    let mean = partial_side.iter().sum::<f32>() / partial_side.len() as f32;
+    assert!(mean < (partial + opaque) / 2.0, "the fill over the half-transparent side stays well below opaque, mean alpha {mean}");
+}

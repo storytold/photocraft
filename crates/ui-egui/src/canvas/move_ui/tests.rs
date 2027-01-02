@@ -127,7 +127,9 @@ fn dragging_a_masked_adjustment_redraws_the_layers_its_mask_slides_over() {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 8})).unwrap();
         app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.session.execute("select.rect", json!({"x": 24, "y": 0, "width": 32, "height": 64})).unwrap();
-        app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        // Invert is refused in RGB 32-bit, so there a Black & White layer (red turns grey) takes its place.
+        let kind = if depth == 32 { "blackWhite" } else { "invert" };
+        app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = false;
         app.ui.extras.snap = false;
@@ -206,6 +208,27 @@ fn live(outline: bool) -> bool {
     let shown = super::display_doc(&mut app, 0).is_some();
     assert_eq!(shown, super::showing(&app));
     shown
+}
+
+/// Plates stored as solid ink hold no tiles, but clearing the strip a drag uncovers writes some along its whole length:
+/// on a very tall canvas that is past the limit. Empty plates write nothing (#25413).
+#[test]
+fn clearing_solid_ink_plates_counts_toward_the_limit() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let over = |density: f32| {
+        let mut doc = photocraft_doc::Document::new("inks", photocraft_geom::Size::new(1024, 300_000), ColorMode::Multichannel, SampleType::F32);
+        let mut background = photocraft_doc::Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        let id = background.id;
+        doc.layers = vec![background].into();
+        let plate = photocraft_raster::Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[density]);
+        let ink = photocraft_doc::AlphaChannel { spot: Some((photocraft_color::Color::BLACK, 0.0)), ..photocraft_doc::AlphaChannel::new("Ink", plate) };
+        doc.channels = vec![ink; 3];
+        super::exceeds(&doc, &[id], super::LIVE_LIMIT, false)
+    };
+    assert!(over(1.0), "solid plates");
+    assert!(!over(0.0), "empty plates");
 }
 
 /// A layer past the pixel-memory limit isn't copied for each frame of a drag (#6114, #6163).
@@ -390,8 +413,10 @@ fn photo(width: u32, height: u32, depth: u32) -> Box<PhotocraftApp> {
 }
 
 /// Mid-drag by (1000, 500) document pixels, far enough on screen for these large documents (shown at a small zoom)
-/// to pass the press slop: is the layer shown at the pointer?
+/// to pass the press slop: is the layer shown at the pointer? Live, as while another drag's snapshot renders.
 fn follows_a_drag(app: &mut PhotocraftApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _held = super::SnapshotSlot::take().expect("no render running");
     let m = egui::Modifiers::NONE;
     crate::canvas::tool_event(app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, m);
     crate::canvas::tool_event(app, ToolEvent::Move { x: 1100.0, y: 600.0, pressure: 1.0 }, m);
@@ -520,14 +545,14 @@ fn enter(app: &mut PhotocraftApp) {
     crate::canvas::testing::key(app, egui::Key::Enter, egui::Modifiers::NONE);
 }
 
-/// #578: with a selection the Move tool drags the selected pixels (from anywhere, without an
+/// #578: a Move drag that starts inside the selection drags the selected pixels (without an
 /// Auto-Select pick), not the layer; ↩ drops them as one "Move" step that one undo takes back.
 #[test]
 fn with_a_selection_the_move_tool_moves_only_the_selected_pixels() {
     for depth in [8, 16, 32] {
         let (mut app, id) = selected_pixels(depth);
         let steps = app.session.active().unwrap().history.past_len();
-        drag(&mut app, [50.0, 40.0], [60.0, 45.0], egui::Modifiers::NONE);
+        drag(&mut app, [16.0, 16.0], [26.0, 21.0], egui::Modifiers::NONE);
         assert_eq!(offset(&app), Some((10, 5)), "{depth}-bit: floating");
         let shown = super::display_doc(&mut app, 0).unwrap().0;
         let shown_alpha = |x, y| shown.layer(id).unwrap().surface().unwrap().rgba(x, y)[3];
@@ -583,17 +608,18 @@ fn dragging_selected_pixels_shrinks_the_ants_to_them() {
     }
 }
 
-/// ⌘-drag with a painting tool drags the selected pixels as the Move tool does, also when ⌘
-/// comes with the event (control channel, MCP) rather than as the held-key override.
+/// ⌘-drag with a painting tool, from inside the selection, drags the selected pixels as the Move tool does, also when
+/// ⌘ comes with the event (control channel, MCP) rather than as the held-key override.
 #[test]
 fn command_drag_with_a_painting_tool_moves_only_the_selected_pixels() {
     let (mut app, id) = selected_pixels(8);
     app.ui.tool = Tool::Brush;
     app.ui.tool_options.move_auto_select = false;
     let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    drag(&mut app, [16.0, 16.0], [26.0, 21.0], cmd);
     assert_eq!(offset(&app), Some((10, 5)), "the selected pixels float");
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    // The piece now shows at (18..34, 13..29): a press there is inside the selection.
+    drag(&mut app, [26.0, 21.0], [36.0, 26.0], cmd);
     assert_eq!(offset(&app), Some((20, 10)), "a second drag moves the same floating piece");
     app.run("select.drop", json!({})).unwrap();
     assert!(alpha(&app, id, 10, 10) == 0.0 && alpha(&app, id, 40, 30) == 1.0, "the red square moved");
@@ -662,6 +688,26 @@ fn two_boards() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc:
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, red, a, b)
+}
+
+#[test]
+fn auto_select_click_between_artboards_clears_the_layer_but_a_drag_still_selects() {
+    let (mut app, red, _, _) = two_boards();
+    let gap = [110.0, 40.0];
+    let steps = app.session.active().unwrap().history.past_len();
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Auto-Select off");
+    app.ui.tool_options.move_auto_select = true;
+    drag(&mut app, gap, gap, egui::Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Shift keeps the selection");
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert!(st.selected_layers().is_empty() && st.active_layer.is_none());
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(st.history.past_len(), steps);
+
+    drag(&mut app, gap, [15.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "the marquee picks the square");
 }
 
 /// #10218: a layer dragged with the Move tool from one artboard onto another joins that board
@@ -742,6 +788,19 @@ fn layer_above_band(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) 
     app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
 }
 
+/// Paints the layer below the band under the top band, so the band shows there, and Auto-Select
+/// picks it, once it is clipped to that layer.
+fn paint_layer_below_band(app: &mut PhotocraftApp) {
+    app.session
+        .edit("base", |doc, a| {
+            let at = doc.layers.iter().position(|l| Some(l.id) == *a).unwrap();
+            let below = doc.layers[at - 1].id;
+            doc.layer_mut(below).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4096, 128), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+}
+
 /// A snapshot is the layers rendered alone and drawn over the canvas with plain alpha, so it can't
 /// show a Multiply layer darkening what lies under it, a clipped layer cut by its base, an
 /// adjustment or a Multiply layer above it applying to it, or layers clipped to it (#16770): such
@@ -759,6 +818,7 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
                 .unwrap();
         }),
         ("clipped to the layer below", |app| {
+            paint_layer_below_band(app);
             app.session
                 .edit("clip", |doc, a| {
                     doc.layer_mut(a.unwrap()).unwrap().clipped = true;
@@ -774,6 +834,7 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
         ("under a Multiply layer", |app| layer_above_band(app, |l| l.blend = photocraft_doc::BlendMode::Multiply)),
         ("the base of a layer clipped to it", |app| layer_above_band(app, |l| l.clipped = true)),
         ("in a group clipped to the layer below", |app| {
+            paint_layer_below_band(app);
             let band = app.session.active().unwrap().active_layer.unwrap();
             app.session.execute("layer.groupLayers", json!({})).unwrap();
             app.session
@@ -792,6 +853,62 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
         start_costly_drag(&mut app);
         assert!(app.move_preview.as_ref().is_some_and(|p| p.too_big), "{case}: too costly to follow live");
         assert!(!super::snapshot_drag(&app), "{case}: no snapshot that would show the layer as it won't look once dropped");
+    }
+}
+
+/// A mask that reveals all but a stripe down the band's middle (`linked` or not).
+fn striped_mask(linked: bool) -> photocraft_doc::LayerMask {
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.fill_rect(Rect::new(1024, 0, 2048, 4096), &[0.0]);
+    mask.linked = linked;
+    mask
+}
+
+/// Puts the band in a new group with a mask (`linked` or not), the band selected again.
+fn band_in_masked_group(app: &mut PhotocraftApp, linked: bool) {
+    let band = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let group = doc.walk().iter().find(|(_, _, l)| l.children().is_some_and(|c| c.iter().any(|c| c.id == band))).map(|(_, _, l)| l.id);
+            doc.layer_mut(group.unwrap()).unwrap().mask = Some(striped_mask(linked));
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+}
+
+/// Gives the band a mask (`linked` or not).
+fn masked_band(app: &mut PhotocraftApp, linked: bool) {
+    app.session
+        .edit("mask", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().mask = Some(striped_mask(linked));
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// The drop leaves a mask that stays put cutting the moved layers where it is: a group's mask when
+/// the layers in it move (the group stays, its mask with it, linked or not), or a moving layer's
+/// unlinked mask. A snapshot of the layers cut by it would carry the mask along: such costly drags
+/// keep their outline and arrow. A linked mask moves with its layer, and the snapshot shows both.
+// Native only: the web build keeps the outline (no thread to render a snapshot on).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_costly_drag_under_a_mask_that_stays_put_keeps_its_outline() {
+    let cases: [(&str, Setup, bool); 4] = [
+        ("in a group with a linked mask", |app| band_in_masked_group(app, true), false),
+        ("in a group with an unlinked mask", |app| band_in_masked_group(app, false), false),
+        ("with an unlinked mask", |app| masked_band(app, false), false),
+        // Last: one snapshot renders at a time.
+        ("with a linked mask", |app| masked_band(app, true), true),
+    ];
+    for (case, setup, snapshot) in cases {
+        let mut app = banded();
+        setup(&mut app);
+        start_costly_drag(&mut app);
+        assert!(app.move_preview.as_ref().is_some_and(|p| p.too_big), "{case}: too costly to follow live");
+        assert_eq!(super::snapshot_drag(&app), snapshot, "{case}: a snapshot only where the mask moves along");
     }
 }
 
@@ -907,6 +1024,7 @@ fn a_snapshot_uploads_straight_alpha_the_way_the_canvas_does() {
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
     let ctx = egui::Context::default();
     let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    super::collect_snapshot(&mut app, &ctx);
     let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
     let mut delta = ctx.tex_manager().write().take_delta();
     let texel = delta
@@ -1124,6 +1242,10 @@ fn a_costly_drag_snapshot_stays_on_the_board_holding_the_layer() {
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
     let ctx = egui::Context::default();
     let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    super::collect_snapshot(&mut app, &ctx);
+    let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
+    // Arrived: the next frame hides the layers and draws it.
+    let _ = super::display_doc(&mut app, 0);
     let shapes = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
     ctx.tex_manager().write().take_delta().clear();
     let xs: Vec<f32> = shapes
@@ -1219,6 +1341,7 @@ fn each_display_converts_the_snapshot_itself() {
     let keys = |app: &PhotocraftApp| {
         app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).map(|s| s.textures.iter().map(|(k, _)| *k).collect::<Vec<_>>()).unwrap()
     };
+    super::collect_snapshot(&mut app, &ctx);
     let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
     let first = keys(&app);
     assert_eq!(first.len(), 1, "the first display's texture");
@@ -1409,4 +1532,758 @@ fn vector_masked(linked: bool) -> (Box<PhotocraftApp>, photocraft_doc::Path) {
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, path)
+}
+
+#[test]
+fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint mask", |doc, _| {
+            doc.layer_mut(id).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.mask_target = true;
+    app.ui.tool = Tool::RectMarquee;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    assert!(super::moves_selected_pixels_with(&app, Tool::Move), "Move floats selected mask on adjustment layer");
+    let mask_at = |doc: &photocraft_doc::Document, x, y| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    // Ctrl+Alt-drag inside the selection copies the selected mask patch instead of snapping back.
+    let copy_mods = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
+    drag(&mut app, [20.0, 20.0], [50.0, 20.0], copy_mods);
+    assert_eq!(offset(&app), Some((30, 0)), "copied mask patch floats at dragged offset");
+    let shown = super::display_doc(&mut app, 0).expect("live preview of floating mask").0;
+    assert_eq!(mask_at(&shown, 15, 15), 0.0, "preview keeps original mask patch");
+    assert_eq!(mask_at(&shown, 45, 15), 0.0, "preview shows copied mask patch at offset");
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 15, 15), 0.0, "original mask patch kept");
+    assert_eq!(mask_at(&st.doc, 45, 15), 0.0, "copied mask patch committed");
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30), "selection moved with copy");
+    // Ctrl-drag inside the selection moves (cuts) the selected mask patch cleanly.
+    let cut_mods = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    drag(&mut app, [50.0, 20.0], [50.0, 45.0], cut_mods);
+    assert_eq!(offset(&app), Some((0, 25)), "cut mask patch floats at dragged offset");
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 45, 40), 0.0, "cut mask patch landed");
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
+}
+
+/// A 6 MP picture on its own layer over a white background, too few layers for a drag too costly
+/// to show live, the Move tool picked.
+fn large_layer_app() -> Box<PhotocraftApp> {
+    with_large_layer(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()))
+}
+
+fn with_large_layer(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
+    app.session.execute("file.new", json!({"width": 3072, "height": 2048})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    edit_active(&mut app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3072, 2048), &[1.0, 0.0, 0.0, 1.0]));
+    app.ui.tool = Tool::Move;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    app
+}
+
+/// Hides the Background, so the transparency checkerboard shows under the layers.
+fn hide_background(app: &mut PhotocraftApp) {
+    app.session
+        .edit("hide", |doc, _| {
+            doc.background_mut().unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Edits the active layer.
+fn edit_active(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    app.session
+        .edit("setup", |doc, a| {
+            f(doc.layer_mut(a.unwrap()).unwrap());
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Adds a layer above the photo, set up by `f`, the photo selected again.
+fn add_above(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    let photo = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    edit_active(app, f);
+    app.session.execute("layer.select", json!({"layer": photo.0})).unwrap();
+}
+
+/// Puts the active layer in a group set up by `f`, the layer selected again.
+fn in_group(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    app.session
+        .edit("group", |doc, _| {
+            let group = doc.walk().iter().find(|(_, _, l)| l.is_group()).map(|(_, _, l)| l.id).unwrap();
+            f(doc.layer_mut(group).unwrap());
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": layer.0})).unwrap();
+}
+
+/// A large layer follows the pointer as a snapshot in a document of a few layers too, but only
+/// where the snapshot looks as the live drag does; every other such drag stays live, never an
+/// outline.
+// Native only: the web build has no thread to render a snapshot on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
+    let live: [(&str, Setup); 19] = [
+        ("under a layer that stays put", |app| {
+            add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
+        }),
+        ("in Multiply", |app| edit_active(app, |l| l.blend = photocraft_doc::BlendMode::Multiply)),
+        ("with a channel left out of blending", |app| edit_active(app, |l| l.excluded_channels = 1)),
+        ("with an unlinked mask", |app| {
+            edit_active(app, |l| {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.linked = false;
+                l.mask = Some(mask);
+            });
+        }),
+        ("in a group with a mask", |app| in_group(app, |g| g.mask = Some(photocraft_doc::LayerMask::reveal_all()))),
+        ("in a faded group", |app| in_group(app, |g| g.opacity = 0.5)),
+        ("at 50 % over the checkerboard", |app| {
+            hide_background(app);
+            edit_active(app, |l| l.opacity = 0.5);
+        }),
+        ("at 50 % fill over the checkerboard", |app| {
+            hide_background(app);
+            edit_active(app, |l| l.fill_opacity = 0.5);
+        }),
+        ("with a mask at 50 % density over the checkerboard", |app| {
+            hide_background(app);
+            edit_active(app, |l| {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.density = 0.5;
+                l.mask = Some(mask);
+            });
+        }),
+        ("a large type layer at 50 %", |app| {
+            app.session.execute("type.create", json!({"text": "Ab", "x": 40, "y": 120})).unwrap();
+            edit_active(app, |l| {
+                l.opacity = 0.5;
+                if let photocraft_doc::LayerContent::Text(t) = &mut l.content {
+                    // Its pixels as large as the photo's, without a font that fills the canvas.
+                    t.cache.as_mut().unwrap().fill_rect(Rect::new(0, 0, 3072, 2048), &[0.0, 0.0, 0.0, 1.0]);
+                }
+            });
+        }),
+        ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
+        ("with Proof Colors on", |app| {
+            app.session.execute("view.proofColors", json!({"on": true})).unwrap();
+        }),
+        ("with Gamut Warning on", |app| {
+            app.session.execute("view.gamutWarning", json!({"on": true})).unwrap();
+        }),
+        ("a shape reaching past the canvas", |app| {
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [-100, -100, 3300, 2300], "fill": "#0000ff"})).unwrap();
+        }),
+        ("a shape painted with an unlinked pattern", |app| {
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 3050, 2028], "fill": "#0000ff"})).unwrap();
+            edit_active(app, |l| {
+                if let photocraft_doc::LayerContent::Shape(sh) = &mut l.content {
+                    sh.fill =
+                        Some(photocraft_doc::Fill::Pattern { name: "p".into(), scale: 1.0, id: String::new(), angle: 0.0, link: false, phase: (0.0, 0.0) });
+                }
+            });
+        }),
+        ("a shape painted with a gradient laid out on the canvas", |app| {
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 3050, 2028], "fill": "#0000ff"})).unwrap();
+            edit_active(app, |l| {
+                if let photocraft_doc::LayerContent::Shape(sh) = &mut l.content {
+                    let mut gradient = photocraft_doc::Fill::gradient(
+                        vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::WHITE)],
+                        0.0,
+                        1.0,
+                        photocraft_doc::GradientStyle::Linear,
+                        false,
+                    );
+                    if let photocraft_doc::Fill::Gradient { align, .. } = &mut gradient {
+                        *align = false;
+                    }
+                    sh.fill = Some(gradient);
+                }
+            });
+        }),
+        ("an artboard holding a gradient fill layer", |app| {
+            app.ui.tool_options.move_auto_select = false;
+            let gradient = photocraft_doc::Fill::gradient(
+                vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::WHITE)],
+                0.0,
+                1.0,
+                photocraft_doc::GradientStyle::Linear,
+                false,
+            );
+            let fill = photocraft_doc::Layer::new("Gradient", photocraft_doc::LayerContent::Fill(gradient));
+            let mut board = photocraft_doc::Layer::group("Board", vec![fill]);
+            if let photocraft_doc::LayerContent::Group(g) = &mut board.content {
+                g.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 3072, 2048)));
+            }
+            let id = board.id;
+            app.session
+                .edit("board", move |doc, _| {
+                    doc.layers.push(board);
+                    Ok(())
+                })
+                .unwrap();
+            app.session.execute("layer.select", json!({"layer": id.0})).unwrap();
+        }),
+        ("with a feathered linked mask", |app| {
+            edit_active(app, |l| {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.feather = 4.0;
+                l.mask = Some(mask);
+            });
+        }),
+        ("holding three small patches far apart only", |app| {
+            edit_active(app, |l| {
+                let s = l.surface_mut().unwrap();
+                *s = photocraft_raster::Surface::new(s.format());
+                s.fill_rect(Rect::new(0, 0, 99, 99), &[1.0, 0.0, 0.0, 1.0]);
+                // Where the drag starts.
+                s.fill_rect(Rect::new(2000, 20, 2099, 119), &[1.0, 0.0, 0.0, 1.0]);
+                s.fill_rect(Rect::new(2973, 1949, 3072, 2048), &[1.0, 0.0, 0.0, 1.0]);
+            });
+        }),
+    ];
+    for (case, setup) in live {
+        let mut app = large_layer_app();
+        setup(&mut app);
+        let moving = app.session.active().unwrap().active_layer.unwrap();
+        start_costly_drag(&mut app);
+        assert!(!super::snapshot_drag(&app), "{case}: no snapshot");
+        let (shown, _) = super::display_doc(&mut app, 0).unwrap_or_else(|| panic!("{case}: not shown live"));
+        assert!(shown.layer(moving).unwrap().visible, "{case}: the canvas shows the layer itself");
+    }
+
+    // Another drag's snapshot still renders.
+    let held = super::SnapshotSlot::take().expect("no render running");
+    let mut app = large_layer_app();
+    start_costly_drag(&mut app);
+    assert!(!super::snapshot_drag(&app) && super::showing(&app), "live meanwhile");
+    drop(held);
+
+    let mut app = large_layer_app();
+    edit_active(&mut app, |l| {
+        l.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        l.opacity = 0.5;
+    });
+    in_group(&mut app, |_| {});
+    add_above(&mut app, |_| {});
+    start_costly_drag(&mut app);
+    assert!(super::snapshot_drag(&app), "a linked mask and the opacity move along, the group is plain, the layer above empty");
+
+    // A shape that stays inside the canvas keeps the picture: its stored pixels are all there is of it.
+    let mut app = large_layer_app();
+    app.session.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 3050, 2028], "fill": "#0000ff"})).unwrap();
+    start_costly_drag(&mut app);
+    assert!(super::snapshot_drag(&app), "a shape strictly inside the canvas");
+
+    // Zoomed in, the snapshot would be soft: also in another view of the document, and where the
+    // pixel aspect ratio widens the pixels.
+    let doc = app.session.active().unwrap().doc.clone();
+    let suits = |app: &PhotocraftApp| super::views_suit_snapshot(app, 0, &doc, doc.bounds());
+    let zoom_front = |app: &mut PhotocraftApp, zoom| app.ui.views[0].zoom = zoom;
+    zoom_front(&mut app, 4.0);
+    assert!(!suits(&app), "zoomed in");
+    zoom_front(&mut app, 0.75);
+    assert!(suits(&app));
+    app.ui.view.pixel_aspect = "custom:2:wide".into();
+    app.ui.view.pixel_aspect_correction = true;
+    assert!(app.ui.view.display_aspect() > 1.5 && !suits(&app), "pixels shown twice as wide");
+    app.ui.view.pixel_aspect_correction = false;
+    let first = super::super::document_windows::front_key(&app, 0).unwrap();
+    crate::menus::invoke(&mut app, &egui::Context::default(), "window.arrange.newWindowForDocument", json!({})).unwrap();
+    zoom_front(&mut app, 0.25);
+    super::super::document_windows::view_mut(&mut app, first).unwrap().zoom = 0.25;
+    assert!(suits(&app), "two views zoomed out");
+    super::super::document_windows::view_mut(&mut app, first).unwrap().zoom = 4.0;
+    assert!(!suits(&app), "the other view zoomed in");
+}
+
+/// See-through pixels are known only from the picture: once it has arrived, a drag over the transparency
+/// checkerboard goes on live. Opaque pixels keep the picture, as do see-through ones over a Background.
+#[test]
+fn a_picture_that_arrives_see_through_over_the_checkerboard_sends_the_drag_on_live() {
+    let cases: [(&str, Setup, f32, bool); 3] = [
+        ("see-through over the checkerboard", hide_background, 0.5, true),
+        ("opaque over the checkerboard", hide_background, 1.0, false),
+        ("see-through over the Background", |_| {}, 0.5, false),
+    ];
+    for (case, setup, alpha, live) in cases {
+        let mut app = large_layer_app();
+        setup(&mut app);
+        let moving = app.session.active().unwrap().active_layer.unwrap();
+        app.session
+            .edit("paint", |doc, a| {
+                doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3072, 2048), &[1.0, 0.0, 0.0, alpha]);
+                Ok(())
+            })
+            .unwrap();
+        start_costly_drag(&mut app);
+        assert!(super::snapshot_drag(&app), "{case}: the press starts the render");
+        let ctx = egui::Context::default();
+        while app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).is_some_and(|s| s.rx.is_some()) {
+            super::collect_snapshot(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (shown, _) = super::display_doc(&mut app, 0).unwrap_or_else(|| panic!("{case}: nothing shown"));
+        assert_eq!(!super::snapshot_drag(&app), live, "{case}");
+        assert_eq!(shown.layer(moving).unwrap().visible, live, "{case}: the layer itself, or hidden under its picture");
+    }
+}
+
+/// A snapshot that arrives while the pointer still rests where it pressed is not drawn over the
+/// layer the canvas goes on showing there (a faded layer would look denser); once the pointer
+/// moves, it is drawn and the canvas hides the layer.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_snapshot_never_shows_over_the_layer_it_stands_for() {
+    let mut app = large_layer_app();
+    let moving = app.session.active().unwrap().active_layer.unwrap();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    assert!(super::display_doc(&mut app, 0).is_none(), "the canvas shows the document");
+    let arrived = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[1.0, 0.0, 0.0, 1.0]] };
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot from the press on").picture = Some(arrived);
+    let ctx = egui::Context::default();
+    let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(1536.0, 1024.0), 0.1);
+    assert!(super::display_doc(&mut app, 0).is_none(), "at rest the canvas still shows the layer");
+    assert!(super::snapshot_shapes(&mut app, &ctx, &xf, 0).is_empty(), "and nothing over it");
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, m);
+    let (shown, _) = super::display_doc(&mut app, 0).expect("the canvas without the layer");
+    assert!(!shown.layer(moving).unwrap().visible);
+    assert!(!super::snapshot_shapes(&mut app, &ctx, &xf, 0).is_empty(), "the snapshot in its place");
+    ctx.tex_manager().write().take_delta().clear();
+}
+
+/// An ⌥-drag copies the layers once the pointer has moved a little, which makes a new revision: the
+/// preview is built for the copy, not for the original layers (whose snapshot render would hold the
+/// only slot, leaving the copy's drag live to its end).
+#[test]
+fn an_alt_drag_builds_its_snapshot_for_the_copy() {
+    let mut app = large_layer_app();
+    let alt = egui::Modifiers { alt: true, ..Default::default() };
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, alt);
+    assert!(super::display_doc(&mut app, 0).is_none(), "the canvas shows the document");
+    assert!(app.move_preview.is_none(), "nothing is built for the layers about to be copied");
+    drop(super::SnapshotSlot::take().expect("no render of the original holds the slot"));
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, alt);
+    assert!(crate::move_mods::duplicated(&app), "the copy is made");
+    let _ = super::display_doc(&mut app, 0);
+    assert!(super::snapshot_drag(&app), "the copy's drag follows the pointer as a snapshot");
+}
+
+/// A click makes a preview too, and its render holds the only slot until it ends: a drag pressed on the same
+/// layers soon after takes that render over instead of staying live to its end.
+#[test]
+fn a_drag_pressed_right_after_a_click_takes_over_the_clicks_render() {
+    let mut app = large_layer_app();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    assert!(super::display_doc(&mut app, 0).is_none(), "the canvas shows the document");
+    assert!(super::snapshot_drag(&app), "the press starts the render");
+    // Its render is still running (the real one may end any time: the channel is the test's own).
+    let (_running, rx) = std::sync::mpsc::channel();
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().rx = Some(rx);
+    // Marks the render the click started.
+    let marker = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[0.0, 1.0, 0.0, 1.0]] };
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().picture = Some(marker);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 2048.0, y: 64.0 }, m);
+    assert!(app.move_preview.is_none() && app.move_spare.is_some(), "the click leaves its render running");
+
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    assert!(super::snapshot_drag(&app), "the drag has a picture, though the click's render may still hold the slot");
+    assert!(app.move_spare.is_none(), "the render is spent");
+    let picture = app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).and_then(|s| s.picture.as_ref());
+    assert!(picture.is_some_and(|b| b.px == [[0.0, 1.0, 0.0, 1.0]]), "it is the click's render, not a new one");
+}
+
+/// A spare render of other layers (or another revision) is not taken over.
+#[test]
+fn a_spare_render_of_other_layers_is_not_taken_over() {
+    let mut app = large_layer_app();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    let (_running, rx) = std::sync::mpsc::channel();
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().rx = Some(rx);
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).unwrap().picture =
+        Some(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[0.0, 1.0, 0.0, 1.0]] });
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 2048.0, y: 64.0 }, m);
+    assert!(app.move_spare.is_some());
+    // The document changed meanwhile (its snapshot is another one).
+    app.move_spare.as_mut().unwrap().source = std::sync::Weak::new();
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    assert!(app.move_spare.is_none(), "spent either way");
+    assert!(app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).is_none_or(|s| s.picture.is_none()), "no picture of the other document");
+}
+
+/// The render of a snapshot is taken once, at the start of the frame (`each_pass`), not by the view
+/// that draws it: a view prepared earlier in the frame than the one that took it would show the
+/// layers hidden (the views share the canvas's texture) without the picture.
+#[test]
+fn a_snapshot_render_is_taken_at_the_start_of_the_frame_for_every_view() {
+    let mut app = banded();
+    start_costly_drag(&mut app);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").rx = Some(rx);
+    let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
+    tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
+    let ctx = egui::Context::default();
+    let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    let picture = |app: &PhotocraftApp| app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).is_some_and(|s| s.picture.is_some());
+    let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
+    assert!(!picture(&app), "drawing a view takes nothing");
+    super::super::document_area::each_pass(&mut app, &ctx);
+    assert!(picture(&app), "the frame's start took it");
+    ctx.tex_manager().write().take_delta().clear();
+}
+
+/// The Navigator draws the snapshot where the canvas does, over the document in its preview box.
+#[test]
+fn a_snapshot_is_placed_in_the_navigator_box_like_on_the_canvas() {
+    let mut app = banded();
+    start_costly_drag(&mut app);
+    let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture =
+        Some(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px });
+    let ctx = egui::Context::default();
+    let doc = app.session.active().unwrap().doc.size;
+    let navigator = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 200.0));
+    let (w, h) = (f64::from(doc.width), f64::from(doc.height));
+    let to_box = |p: Point| egui::pos2(navigator.min.x + (p.x / w) as f32 * navigator.width(), navigator.min.y + (p.y / h) as f32 * navigator.height());
+    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_none(), "not while the canvas still shows the layers");
+    let _ = super::display_doc(&mut app, 0).expect("the canvas hides the layers");
+    let Some(egui::Shape::Mesh(mesh)) = super::snapshot_mesh(&mut app, &ctx, 0, to_box) else { panic!("the Navigator draws the snapshot") };
+    ctx.tex_manager().write().take_delta().clear();
+    assert!(mesh.vertices.iter().all(|v| navigator.expand(0.01).contains(v.pos)), "inside the box: {:?}", mesh.vertices);
+    let (left, right) = (mesh.vertices[0].pos.x, mesh.vertices[1].pos.x);
+    assert!((right - left) > navigator.width() * 0.9, "the band spans the document: {left}..{right}");
+}
+
+/// The Navigator's body is a memoized view: while a drag's picture is drawn over it, its version holds the picture's
+/// state (it appears, its texture, the offset) so the body runs and draws it at the pointer; a plain hover and a drag
+/// with no picture shown leave the version alone.
+#[test]
+fn the_navigator_version_follows_the_drag_picture() {
+    let nav = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "navigator");
+    let m = egui::Modifiers::NONE;
+    let mut app = banded();
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    assert!(app.move_preview.as_ref().is_some_and(|p| p.snapshot.is_some()), "a snapshot drag");
+    let before = nav(&app);
+    assert!(super::picture_key(&app).is_none(), "its render has not arrived");
+    // The pointer moves with no picture to show: the Navigator replays.
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2158.0, y: 94.0, pressure: 1.0 }, m);
+    assert_eq!(nav(&app), before, "no picture, no change");
+    // The picture appears.
+    let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture =
+        Some(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px });
+    // The panels run before the canvas: until the canvas hides the layers there is nothing to draw, though the texture
+    // is made and the pointer has moved. A version that changed here would stay the same once they are hidden.
+    let ctx = egui::Context::default();
+    let to_box = |p: Point| egui::pos2(p.x as f32 / 20.0, p.y as f32 / 20.0);
+    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_none(), "the canvas still shows the layers");
+    ctx.tex_manager().write().take_delta().clear();
+    assert_eq!(nav(&app), before, "nothing to draw yet");
+    let _ = super::display_doc(&mut app, 0).expect("the canvas hides the layers");
+    let textured = nav(&app);
+    assert_ne!(textured, before, "the layers are hidden: the Navigator runs again");
+    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_some(), "and draws the picture");
+    assert_eq!(nav(&app), textured, "the same state settles");
+    // The offset changes.
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2250.0, y: 120.0, pressure: 1.0 }, m);
+    let moved = nav(&app);
+    assert_ne!(moved, textured, "the picture follows the pointer");
+    // A plain hover.
+    app.hover_doc = Some([10.0, 20.0]);
+    assert_eq!(nav(&app), moved, "a hover runs no Navigator");
+    // The drag ends.
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 2250.0, y: 120.0 }, m);
+    assert!(super::picture_key(&app).is_none(), "no picture once the drag ends");
+    assert_ne!(nav(&app), moved, "the end of the drag");
+}
+
+/// In the running window, every frame of a drag shows the layer once: the frame that hides it on the
+/// canvas draws the snapshot, whether that arrives while the pointer rests at the press or later.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_frame_that_hides_the_layer_draws_its_snapshot() {
+    fn draws(shape: &egui::Shape, textures: &[egui::TextureId]) -> bool {
+        match shape {
+            egui::Shape::Mesh(mesh) => textures.contains(&mesh.texture_id),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| draws(s, textures)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().any(|s| draws(&s.shape, textures)),
+            _ => false,
+        }
+    }
+    for arrives_at_rest in [true, false] {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.background_jobs = false;
+            with_large_layer(app)
+        });
+        h.run_steps(4);
+        let view = &mut h.state_mut().ui.views[0];
+        view.zoom = 0.2;
+        view.clear_pending();
+        h.run_steps(3);
+        let at = h.state().last_canvas_rect.center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        // Its render arrives when the test says so.
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.state_mut().move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot from the press on").rx = Some(rx);
+        let arrived = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[1.0, 0.0, 0.0, 1.0]] };
+        let mut hidden = Vec::new();
+        let mut frame = |h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
+            h.run_steps(1);
+            let p = h.state().move_preview.as_ref().expect("the drag goes on");
+            let textures: Vec<_> = p.snapshot.iter().flat_map(|s| &s.textures).map(|(_, t)| t.id()).collect();
+            let drawn = h.output().shapes.iter().any(|s| draws(&s.shape, &textures));
+            assert_eq!(p.shown.is_some(), drawn, "arrives at rest {arrives_at_rest}, frame {}: hidden and drawn together", hidden.len());
+            hidden.push(drawn);
+        };
+        if arrives_at_rest {
+            tx.send(arrived).unwrap();
+            frame(&mut h);
+            frame(&mut h);
+            h.event(egui::Event::PointerMoved(at + egui::vec2(60.0, 20.0)));
+        } else {
+            h.event(egui::Event::PointerMoved(at + egui::vec2(60.0, 20.0)));
+            frame(&mut h);
+            frame(&mut h);
+            tx.send(arrived).unwrap();
+        }
+        for _ in 0..3 {
+            frame(&mut h);
+        }
+        assert_eq!((hidden[1], hidden[4]), (false, true), "the layer, then its snapshot");
+    }
+}
+
+/// A view that stops suiting the snapshot mid-drag (zoomed in, Pixel Art Preview) sends the drag
+/// on live, under a key that tells the canvas to redraw where the layer was hidden and where it is.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_snapshot_drag_goes_on_live_once_the_view_no_longer_suits_it() {
+    let changes: [(&str, Setup); 4] = [
+        ("zoomed in", |app| app.ui.views[0].zoom = 4.0),
+        ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
+        ("with Proof Colors", |app| {
+            app.session.execute("view.proofColors", json!({"on": true})).unwrap();
+        }),
+        ("with Gamut Warning", |app| {
+            app.session.execute("view.gamutWarning", json!({"on": true})).unwrap();
+        }),
+    ];
+    for (case, change) in changes {
+        let mut app = large_layer_app();
+        app.ui.views[0].zoom = 0.25;
+        start_costly_drag(&mut app);
+        // Its render has arrived: the canvas hides the layer under the picture.
+        let arrived = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[1.0, 0.0, 0.0, 1.0]] };
+        app.move_preview.as_mut().unwrap().snapshot.as_mut().unwrap().picture = Some(arrived);
+        let moving = app.session.active().unwrap().active_layer.unwrap();
+        let (hidden, before) = super::display_doc(&mut app, 0).unwrap();
+        assert!(!hidden.layer(moving).unwrap().visible, "{case}: hidden under the picture");
+        change(&mut app);
+        let (shown, now) = super::display_doc(&mut app, 0).unwrap();
+        assert!(!super::snapshot_drag(&app) && shown.layer(moving).unwrap().visible, "{case}: live");
+        let st = app.session.active().unwrap();
+        let (doc, revision, canvas) = (st.doc.id, st.revision, st.doc.bounds());
+        assert_eq!(super::damage(&app, doc, revision, before, now), Some(canvas), "{case}: the canvas redraws the layer");
+    }
+}
+
+/// A drag with a selection on every kind of layer without pixels of its own (#27066): a targeted mask gives up its
+/// selected part, and with the layer itself targeted the layer moves whole, its linked mask with it.
+#[test]
+fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    for kind in ["adjustment", "fill", "type", "shape", "smart"] {
+        for (mask_target, tool, mods) in
+            [(true, Tool::Move, egui::Modifiers::NONE), (true, Tool::RectMarquee, ctrl), (false, Tool::Move, egui::Modifiers::NONE)]
+        {
+            let what = format!("{kind}, mask targeted: {mask_target}, {tool:?}");
+            let (mut app, id) = masked_layer_without_pixels(kind);
+            app.ui.mask_target = mask_target;
+            // Targeting a mask brings back its own swatches; the area a patch leaves takes the background colour.
+            app.sync_mask_targets();
+            app.session.tools.background = [1.0; 4];
+            app.ui.tool = tool;
+            let steps = app.session.active().unwrap().history.past_len();
+            let mask = |app: &PhotocraftApp, x, y| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+            drag(&mut app, [20.0, 20.0], [50.0, 20.0], mods);
+            assert_eq!(offset(&app).is_some(), mask_target, "{what}: a piece floats");
+            if mask_target {
+                app.run("select.drop", json!({})).unwrap();
+                let selection = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+                assert_eq!(selection, Rect::new(40, 10, 60, 30), "{what}: the outline goes with it");
+            }
+            assert_eq!(mask(&app, 45, 15), 0.0, "{what}: the selected patch moved");
+            assert!(mask(&app, 15, 15) > 0.5, "{what}: and left its place");
+            let (stays, lands) = (mask(&app, 15, 55), mask(&app, 45, 55));
+            assert_eq!((stays, lands), if mask_target { (0.0, 1.0) } else { (1.0, 0.0) }, "{what}: the patch outside the selection");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{what}: one step");
+            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!((mask(&app, 15, 15), mask(&app, 45, 15), mask(&app, 15, 55)), (0.0, 1.0, 0.0), "{what}: one undo puts the mask back");
+        }
+    }
+}
+
+/// #29255: at 100% zoom the selection tool counts the column right of a solid rectangle as inside. The Ctrl press it hands
+/// to Move keeps that decision, so Auto-Select does not pick the opaque layer below and only the adjustment and the
+/// selection move.
+#[test]
+fn a_ctrl_drag_from_the_shifted_edge_keeps_the_adjustment_despite_auto_select() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    // The first pixel beyond the selection's right edge, then its bottom edge.
+    for (from, to) in [([30.5, 20.0], [60.5, 20.0]), ([20.0, 30.5], [20.0, 60.5])] {
+        let (mut app, id) = masked_layer_without_pixels("adjustment");
+        // The Background made an ordinary, unlocked and opaque layer: Auto-Select can pick it.
+        let below = app.session.active().unwrap().doc.layers[0].id;
+        app.session
+            .edit("unlock", |doc, _| {
+                let layer = doc.layer_mut(below).unwrap();
+                layer.locks = Default::default();
+                layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 100, 80), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!app.session.active().unwrap().doc.is_background(below));
+        app.ui.mask_target = false;
+        app.sync_mask_targets();
+        app.ui.tool = Tool::RectMarquee;
+        app.ui.tool_options.move_auto_select = true;
+        let i = app.session.active_index().unwrap();
+        app.ui.views[i].zoom = 1.0;
+        let (dx, dy) = ((to[0] - from[0]) as i32, (to[1] - from[1]) as i32);
+        let selection = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        let steps = app.session.active().unwrap().history.past_len();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, ctrl);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, ctrl);
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, ctrl);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.active_layer, Some(id), "{from:?}: the adjustment stays the active layer");
+        assert_eq!(selection(&app), Rect::new(10 + dx, 10 + dy, 30 + dx, 30 + dy), "{from:?}: the selection moved");
+        let mask = |x, y| st.doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+        assert_eq!(mask(10 + dx, 10 + dy), 0.0, "{from:?}: the adjustment's mask moved");
+        let lower = st.doc.layer(below).unwrap().surface().unwrap();
+        assert_eq!([(5, 5), (95, 5), (5, 75), (95, 75)].map(|(x, y)| lower.sample_channel(x, y, 3)), [1.0; 4], "{from:?}: the layer below did not move");
+        assert_eq!(st.history.past_len(), steps + 1, "{from:?}: one step");
+    }
+}
+
+/// An adjustment layer's unlinked mask stays put, in the preview and after the release, when the layer itself is dragged
+/// with a selection; targeted, the mask gives up its selected part (#27066).
+#[test]
+fn a_selection_drag_of_an_adjustment_layer_leaves_its_unlinked_mask_in_place() {
+    for mask_target in [false, true] {
+        let (mut app, id) = masked_layer_without_pixels("adjustment");
+        app.run("layer.layerMask.linked", json!({"linked": false})).unwrap();
+        app.ui.mask_target = mask_target;
+        app.ui.tool = Tool::Move;
+        let landed = |doc: &photocraft_doc::Document| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(45, 15, 0) == 0.0;
+        let m = egui::Modifiers::NONE;
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 20.0, pressure: 1.0 }, m);
+        let shown = super::display_doc(&mut app, 0).expect("a live preview").0;
+        assert_eq!(landed(&shown), mask_target, "preview, mask targeted: {mask_target}");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 20.0 }, m);
+        assert_eq!(offset(&app).is_some(), mask_target, "mask targeted: {mask_target}: a piece floats");
+        if mask_target {
+            app.run("select.drop", json!({})).unwrap();
+        }
+        assert_eq!(landed(&app.session.active().unwrap().doc), mask_target, "release, mask targeted: {mask_target}");
+    }
+}
+
+/// A 100 × 80 document whose active layer is of `kind`, with a linked white mask holding two black patches,
+/// (10..30)² and one 40 px below it, and the upper one selected.
+fn masked_layer_without_pixels(kind: &str) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    let (command, params) = match kind {
+        "adjustment" => ("layer.newAdjustmentLayer.invert", json!({})),
+        "fill" => ("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})),
+        "type" => ("type.create", json!({"text": "Hi", "x": 10, "y": 60})),
+        "shape" => ("shape.create", json!({"kind": "rect", "rect": [5, 5, 60, 70], "fill": "#ff0000"})),
+        _ => ("layer.new.layer", json!({})),
+    };
+    app.session.execute(command, params).unwrap();
+    if kind == "smart" {
+        app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    }
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+            mask.surface.fill_rect(Rect::new(10, 50, 30, 70), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    (app, id)
+}
+
+/// #29255: the linked mask and the outline move together even though the layer has no pixels to float.
+#[test]
+fn dragging_an_adjustment_or_fill_carries_the_selection_from_preview_through_undo() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    for (kind, tool, mods) in
+        [("adjustment", Tool::Move, egui::Modifiers::NONE), ("fill", Tool::Move, egui::Modifiers::NONE), ("adjustment", Tool::RectMarquee, ctrl)]
+    {
+        let (mut app, id) = masked_layer_without_pixels(kind);
+        app.ui.mask_target = false;
+        app.sync_mask_targets();
+        app.ui.tool = tool;
+        let selection = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        let lower_patch = |app: &PhotocraftApp, x| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, 55, 0);
+        let before = selection(&app);
+        let steps = app.session.active().unwrap().history.past_len();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, mods);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 20.0, pressure: 1.0 }, mods);
+        assert_eq!(crate::canvas::tools::selection::shown_offset(&app), Some((30, 0)), "{kind}, {tool:?} preview");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 20.0 }, mods);
+        assert_eq!(selection(&app), Rect::new(40, 10, 60, 30), "{kind}, {tool:?} release");
+        assert_eq!((lower_patch(&app, 15), lower_patch(&app, 45)), (1.0, 0.0));
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(selection(&app), before);
+        assert_eq!((lower_patch(&app, 15), lower_patch(&app, 45)), (0.0, 1.0));
+    }
 }

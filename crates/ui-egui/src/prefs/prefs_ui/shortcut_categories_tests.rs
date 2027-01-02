@@ -55,8 +55,8 @@ fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 /// The categories in the order the dialog lists them, and the dropdown's own AccessKit value reads
-/// the category in use. Panel Menus and Taskspaces have no rows yet (#25169 and #25170), and
-/// stay in the dropdown all the same, so it does not change shape as they arrive.
+/// the category in use. Panel Menus has no rows yet (#25169) and stays in the dropdown all the same, so it does not
+/// change shape as they arrive.
 #[test]
 fn the_shortcuts_for_dropdown_lists_the_categories_in_order() {
     let mut h = harness();
@@ -76,6 +76,9 @@ fn the_dialog_opens_on_application_menus() {
     let mut h = harness();
     open(&mut h);
     assert_eq!(area(h.state()), MENU_AREA);
+    // The menus open closed (#25167): File shows its commands once opened.
+    h.query_all(by().role(Role::Heading)).find(|n| label(n) == "File").expect("the File menu row").click();
+    h.run_steps(3);
     let shown = rows(&mut h);
     assert!(shown.iter().any(|row| row == "Close"), "the menu commands are listed: {shown:?}");
     assert!(!shown.iter().any(|row| row.starts_with("Move Tool")), "the tool rows wait for their own category: {shown:?}");
@@ -145,7 +148,7 @@ fn every_row_of_the_catalog_has_exactly_one_category() {
 
 /// A panel toggle and a workspace-opening command stay under Application Menus, where their menus
 /// list them. Panel Menus holds the panels' own flyout commands and Taskspaces the keys used inside
-/// a workspace; PhotoCraft has neither yet, so only the tool rail leaves Application Menus.
+/// a workspace (#25170), not the commands that open one.
 #[test]
 fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
     let mut h = harness();
@@ -156,7 +159,7 @@ fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
     assert_eq!(of("type.panels.character"), MENU_AREA, "Type > Panels > Character Panel keeps its menu place");
     assert_eq!(of("select.selectAndMask"), MENU_AREA, "Select > Select and Mask… keeps its menu place");
     assert_eq!(of("edit.contentAwareFill"), MENU_AREA, "Edit > Content-Aware Fill… keeps its menu place");
-    // Only the tool rail leaves Application Menus for now.
+    // The tool rail leaves Application Menus.
     assert_eq!(of("tools.select.pencil"), TOOL_AREA);
     let areas = shortcuts_for();
     let holds = |id: &str, command: &str| {
@@ -164,7 +167,7 @@ fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
         areas.iter().find(|area| area.id == id).is_some_and(|area| (area.rows)(row))
     };
     assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#25169)");
-    assert!(!holds(TASKSPACES_AREA, "select.selectAndMask"), "Taskspaces waits for the keys used inside a workspace");
+    assert!(!holds(TASKSPACES_AREA, "select.selectAndMask"), "the command that opens a workspace is not one of its keys");
 }
 
 /// The category the dialog last showed is the one it opens on, including after Cancel.

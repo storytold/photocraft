@@ -524,6 +524,40 @@ fn camera_rendering(cam: &[[f32; 3]], w: usize, h: usize) -> Vec<u8> {
     jpeg(Image::from_u8(w as u32, h as u32, ChannelLayout::Rgb, px).unwrap())
 }
 
+#[test]
+fn camera_matching_replaces_calibrated_color_and_survives_redevelopment() {
+    use photocraft_io::raw::{CameraMatching, CameraModel, DEVELOPED_NOTE, RawTuning, developed_camera_matching, import_raw_tuned};
+
+    let (w, h) = (480, 320);
+    let camera = patches(w, h);
+    let preview = camera_rendering(&camera, w, h);
+    let mut raw = DngSpec::cfa(w, h, mosaic(&camera, w, [0, 1, 1, 2], 0, 65535));
+    raw.make = "PhotoCraft Test".into();
+    raw.model = "Studio".into();
+    raw.as_shot_neutral = Some([1.0; 3]);
+    raw.color_matrix1 = Some((21, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]));
+    raw.ifd0_extra.push((514, Val::Long(vec![preview.len() as u32])));
+    raw.ifd0_extra.push((513, Val::Long(vec![0])));
+    let preview_offset = raw.build().len() as u32;
+    raw.ifd0_extra.last_mut().unwrap().1 = Val::Long(vec![preview_offset]);
+    let mut bytes = raw.build();
+    bytes.extend(preview);
+
+    let factory = import("studio.dng", &bytes).unwrap();
+    let policy = CameraMatching { global: false, cameras: vec![(CameraModel { make: raw.make, model: raw.model }, true)] };
+    let opts = photocraft_io::ImportOptions { camera_matching: Some(std::sync::Arc::new(policy)), ..Default::default() };
+    let matched = photocraft_io::import_with_options("studio.dng", &bytes, &opts).unwrap();
+    assert!(fitted(&matched.warnings), "{:?}", matched.warnings);
+    let redeveloped = import_raw_tuned("studio.dng", &bytes, &RawTuning { camera_matching: true, ..Default::default() }).unwrap().0;
+    let pixels = |r: &photocraft_io::ImportResult| photocraft_io::document_to_image(&r.document, &mut Vec::new()).unwrap().data().to_vec();
+    assert_ne!(pixels(&factory), pixels(&matched), "camera rendering changes the sensor develop");
+    assert_eq!(pixels(&matched), pixels(&redeveloped), "re-developing retains the camera rendering");
+    assert!(!developed_camera_matching(&factory.warnings));
+    assert!(developed_camera_matching(&matched.warnings), "initial open retains the requested look");
+    assert!(developed_camera_matching(&redeveloped.warnings), "tuned open retains the requested look for further redevelops");
+    assert!(!redeveloped.warnings.iter().any(|warning| warning.contains(DEVELOPED_NOTE)), "tuned open is not a default open");
+}
+
 fn jpeg(img: Image) -> Vec<u8> {
     photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 95, ..Default::default() }).unwrap()
 }
@@ -773,7 +807,10 @@ fn a_kept_decode_gives_the_same_pixels_and_decodes_once() {
         let before = decodes_on_this_thread();
         let opened = import_raw_demosaic_keeping(name, bytes, Demosaic::default()).unwrap();
         assert_eq!(decodes_on_this_thread() - before, 1, "{name}: the open");
+        let stage = photocraft_io::raw::kept_raw_stage(bytes).expect("the open kept its decode");
+        assert!(photocraft_io::raw::kept_raw_stage(bytes).is_some(), "{name}: reading the stage keeps the decode");
         let kept = take_kept_decode(bytes).expect("the open kept its decode");
+        assert_eq!(stage, kept.raw_stage(), "{name}: the stage of the kept decode");
         assert!(take_kept_decode(bytes).is_none(), "{name}: taking it removes it");
         let mut reference = pixels(&import(name, bytes).unwrap());
         assert_eq!(pixels(&opened), reference, "{name}: keeping changes nothing about the open");
@@ -995,4 +1032,21 @@ fn raw_open_camera_wb_legacy_baseline_pixels() {
             11_608_494_287_871_286_357,
         )
     );
+}
+
+#[test]
+fn raf_camera_matching_uses_the_same_identity_as_the_developed_document() {
+    use photocraft_io::raw::{CameraMatching, CameraModel, developed_camera_matching};
+    use photocraft_raw::testgen::{RafSpec, mosaic_cfa};
+
+    let (w, h) = (24, 12);
+    let bytes = RafSpec::new(w, h, mosaic_cfa(&scene(w, h), w, &[0, 1, 1, 2], 2, 1024, 16000), vec![0, 1, 1, 2]).build();
+    let factory = import("shot.raf", &bytes).unwrap();
+    let model = CameraModel::from_exif(factory.document.metadata.exif.as_deref().unwrap()).unwrap();
+    for global in [false, true] {
+        let policy = CameraMatching { global, cameras: vec![(model.clone(), !global)] };
+        let opts = photocraft_io::ImportOptions { camera_matching: Some(std::sync::Arc::new(policy)), ..Default::default() };
+        let opened = photocraft_io::import_with_options("shot.raf", &bytes, &opts).unwrap();
+        assert_eq!(developed_camera_matching(&opened.warnings), !global);
+    }
 }

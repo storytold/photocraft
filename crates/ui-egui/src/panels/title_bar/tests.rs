@@ -149,3 +149,20 @@ fn no_menu_bar_title_is_cut_while_the_access_keys_show() {
         }
     }
 }
+
+/// #26232: on Windows the bar's free band is the window's caption to the system, which takes both presses of a double
+/// click there and reports it through the root window's hit sink. The double click maximizes the window, as the
+/// system's own caption does.
+#[test]
+fn a_double_click_windows_reports_on_the_free_title_bar_maximizes_the_window() {
+    use craft::window::native::{CaptionEvent, Hits as _};
+    let mut h = integrated_app(WINDOW, 1.0, with_unsaved_work);
+    let sink = craft::ui::runtime::windows::WindowHost::of(&h.ctx).install_hit_sink(ViewportId::ROOT);
+    h.run_steps(2);
+    // Left of the caption buttons, past the menus and the title: only the bar's own band lies there.
+    let close = h.get_by_label("Close").rect();
+    let at = egui::pos2(close.left() - 120.0, close.center().y);
+    sink.caption(CaptionEvent::BandDouble([at.x, at.y]));
+    let sent = commands(&mut h, 3);
+    assert!(sent.contains(&ViewportCommand::Maximized(true)), "the double click maximizes the window: {sent:?}");
+}

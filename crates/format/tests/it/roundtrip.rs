@@ -12,6 +12,41 @@ use photocraft_raster::Rgba8Image;
 const MODES: [ColorMode; 4] = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab];
 
 #[test]
+fn artboard_auto_size_canvas_options_roundtrip_and_default_on_legacy() {
+    for (auto_size, shrinkwrap) in [(false, false), (true, false), (true, true)] {
+        let mut doc = Document::new("Auto-size", photocraft_geom::Size::new(200, 150), ColorMode::Rgb, SampleType::U8);
+        doc.artboard_auto_size_canvas = auto_size;
+        doc.artboard_shrinkwrap_on_save = shrinkwrap;
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        let loaded = load_from_bytes(&bytes).unwrap();
+        assert_eq!(loaded.artboard_auto_size_canvas, auto_size);
+        assert_eq!(loaded.artboard_shrinkwrap_on_save, shrinkwrap);
+        assert_eq!(loaded, doc);
+    }
+
+    // Shrinkwrap is omitted from a manifest when on, so it reads back as on; it never loads ticked
+    // under an unticked Auto-size Canvas.
+    let mut odd = Document::new("Odd pair", photocraft_geom::Size::new(200, 150), ColorMode::Rgb, SampleType::U8);
+    odd.artboard_auto_size_canvas = false;
+    odd.artboard_shrinkwrap_on_save = true;
+    let loaded = load_from_bytes(&save_to_bytes(&odd, &SaveOptions::default()).unwrap()).unwrap();
+    assert!(!loaded.artboard_auto_size_canvas);
+    assert!(!loaded.artboard_shrinkwrap_on_save);
+
+    // Legacy manifests omitting both fields load with both options enabled.
+    let doc = Document::new("Legacy", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&zip.read(zip.find("manifest.json").unwrap(), 1 << 20).unwrap()).unwrap();
+    let doc_obj = manifest["document"].as_object_mut().unwrap();
+    doc_obj.remove("artboard_auto_size_canvas");
+    doc_obj.remove("artboard_shrinkwrap_on_save");
+    let parsed: photocraft_format::manifest::DocM = serde_json::from_value(manifest["document"].clone()).unwrap();
+    assert!(parsed.artboard_auto_size_canvas);
+    assert!(parsed.artboard_shrinkwrap_on_save);
+}
+
+#[test]
 fn elliptical_gradient_native_round_trip_and_omitted_legacy_ratio() {
     use photocraft_doc::{Color, Fill, GradientStyle};
     let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, GradientStyle::Radial, false);
@@ -503,13 +538,24 @@ zip_cases! {
 
 #[test]
 fn directory_bundle_roundtrip_all_modes() {
-    // The directory bundle runs the zip save's `prepare` and object encoding and differs only in the container, which
-    // does not depend on mode or depth: every mode x depth is `zip_cases!` above (#15652).
+    // Every mode and depth uses the rich fixture in the ZIP cases above (#15652).
+    // Use synthetic samples here to exercise the directory manifest and both object stores.
     for (mode, depth) in [(ColorMode::Rgb, SampleType::U8), (ColorMode::Lab, SampleType::F32)] {
-        let doc = rich_doc(mode, depth);
+        let mut doc = Document::new("Directory round trip", photocraft_doc::Size::new(12, 8), mode, depth);
+        doc.icc_profile = Some(blob(1, 500));
+        let mut paint = Layer::raster("Paint", doc.pixel_format());
+        let pixels = paint.surface_mut().unwrap();
+        pixels.write_pixel(2, 3, &[0.25, 0.5, 0.75, 1.0]);
+        pixels.write_pixel(-1, 3, &[1.0, 0.25, 0.5, 0.5]);
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.write_pixel(2, 3, &[0.5]);
+        paint.mask = Some(mask);
+        doc.layers.push(paint);
+
         let dir = temp_dir("dir");
-        PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+        let saved = PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
         assert!(dir.join("manifest.json").is_file());
+        assert!(saved.tiles_written > 1 && saved.blobs_written > 0, "{mode:?} {depth:?}: directory objects were written");
         assert_eq!(load_path(&dir).unwrap(), doc, "{mode:?} {depth:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -719,26 +765,30 @@ fn zip_incremental_only_new_tiles() {
 
 #[test]
 fn directory_incremental_and_gc() {
-    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Incremental save", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut kept = Layer::raster("Keep", doc.pixel_format());
+    kept.surface_mut().unwrap().write_pixel(2, 2, &[1.0, 0.0, 0.0, 1.0]);
+    let mut removed = Layer::raster("Remove", doc.pixel_format());
+    removed.surface_mut().unwrap().write_pixel(2, 2, &[0.0, 1.0, 0.0, 1.0]);
+    let obsolete = removed.id;
+    doc.layers.extend([kept, removed]);
+
     let dir = temp_dir("gc");
     let mut w = PcraftWriter::new();
     let s1 = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert_eq!(s1.tiles_written, s1.tiles_total);
+    assert_eq!((s1.tiles_written, s1.tiles_total), (2, 2));
     let s2_same_writer = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert_eq!(s2_same_writer.tiles_written, 0);
-    assert_eq!(s2_same_writer.tiles_reused, s2_same_writer.tiles_total);
+    assert_eq!((s2_same_writer.tiles_written, s2_same_writer.tiles_reused), (0, 2));
     // A fresh writer still skips files already on disk.
     let s2 = PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert_eq!(s2.tiles_written, 0);
-    assert_eq!(s2.objects_removed, 0);
-    // Delete a layer: its unique tiles get garbage-collected.
-    let paint = doc.layers[1].id;
-    doc.remove(paint);
+    assert_eq!((s2.tiles_written, s2.tiles_reused, s2.objects_removed), (0, 2, 0));
+    // Delete a layer: its unique tile is collected and the other is reused.
+    doc.remove(obsolete);
     let s3 = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert!(s3.objects_removed > 0, "{s3:?}");
+    assert_eq!((s3.tiles_written, s3.tiles_reused, s3.objects_removed), (0, 1, 1));
     assert_eq!(load_path(&dir).unwrap(), doc);
     let files = std::fs::read_dir(dir.join("tiles")).unwrap().count();
-    assert_eq!(files, s3.tiles_total);
+    assert_eq!(files, 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -836,8 +886,14 @@ fn directory_save_rejects_manifest_symlink_without_overwriting_target() {
 
     assert!(PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).is_err());
     assert_eq!(std::fs::read(&external_manifest).unwrap(), b"keep manifest");
-    // Refused before any object is written: `tiles/` is missing or empty.
-    assert_eq!(std::fs::read_dir(dir.join("tiles")).map_or(0, |entries| entries.count()), 0);
+    // Refused before any object is written: `tiles/` is missing or empty. Only a missing
+    // directory counts as empty; any other read error (permission, not a directory) fails.
+    let objects = match std::fs::read_dir(dir.join("tiles")) {
+        Ok(entries) => entries.count(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => panic!("reading tiles/ failed: {e}"),
+    };
+    assert_eq!(objects, 0);
 
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
@@ -1700,4 +1756,54 @@ fn effects_saved_in_add_order_open_in_canonical_order() {
     let state = comp.states.first().unwrap().appearance.as_ref().unwrap();
     assert!(ranks(&state.effects.items).is_sorted(), "{:?}", state.effects.items);
     assert!(matches!(state.effects.items.last(), Some(Effect::DropShadow(_))));
+}
+
+/// A comp duplicated without being applied keeps the apply marker and the layout source apart. The
+/// manifest names the layout source as the applied comp, which is all an older build reads, and the
+/// marker next to it, so this build gets both back.
+#[test]
+fn a_duplicated_comp_keeps_marker_and_layout_source_apart() {
+    use photocraft_doc::LayerComp;
+
+    let comp = |id: u32, name: &str| LayerComp {
+        id,
+        name: name.into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: true,
+        apply_appearance: true,
+        states: Vec::new(),
+    };
+    let mut doc = Document::new("Comps", photocraft_doc::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    doc.layer_comps = vec![comp(1, "A"), comp(2, "B"), comp(3, "B copy")];
+    // A supplied the layers, then B was duplicated.
+    doc.last_applied_comp = Some(3);
+    doc.layout_comp = Some(1);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let manifest = read_manifest(&bytes).unwrap().document;
+    assert_eq!(manifest.last_applied_comp, Some(1), "an older build compares the layers with the comp they came from");
+    let loaded = load_from_bytes(&bytes).unwrap();
+    assert_eq!((loaded.last_applied_comp, loaded.layout_comp), (Some(3), Some(1)));
+
+    // The document's own state supplied the layers: an older build sees no applied comp.
+    doc.layout_comp = Some(0);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(read_manifest(&bytes).unwrap().document.last_applied_comp, None);
+    let loaded = load_from_bytes(&bytes).unwrap();
+    assert_eq!((loaded.last_applied_comp, loaded.layout_comp), (Some(3), Some(0)));
+
+    // Without a layout source the marker is written as before.
+    doc.layout_comp = None;
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(read_manifest(&bytes).unwrap().document.last_applied_comp, Some(3));
+    let loaded = load_from_bytes(&bytes).unwrap();
+    assert_eq!((loaded.last_applied_comp, loaded.layout_comp), (Some(3), None));
+
+    // An older build saved the file again and dropped what it does not know: the layout source stays
+    // the marked comp.
+    let mut json = serde_json::to_value(read_manifest(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap().document).unwrap();
+    json.as_object_mut().unwrap().remove("layout_comp");
+    json.as_object_mut().unwrap().remove("marked_comp");
+    let old: photocraft_format::manifest::DocM = serde_json::from_value(json).unwrap();
+    assert_eq!((old.last_applied_comp, old.layout_comp, old.marked_comp), (Some(3), None, None));
 }

@@ -1,5 +1,5 @@
 //! RAW Develop's Save Images through `file.rawSaveImages`: each raw developed with its own settings and written under
-//! the name the parts give it, a taken name never replaced, the size, depth and format options applied, and every
+//! the name the parts give it, a taken name numbered and never replaced, the size, depth and format options applied, and every
 //! option PhotoCraft can't honour refused before anything is written.
 
 use std::path::{Path, PathBuf};
@@ -76,8 +76,8 @@ fn a_taken_name_is_never_replaced_and_the_other_raws_are_still_written() {
     std::fs::write(&taken, b"not ours").unwrap();
     let report = save(json!([{"path": a}, {"path": b}]), json!({"format": "jpeg"})).unwrap();
     assert_eq!(std::fs::read(&taken).unwrap(), b"not ours", "the file that was there is kept");
-    assert_eq!(report["errors"].as_array().map(Vec::len), Some(1), "{report}");
-    assert_eq!(report["errors"][0]["file"], "a.dng");
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert!(dir.path().join("a_1.jpg").is_file(), "the taken name is numbered: {report}");
     assert!(dir.path().join("b.jpg").is_file(), "Save in Same Location writes beside the original, and the other raw is written");
 }
 
@@ -219,4 +219,18 @@ fn same_location_writes_into_a_folder_whose_name_ends_in_a_backslash() {
     let [a] = raws(&folder, &["a.dng"]).try_into().unwrap();
     let report = save(json!([{"path": a}]), json!({"format": "png"})).unwrap();
     assert!(folder.join("a.png").is_file(), "the file is beside its original: {report}");
+}
+
+/// Save Images develops each raw in a scratch session of its own; a PSD it writes still follows the user's Disable
+/// Compression of PSD and PSB Files (#25917).
+#[test]
+fn a_psd_follows_disable_compression_of_psd_and_psb_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a] = raws(dir.path(), &["a.dng"]).try_into().unwrap();
+    let mut s = crate::session();
+    s.edit_prefs(|p| p.file_handling.disable_psd_compression = true);
+    let report = s.execute(RAW_SAVE_IMAGES, json!({"files": [{"path": a}], "options": {"format": "psd"}})).unwrap();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let file = craft_psd::PsdFile::from_bytes(&std::fs::read(dir.path().join("a.psd")).unwrap()).unwrap();
+    assert_eq!(file.image_data.compression, craft_psd::Compression::Raw, "the merged image is written raw");
 }

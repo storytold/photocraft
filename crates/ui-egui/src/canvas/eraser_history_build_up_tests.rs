@@ -22,7 +22,9 @@ fn setup(build_up: bool, hardness: f32, opacity: f32) -> Box<PhotocraftApp> {
     place(&mut app, ALPHA_UP, "#0000ff");
     let snapshot = app.run("history.newSnapshot", json!({"name": "Blue"})).unwrap()["snapshot"].clone();
     app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+    app.run("select.all", json!({})).unwrap();
     app.run("edit.clear", json!({})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
     place(&mut app, COLOUR, "#00c800");
     place(&mut app, ALPHA_DOWN, "#00c800");
     app.ui.tool = Tool::Eraser;
@@ -253,12 +255,36 @@ fn only_the_primary_canvas_repeats_a_held_history_eraser() {
     let pressed = count(&tools);
     app.ctx().input_mut(|i| i.time += 0.1);
     let response = Default::default();
-    after_run(&mut app, &mut tools, CanvasHost { idx: 0, window: Some(1), view: 0 }, &response);
+    after_run(&mut app, &mut tools, CanvasHost { idx: 0, window: Some(1), view: 0 }, &response, None);
     assert_eq!(count(&tools), pressed);
-    after_run(&mut app, &mut tools, CanvasHost::main(0), &response);
+    after_run(&mut app, &mut tools, CanvasHost::main(0), &response, None);
     assert!(count(&tools) > pressed);
     app.canvas_tools = tools;
     release(&mut app, COLOUR, Modifiers::NONE);
+}
+
+/// With Use Tablet Pressure off the drag has no pen data. A timed commit says so, and Brush Pose
+/// sizes its dabs; the others send supplied pressure. The preview shows either as committed.
+#[test]
+fn a_history_stroke_without_pen_data_commits_the_dabs_it_previews() {
+    for (tool, build_up) in [(Tool::Eraser, false), (Tool::Eraser, true), (Tool::HistoryBrush, false)] {
+        let mut app = setup(build_up, 1.0, 1.0);
+        app.run("prefs.set", json!({"path": "tools.useTabletPressure", "value": false})).unwrap();
+        app.ui.tool = tool;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        let pose = json!({"enabled": true, "pressure": 0.5, "overridePressure": false});
+        app.run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1, "buildUp": build_up, "pressureSize": true, "pose": pose}})).unwrap();
+        press(&mut app, COLOUR, Modifiers::NONE);
+        move_in_next_frame(&mut app, [50, 35], 0.1);
+        move_in_next_frame(&mut app, [65, 35], 0.1);
+        let preview = display_doc(&mut app, 0).0;
+        release(&mut app, [65, 35], Modifiers::NONE);
+        assert!(app.retouch_from_live, "{tool:?}, build-up {build_up}: the release takes the preview's pixels");
+        let done = app.session.active().unwrap().doc.clone();
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        let px = |d: &photocraft_doc::Document, x, y| d.layer(id).unwrap().surface().unwrap().rgba(x, y);
+        assert!((0..72).all(|y| (0..232).all(|x| px(&done, x, y) == px(&preview, x, y))), "{tool:?}, build-up {build_up}");
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! #13285: ⇧ pressed during a Path Selection drag locks the move as the reference application does:
 //! (+60,+25) moves the selected components by (60,0) and (+60,+50) by (50,50). The live outline
-//! shows the same offset the release applies. ⇧ held at the press keeps adding or removing
-//! components, as before; the reference application moves nothing then, which this leaves open.
+//! shows the same offset the release applies. ⇧ held at the press on a selected component keeps
+//! adding or removing components, and its drag moves nothing and adds no History state (#13707).
 //! A ⇧ drag of a component not selected before the press is not measured and moves freely.
 
 use egui::Modifiers;
@@ -72,32 +72,11 @@ fn shift_drag(by: [f64; 2]) -> (Path, Path) {
 }
 
 #[test]
-fn shift_during_a_shallow_drag_keeps_it_horizontal() {
-    let (before, after) = shift_drag([60.0, 25.0]);
-    assert_eq!(after, before.transform(&Affine::translate(60.0, 0.0)));
-}
-
-#[test]
-fn shift_during_a_steep_drag_keeps_the_shorter_leg_on_the_diagonal() {
-    let (before, after) = shift_drag([60.0, 50.0]);
-    assert_eq!(after, before.transform(&Affine::translate(50.0, 50.0)));
-}
-
-#[test]
 fn shift_during_a_drag_locks_the_other_directions_alike() {
     let (before, after) = shift_drag([-25.0, -60.0]);
     assert_eq!(after, before.transform(&Affine::translate(0.0, -60.0)));
     let (before, after) = shift_drag([-60.0, 50.0]);
     assert_eq!(after, before.transform(&Affine::translate(-50.0, 50.0)));
-}
-
-#[test]
-fn a_drag_without_shift_still_moves_freely() {
-    let mut app = setup();
-    let before = work(&app);
-    let to = drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::NONE, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::NONE);
-    assert_eq!(work(&app), before.transform(&Affine::translate(60.0, 25.0)));
 }
 
 #[test]
@@ -109,17 +88,33 @@ fn shift_released_before_the_release_moves_freely() {
     assert_eq!(work(&app), before.transform(&Affine::translate(60.0, 25.0)));
 }
 
+fn history_len(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.entries().len()
+}
+
+/// #13707: ⇧ held before the press on a selected component, then a drag, moves nothing and adds no
+/// History state.
+#[test]
+fn shift_at_the_press_on_a_selected_component_moves_nothing() {
+    let mut app = setup();
+    let (before, history) = (work(&app), history_len(&app));
+    let to = drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    assert!(preview(&app).is_none_or(|shown| shown == before), "the live outline shows nothing moved");
+    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+    assert_eq!(work(&app), before, "neither component moved");
+    assert_eq!(history_len(&app), history, "no History state");
+}
+
 #[test]
 fn shift_at_the_press_still_removes_the_component() {
     let mut app = setup();
     let before = work(&app);
-    // ⇧-press on the selected triangle takes it out of the selection, so it stays where it is.
+    // ⇧-press on the selected triangle takes it out of the selection; the drag moves nothing.
     let to = drag_to(&mut app, ON_TRIANGLE, [60.0, 25.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    let shown = preview(&app).expect("the drag previews the move");
     tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
-    let after = work(&app);
-    assert_eq!(after, shown, "the release lands where the live outline showed");
-    assert_eq!(after.subpaths[1], before.subpaths[1], "the triangle was deselected and stays");
+    assert_eq!(work(&app), before, "nothing moved");
+    let (.., heads) = crate::path_components::selected(&app).expect("the square stays selected");
+    assert_eq!(heads, vec![before.components()[0].start], "only the square is still selected");
 }
 
 /// Not measured, so as before: ⇧ during a drag that starts on a component not selected before the

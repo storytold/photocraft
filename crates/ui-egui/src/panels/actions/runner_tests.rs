@@ -841,6 +841,35 @@ fn recorded_save_as_with_the_suggested_name_saves_each_document_under_its_own() 
     assert!(app.replay_save("file.saveAs", &json!({"folder": "out"})).is_err());
 }
 
+/// #17197: a recorded Save a Copy whose folder and format resolve to the document's own file replaces it only with
+/// `overwrite`, as the engine's command does; a copy into another folder is unaffected.
+#[test]
+fn a_recorded_folder_copy_onto_the_documents_own_file_needs_overwrite() {
+    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let log = written.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, _| photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))),
+        write: Some(Box::new(move |path, _| {
+            log.borrow_mut().push(path.to_string());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "out/first.psd"})).unwrap();
+    let saved = written.borrow().len();
+    let own = json!({"folder": "out", "extension": "psd"});
+    assert!(app.replay_save("file.saveACopy", &own).is_err(), "the document's own file is not replaced without consent");
+    assert_eq!(written.borrow().len(), saved, "nothing was written");
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "overwrite": true})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 1, "an approved replacement writes");
+    app.replay_save("file.saveACopy", &json!({"folder": "elsewhere", "extension": "psd"})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 2, "a different folder needs no consent");
+}
+
 fn layer_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.name.clone()).filter(|n| n != "Background").collect()
 }
@@ -1401,6 +1430,160 @@ fn equalize_step_with_a_selection_opens_its_choices() {
     assert!(gray(&app, 12, 1) < 0.05 && gray(&app, 12, 12) > 0.95, "outside the selection too");
 }
 
+/// A recorded `selectedAreaOnly` shows in the step's dialog and OK unchanged runs it as recorded (#30381): the
+/// recorded bool is not refused by, nor overwrites, the dialog's radio choice.
+#[test]
+fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
+    for (only, shown) in [(false, "entire"), (true, "selected")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        let mut action = new_action(
+            "Equalize",
+            vec![
+                (crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })),
+                (crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })),
+                ("layer.new.layer".into(), json!({"name": "After"})),
+            ],
+        );
+        action.dialogs.extend([0, 1]);
+        add_action(&mut app, action);
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let gray = |app: &PhotocraftApp, x: i32, y: i32| app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().pixel(x, y)[0];
+
+        // Cancel ends the action at the dialog.
+        let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+        answer_cancel(&mut app, result["paused"]["dialog"].as_u64().unwrap()).unwrap();
+        assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after Cancel");
+        assert_eq!(app.session.active().unwrap().active_layer, Some(layer), "the next step did not run");
+
+        let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+        let id = result["paused"]["dialog"].as_u64().unwrap();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], shown, "recorded {only}");
+        answer_ok(&mut app, id).unwrap();
+        let outside = gray(&app, 12, 1);
+        if only {
+            assert!((outside - 0.4).abs() < 0.01, "recorded true leaves the outside alone: {outside}");
+        } else {
+            assert!(outside < 0.05, "recorded false maps the outside too: {outside}");
+        }
+        // OK went on to the second Equalize step's dialog, whose own OK goes on with the step after it.
+        let second = app.paused_playbacks.paused.values().next().and_then(|p| p.dialog).expect("the second dialog waits");
+        answer_ok(&mut app, second.value()).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "After");
+        assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after OK");
+    }
+}
+
+/// Record Again on an Equalize step stores the choice OK had; Cancel keeps the step and lets go of it.
+#[test]
+fn record_again_on_an_equalize_step_stores_the_new_choice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": true }))]));
+    let stored = |app: &PhotocraftApp| app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"].clone();
+    // The dialog's remembered choice starts on Selected Area Only, so an Entire Image OK that forgets to remember shows.
+    let used = crate::equalize_ui::open(&mut app).value();
+    set_field(&mut app, used, "selectedAreaOnly", json!("selected")).unwrap();
+    answer_ok(&mut app, used).unwrap();
+    let mut remembered = "selected";
+    for (ok, choice, expected) in [(false, "entire", true), (true, "entire", false), (true, "selected", true)] {
+        let recorded = if stored(&app) == true { "selected" } else { "entire" };
+        let revision = app.session.active().unwrap().revision;
+        let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], recorded, "the editor opens on the step's choice");
+        set_field(&mut app, id, "selectedAreaOnly", json!(choice)).unwrap();
+        if ok { answer_ok(&mut app, id) } else { answer_cancel(&mut app, id) }.unwrap();
+        assert_eq!(stored(&app), expected);
+        assert_eq!(app.session.active().unwrap().revision != revision, ok, "only OK runs Equalize");
+        assert!(app.held_record_again.is_none(), "the editor holds no step any more");
+        // Only an OK changes the choice the dialog opens on, whichever choice it was.
+        if ok {
+            remembered = choice;
+        }
+        let id = crate::equalize_ui::open(&mut app).value();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], remembered, "the dialog opens on the choice Record Again ran");
+        answer_cancel(&mut app, id).unwrap();
+    }
+}
+
+/// The editor asks only for the scope, so Record Again's OK keeps the layer a step names and equalizes that layer.
+#[test]
+fn record_again_on_an_equalize_step_keeps_its_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+    let a = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({"name": "B"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({"selectedAreaOnly": true, "layer": "A"}))]));
+    let before = app.session.active().unwrap().doc.layer(a).unwrap().surface().unwrap().pixel(1, 1)[0];
+    let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, id, "selectedAreaOnly", json!("entire")).unwrap();
+    answer_ok(&mut app, id).unwrap();
+    let params = app.session.actions().list.actions()[0].steps[0].params.clone();
+    assert_eq!(params["layer"], "A", "the step still names its layer");
+    assert_eq!(params["selectedAreaOnly"], false);
+    let after = app.session.active().unwrap().doc.layer(a).unwrap().surface().unwrap().pixel(1, 1)[0];
+    assert!(after != before, "the named layer was equalized, not the active one");
+}
+
+/// Without a selection Record Again shows the command's plain form: OK unchanged keeps the recorded setting (#30381).
+#[test]
+fn record_again_on_an_equalize_step_without_a_selection_keeps_its_setting() {
+    for only in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only }))]));
+        let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        answer_ok(&mut app, id).unwrap();
+        assert_eq!(app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"], only);
+        assert!(app.held_record_again.is_none(), "OK recorded the step");
+    }
+}
+
+/// A step the engine refuses (the entire image on a smart object) ends its Action at OK, and its choice is not
+/// remembered.
+#[test]
+fn a_refused_equalize_step_ends_its_action() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    let used = crate::equalize_ui::open(&mut app).value();
+    set_field(&mut app, used, "selectedAreaOnly", json!("selected")).unwrap();
+    answer_ok(&mut app, used).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    let mut action = new_action(
+        "Equalize",
+        vec![(crate::equalize_ui::COMMAND.into(), json!({"selectedAreaOnly": false})), ("layer.new.layer".into(), json!({"name": "After"}))],
+    );
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    let layer = app.session.active().unwrap().active_layer;
+    let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+    let _ = answer_ok(&mut app, result["paused"]["dialog"].as_u64().unwrap());
+    assert!(app.ui.status_error, "the refusal is reported: {}", app.ui.status);
+    assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after the refusal");
+    assert_eq!(app.session.active().unwrap().active_layer, layer, "the next step did not run");
+    app.run("layer.new.layer", json!({})).unwrap();
+    let id = crate::equalize_ui::open(&mut app).value();
+    assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected", "the refused choice is not remembered");
+}
+
 /// An 8×6 document, a Child action whose first step (a blur) shows its dialog and whose
 /// second step adds a "Suffix" layer, and recording into Owner started.
 fn recording_with_dialog_child() -> Box<PhotocraftApp> {
@@ -1485,7 +1668,11 @@ fn a_failing_step_dialog_command_ends_the_recorded_call_once() {
     let id = pause_child(&mut app);
     assert!(app.session.recording.target.is_none(), "recording stays suspended while the step dialog is open");
     // The dialog takes only values its row accepts, so the command fails on the document: the layer it filters is locked.
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    {
+        let st = app.session.active().unwrap();
+        assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().locks.all);
+    }
     assert!(answer_ok(&mut app, id).is_err(), "the dialog command fails");
     assert!(app.session.recording.target.is_some(), "recording comes back when the dialog command fails");
     assert_eq!(suffixes(&app), 0, "the action stops at the failed step");
@@ -1498,7 +1685,11 @@ fn an_abandoned_step_dialog_leaves_no_paused_playback() {
     let mut app = recording_with_dialog_child();
     let id = pause_child(&mut app);
     // The dialog takes only values its row accepts, so the command fails on the document: the layer it filters is locked.
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    {
+        let st = app.session.active().unwrap();
+        assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().locks.all);
+    }
     assert!(answer_ok(&mut app, id).is_err(), "the dialog command fails");
     assert!(app.paused_playbacks.paused.is_empty(), "the failed dialog ends its pause");
     app.run("actions.stop", json!({})).unwrap();
@@ -1681,6 +1872,96 @@ fn deny_wide_blur(id: &str, params: &Value) -> photocraft_engine::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// #30820: OK in a playing action's Median dialog counts before the action's next step, also when the run is a background job:
+/// a Last Filter after it repeats those values and not the ones confirmed earlier.
+#[test]
+fn last_filter_after_a_step_dialog_repeats_what_the_dialog_confirmed() {
+    const MEDIAN: &str = "filter.noise.median";
+    // Two-pixel stripes: a small radius keeps them, a large one does not.
+    let striped = |background: bool| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 24, "height": 24, "background": "#ffffff"})).unwrap();
+        for x in (0..24).step_by(6) {
+            app.run("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 24})).unwrap();
+            app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+        app.background_jobs = background;
+        app
+    };
+    let pixels = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    let run_twice = |second: u32| {
+        let mut app = striped(false);
+        app.run(MEDIAN, json!({"radius": 1})).unwrap();
+        app.run(MEDIAN, json!({"radius": second})).unwrap();
+        pixels(&app)
+    };
+    let (repeated, earlier) = (run_twice(1), run_twice(8));
+    assert_ne!(repeated, earlier);
+    for background in [false, true] {
+        let mut app = striped(background);
+        app.session.begin_dialog_run(MEDIAN);
+        app.session.execute(MEDIAN, json!({"radius": 8})).unwrap();
+        app.session.end_dialog_run();
+        app.session.execute("edit.undo", json!({})).unwrap();
+        let mut action = new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4})), ("filter.lastFilter".into(), json!({}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        let paused = play(&mut app, &json!({"action": "Median"})).unwrap();
+        let id = paused["paused"]["dialog"].as_u64().unwrap();
+        set_field(&mut app, id, "radius", json!(1)).unwrap();
+        answer_ok(&mut app, id).unwrap();
+        assert!(pixels(&app) == repeated, "background job {background}");
+    }
+}
+
+/// #30820: OK in Record Again's editor counts like OK in the dialog, so Last Filter repeats the values it confirmed, not those the
+/// dialog confirmed before; a cancelled edit counts for nothing.
+#[test]
+fn last_filter_after_record_again_repeats_what_its_editor_confirmed() {
+    const MEDIAN: &str = "filter.noise.median";
+    // Two-pixel stripes: a small radius keeps them, a large one does not.
+    let striped = || {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 24, "height": 24, "background": "#ffffff"})).unwrap();
+        for x in (0..24).step_by(6) {
+            app.run("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 24})).unwrap();
+            app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+        app
+    };
+    let pixels = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    // Median with 1, then 8, undone: the picture Last Filter runs on, with the radius it repeats.
+    let scripted = |last: u32| {
+        let mut app = striped();
+        app.run(MEDIAN, json!({"radius": 1})).unwrap();
+        app.run(MEDIAN, json!({"radius": 8})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        app.run(MEDIAN, json!({"radius": last})).unwrap();
+        pixels(&app)
+    };
+    let (repeated, earlier) = (scripted(8), scripted(1));
+    assert_ne!(repeated, earlier);
+
+    let mut app = striped();
+    add_action(&mut app, new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4}))]));
+    let dialog = crate::filter_dialog::open(&mut app, MEDIAN).unwrap().value();
+    set_field(&mut app, dialog, "radius", json!(1)).unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    let edited = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, edited, "radius", json!(8)).unwrap();
+    answer_ok(&mut app, edited).unwrap();
+    app.session.execute("edit.undo", json!({})).unwrap();
+    let cancelled = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, cancelled, "radius", json!(2)).unwrap();
+    answer_cancel(&mut app, cancelled).unwrap();
+    app.session.execute("filter.lastFilter", json!({})).unwrap();
+    assert!(pixels(&app) == repeated);
 }
 
 /// Build a two-tone raster whose blur changes pixels, with a real action step configured to open its dialog.
@@ -2194,7 +2475,7 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
     add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
-    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
     let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
     let cases = [
@@ -2202,7 +2483,7 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
         (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
     ];
     for (lang, expected) in cases {
-        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Expose")));
         assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
     }
 }
@@ -2215,7 +2496,7 @@ fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edi
     app.ui.tool = Tool::Brush;
     app.ui.brush_tool = Tool::Brush;
     app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
-    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into(), 0));
     app.run("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
     app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
     add_action(
@@ -2245,6 +2526,47 @@ fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edi
     assert!(app.session.tools.current_preset.is_none(), "the explicit stored-brush patch clears brush-library identity");
     assert!(app.paused_playbacks.timer.is_none());
     assert_eq!(app.session.recording.playing, 0);
+}
+
+#[test]
+fn deferred_duplicate_tool_preset_matches_the_recorded_occurrence() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("actions.setPlayback", json!({"performance": "step", "seconds": 1, "singleState": true})).unwrap();
+    app.ui.tool = Tool::Brush;
+    app.ui.brush_tool = Tool::Brush;
+    app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into(), 0));
+    use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
+    for size in [31.0, 73.0] {
+        app.session.presets_mut().tool_presets.push(ToolPreset {
+            name: "Shared Eraser".into(),
+            tool: "eraser".into(),
+            options: json!({"brush": {"size": size}}),
+        });
+    }
+    app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
+    add_action(
+        &mut app,
+        new_action(
+            "Second eraser preset then brush",
+            vec![
+                ("tool.presets.select".into(), json!({"preset": "Shared Eraser", "occurrence": 1, "deferBrush": true})),
+                ("tools.setBrush".into(), json!({"brush": {"size": 73.0}})),
+            ],
+        ),
+    );
+
+    let first = play(&mut app, &json!({"action": "Second eraser preset then brush"})).unwrap();
+    assert_eq!(first["ran"], 1, "the duplicate preset selection is shown before its brush step: {first}");
+    assert!(first.get("failed").is_none(), "{first}");
+    assert_eq!(app.ui.tool, Tool::Eraser);
+    assert_eq!(app.session.tools.brush.size, 12.0, "the matching second occurrence defers its brush patch");
+
+    app.paused_playbacks.timer.as_mut().expect("Step by Step waits before the brush step").due = web_time::Instant::now();
+    let ctx = app.ctx().clone();
+    ctx.run_ui(Default::default(), |ui| playback::tick(&mut app, ui.ctx())).drop_without_applying_deltas();
+    assert_eq!(app.session.tools.brush.size, 73.0, "the recorded brush step applies the selected duplicate's patch");
 }
 
 #[test]
@@ -2281,11 +2603,11 @@ fn a_shortcut_played_action_failing_on_global_light_keeps_its_step_line() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     add_action(&mut app, new_action("Light", vec![("layer.layerStyle.globalLight".into(), json!({"angle": 10, "altitude": 50}))]));
-    assign_shortcut(&mut app, "Light", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
     let catalog = "\tthe document has only the Background layer\tle document n'a que le calque d'arrière-plan\n";
     for lang in [crate::i18n::Lang::EN, crate::i18n::fixture_lang("fr", catalog)] {
-        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Light")));
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Light")));
         assert!(app.ui.status.starts_with("Step 1 (layer.layerStyle.globalLight) failed: "), "{}", app.ui.status);
         assert!(app.ui.status.ends_with("only the Background layer") || app.ui.status.ends_with("calque d'arrière-plan"), "{}", app.ui.status);
     }
@@ -2304,9 +2626,9 @@ fn a_users_key_plays_an_action_automation_wrote_under_its_gate() {
     let mut planted = new_action("Backup", vec![("file.openAs".into(), json!({"path": "/outside/secret.png"}))]);
     planted.automation = true;
     add_action(&mut app, planted);
-    assign_shortcut(&mut app, "Backup", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
-    crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Backup"));
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Backup"));
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status.contains("disabled"), "the refusal is reported: {}", app.ui.status);
     assert!(app.session.authorize.is_none(), "the kept gate is removed after playback");
@@ -2574,4 +2896,256 @@ fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor(
     let stored = &app.session.actions().list.actions()[0].steps[0].params;
     assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
     assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
+}
+
+/// Warp Text's editor has no row for `removeFauxBold`: the recorded value is one of the editor's own values, so its
+/// preview and OK share it, except when its answer is Style None, which keeps Faux Bold as in the menu's dialog (#32432).
+#[test]
+fn a_recorded_warp_text_step_keeps_faux_bold_when_its_editor_answers_style_none() {
+    for (style, record) in [("arc", false), ("arc", true), ("none", false), ("none", true)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 60, "text": "Warp", "size": 24})).unwrap();
+        app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+        let mut action = new_action("Warp", vec![("type.warpText".into(), json!({"style": "arc", "removeFauxBold": true}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+
+        let dialog = if record {
+            record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap()
+        } else {
+            play(&mut app, &json!({"action": "Warp"})).unwrap()["paused"]["dialog"].as_u64().unwrap()
+        };
+        set_field(&mut app, dialog, "style", json!(style)).unwrap();
+        answer_ok(&mut app, dialog).unwrap();
+        let faux_bold = crate::type_tool::target_text(&app).unwrap().char_runs().iter().all(|run| run.style.faux_bold);
+        assert_eq!(faux_bold, style == "none", "{style}, record again {record}");
+        if record {
+            let stored = &app.session.actions().list.actions()[0].steps[0].params;
+            assert_eq!(stored.get("removeFauxBold").is_some(), style != "none", "{style}");
+        }
+    }
+}
+
+/// A Conditional Mode Change step dialog of a paused action converts the document on OK. When the action was edited
+/// while the dialog was open, the action does not resume, but the conversion stays and its settings are remembered.
+/// Playback opens no such dialog by itself today, so the pause is made the way `pause_for_dialog` makes it.
+#[test]
+fn a_conditional_mode_change_step_remembers_its_settings_when_the_action_fails_to_resume() {
+    use crate::dialogs::conditional_mode_change_dialog::COMMAND;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let action = new_action("Convert", vec![(COMMAND.into(), json!({"from": "rgb", "to": "lab"})), ("layer.new.layer".into(), json!({"name": "after"}))]);
+    add_action(&mut app, action.clone());
+    let dialog = open_recorded_editor(&mut app, COMMAND, &json!({"from": "rgb", "to": "lab"})).unwrap();
+    let token = app.paused_playbacks.pause("Convert".into(), 1, None);
+    let paused = app.paused_playbacks.paused.get_mut(&token).unwrap();
+    paused.dialog = Some(dialog);
+    paused.played = vec![action];
+    assert!(!app.session.prefs().dialogs.contains_key(COMMAND));
+    edit_actions(&mut app, |list| list[0].steps[1].params = json!({"name": "edited"}));
+    let error = answer_ok(&mut app, dialog.value()).unwrap_err();
+    assert!(error.contains("changed while it was paused"), "{error}");
+    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Lab, "the document was converted");
+    assert!(!layer_names(&app).contains(&"after".to_string()) && !layer_names(&app).contains(&"edited".to_string()), "the action did not resume");
+    assert_eq!(app.session.prefs().dialogs.get(COMMAND), Some(&json!({"from": ["rgb"], "to": "lab"})));
+}
+
+/// #17197: a replayed Save a Copy into a folder writes what the engine's command does: flat with `layers: false`, and a
+/// TIFF without its layers unless the step asks for them.
+#[test]
+fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let services = crate::Services {
+        export: Some(Box::new(move |doc, _, settings| {
+            log.borrow_mut().push((doc.layers.len(), settings.tiff_layers));
+            Ok((vec![0], Vec::new()))
+        })),
+        write: Some(Box::new(|_, _| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "layers": false})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif"})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif", "tiffLayers": true})).unwrap();
+    let seen = seen.borrow();
+    assert_eq!(seen[0].0, 1, "one flat layer");
+    assert_eq!((seen[1].1, seen[2]), (false, (layers, true)));
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
+}
+
+/// An adjustment that runs as a background job still refuses a locked layer at OK: the dialog stays open with the
+/// reason, and an action paused at it stays paused and goes on once OK succeeds.
+#[test]
+fn a_locked_layer_keeps_the_adjustment_dialog_and_its_paused_action() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = true;
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let mut a = new_action("Dim", vec![("image.adjustments.levels".into(), json!({"outWhite": 120})), ("select.all".into(), json!({}))]);
+    a.dialogs.insert(0);
+    add_action(&mut app, a);
+    // Locked before the play: an edit while the action is paused would end it for that reason instead.
+    app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    let v = play(&mut app, &json!({"action": "Dim"})).unwrap();
+    let dialog = v["paused"]["dialog"].as_u64().unwrap();
+    let refusal = answer_ok(&mut app, dialog).unwrap_err();
+    assert!(refusal.contains("is locked"), "{refusal}");
+    assert!(open_id(&app, dialog).is_some(), "the dialog stays open");
+    token(&app, dialog);
+    assert!(app.session.active_job().is_none(), "no job started");
+    assert!(app.session.active().unwrap().doc.selection.is_none());
+    app.run("layer.lockLayers", json!({"pixels": false})).unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    assert!(!app.dialog_open());
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "the step after the dialog ran");
+}
+
+/// #31830: a preset step whose shape was deleted still plays, and the end of the Play says so, also when the step is
+/// in a called action and another action of the set plays after it.
+#[test]
+fn a_played_preset_step_reports_its_missing_shape_at_the_end() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    let first = app.session.actions().list.actions().len();
+    add_action(&mut app, new_action("Parent", vec![("actions.play".into(), json!({"action": "Child"}))]));
+    add_action(&mut app, new_action("Last", vec![("tools.swapColors".into(), json!({}))]));
+    add_action(&mut app, new_action("Child", vec![("tool.presets.select".into(), json!({"preset": "Old"}))]));
+
+    let played = runner::play_targets(&mut app, &[first, first + 1], 0, 0).unwrap().unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    report_play(&mut app, &played);
+    assert!(app.ui.status.contains("Gone"), "{:?}, {played}", app.ui.status);
+
+    let played = runner::play_targets(&mut app, &[first + 1], 0, 0).unwrap().unwrap();
+    report_play(&mut app, &played);
+    assert!(!app.ui.status.contains("Gone"), "the next Play reports only its own steps: {:?}", app.ui.status);
+}
+
+/// #31830: of two paused actions, only the one that played the preset reports its missing shape, whichever goes on first.
+#[test]
+fn a_paused_action_keeps_its_own_missing_shape_report() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    let blur = |id: &str| (id.to_owned(), json!({"radius": 1}));
+    let mut plain = new_action("Plain", vec![blur("filter.blur.gaussianBlur")]);
+    plain.dialogs.insert(0);
+    add_action(&mut app, plain);
+    let mut preset = new_action("Preset", vec![("tool.presets.select".into(), json!({"preset": "Old"})), blur("filter.blur.boxBlur")]);
+    preset.dialogs.insert(1);
+    add_action(&mut app, preset);
+
+    let [plain, preset] = ["Plain", "Preset"].map(|name| play(&mut app, &json!({"action": name})).unwrap()["paused"]["dialog"].as_u64().unwrap());
+    answer_ok(&mut app, plain).unwrap();
+    assert!(!app.ui.status.contains("Gone"), "{:?}", app.ui.status);
+    // The helper returns a warning in the status bar as an error.
+    let shown = answer_ok(&mut app, preset).unwrap_err();
+    assert!(shown.contains("Gone"), "{shown}");
+}
+
+/// An action step that deletes the selected snapshot returns the document to the snapshot above, so it waits
+/// for an open Free Transform box as the command does. A step for a snapshot that is not selected still runs.
+#[test]
+fn a_step_deleting_the_selected_snapshot_waits_for_an_open_transform() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 40})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    let snap = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    let app_ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &app_ctx).unwrap();
+    add_action(&mut app, new_action("Held", vec![("history.deleteSnapshot".into(), json!({"snapshot": snap, "selected": true}))]));
+    add_action(&mut app, new_action("Free", vec![("history.deleteSnapshot".into(), json!({"snapshot": first}))]));
+
+    let r = play(&mut app, &json!({"action": "Held"})).unwrap();
+    assert!(r["failed"]["error"].as_str().unwrap().contains("Commit or cancel the transform first"), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 2, "nothing was deleted");
+    assert!(app.ui.transform.is_some(), "the box stays");
+
+    let r = play(&mut app, &json!({"action": "Free"})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 1);
+}
+
+/// Each preset step's notice stays in one Play's report: a later one, in the same action or a later action of the set,
+/// also across a pause at a step dialog, never replaces it, and a repeated one is said once.
+#[test]
+fn a_played_set_keeps_every_preset_steps_notice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Damaged", "tool": "ellipseShape", "options": {"toolOptions": "x"}})).unwrap();
+    let unreadable = app.run("tool.presets.select", json!({"preset": "Damaged"})).unwrap()["warning"].as_str().unwrap().to_owned();
+    let select = |name: &str| ("tool.presets.select".to_owned(), json!({"preset": name}));
+    let blur = || ("filter.blur.boxBlur".to_owned(), json!({"radius": 1}));
+    let both = |shown: &str| {
+        let (shape, options) = (shown.find("Gone").expect(shown), shown.find(&unreadable).expect(shown));
+        assert!(shape < options, "in the order of the steps: {shown}");
+        assert_eq!((shown.matches("Gone").count(), shown.matches(&unreadable).count()), (1, 1), "{shown}");
+    };
+
+    let first = app.session.actions().list.actions().len();
+    add_action(&mut app, new_action("Steps", vec![select("Old"), select("Damaged"), select("Old"), select("Damaged")]));
+    add_action(&mut app, new_action("Shape", vec![select("Old")]));
+    add_action(&mut app, new_action("Options", vec![select("Damaged")]));
+    let mut paused = new_action("Paused options", vec![select("Damaged"), blur()]);
+    paused.dialogs.insert(1);
+    add_action(&mut app, paused);
+    let mut paused = new_action("Paused shape", vec![select("Old"), blur()]);
+    paused.dialogs.insert(1);
+    add_action(&mut app, paused);
+    let [steps, shape, options, paused_options, paused_shape] = [0, 1, 2, 3, 4].map(|n| first + n);
+
+    for targets in [vec![steps], vec![shape, options]] {
+        let played = runner::play_targets(&mut app, &targets, 0, 0).unwrap().unwrap();
+        report_play(&mut app, &played);
+        both(&app.ui.status);
+    }
+    // Paused in the later action, then in the earlier one.
+    for targets in [vec![shape, paused_options], vec![paused_shape, options]] {
+        let played = runner::play_targets(&mut app, &targets, 0, 0).unwrap().unwrap();
+        let dialog = played["paused"]["dialog"].as_u64().expect("waits at the blur dialog");
+        // The helper returns a warning in the status bar as an error.
+        both(&answer_ok(&mut app, dialog).unwrap_err());
+    }
+}
+
+/// A step dialog of Image Processor that asks for the first RAW's settings must not continue the paused
+/// action: the processor would run later, outside it. The step fails, the preview closes, nothing runs.
+#[test]
+fn paused_step_dialog_refuses_the_pending_first_raw_request_and_does_not_resume() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    let (w, h) = (24, 16);
+    std::fs::write(&first, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"name":"keep this","width":12,"height":8})).unwrap();
+    app.run("prefs.set", json!({"values":{"rawDefaults.openInCameraRaw":false,"rawDefaults.writeXmpSidecars":false}})).unwrap();
+    let out = root.path().join("out");
+    let request = json!({"input":[first],"output":out,"format":"png","openFirstImage":true});
+    add_action(
+        &mut app,
+        new_action("Dialog RAW", vec![("file.scripts.imageProcessor".into(), request.clone()), ("layer.new.layer".into(), json!({"name":"After RAW"}))]),
+    );
+    let token = app.paused_playbacks.pause(runner::PlayRef::from("Dialog RAW"), 1, None);
+    let error = run_paused(&mut app, token, "file.scripts.imageProcessor", request).unwrap_err();
+    assert!(error.contains("explicit RAW settings"), "{error}");
+    assert!(app.raw.is_none(), "the preview is closed");
+    assert!(!crate::dialogs::image_processor_ui::first_raw::has_pending(&app));
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(!out.exists());
+    assert!(app.paused_playbacks.paused.contains_key(&token), "the caller decides; nothing resumed the action");
+    assert!(!app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
 }
