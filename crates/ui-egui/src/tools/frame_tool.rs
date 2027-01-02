@@ -50,6 +50,8 @@ mod properties_content_buttons_tests;
 #[cfg(test)]
 mod properties_field_tooltip_tests;
 #[cfg(test)]
+mod properties_link_tests;
+#[cfg(test)]
 mod properties_stroke_picker_tests;
 #[cfg(test)]
 mod properties_stroke_range_tests;
@@ -1359,3 +1361,5 @@ mod content_active_tests;
 
 #[cfg(test)]
 mod properties_history_tests;
+#[cfg(test)]
+mod properties_inset_image_tests;

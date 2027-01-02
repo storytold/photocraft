@@ -100,8 +100,9 @@ thread_local! {
     /// Whether the surface painted or filtered on this thread belongs to an RGB document
     /// ([`in_document_mode`]). Indexed and Multichannel documents keep their layers in RGB
     /// surfaces, but only an RGB document's 8-bit pixels compare Darker / Lighter Color by whole
-    /// levels, as the document render does (#17533), and divide and round Filter > Other > Custom
-    /// as the reference application does (#27886). Unset, an RGB surface counts as an RGB document.
+    /// levels, as the document render does (#17533), divide and round Filter > Other > Custom
+    /// as the reference application does (#27886), and weight Blur More by alpha (#30038). Unset,
+    /// an RGB surface counts as an RGB document.
     static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 

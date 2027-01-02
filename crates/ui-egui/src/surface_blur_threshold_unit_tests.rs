@@ -44,3 +44,37 @@ fn check_threshold(command: &str) {
     let alert = dialogs.iter().find_map(|d| d.fields.as_ref()?.get("message")?.as_str()).unwrap();
     assert!(alert.contains("between 2 and 255") && !alert.contains("levels"), "{alert}");
 }
+
+#[test]
+fn surface_blur_ignores_typed_separators_without_replacing_the_selection() {
+    for region in ["en-US", "de-DE"] {
+        let mut app = app();
+        app.framework.use_number_region(region);
+        let input = craft::ui::runtime::frame::FrameInput::new(Default::default()).host(std::sync::Arc::clone(app.framework.host()));
+        craft::ui::runtime::frame::set_input(app.ctx(), input);
+        app.run("file.new", json!({"width": 60, "height": 40})).unwrap();
+        let mut h = harness(app);
+        crate::PhotocraftApp::setup_context(&h.ctx, Default::default());
+        let id = crate::filter_dialog::open(h.state_mut(), "filter.blur.surfaceBlur").unwrap();
+        h.run_steps(4);
+        for (label, key) in [("Radius", "radius"), ("Threshold", "threshold")] {
+            for separator in [".", ","] {
+                let field = || h.get_by_role_and_label(Role::SpinButton, label);
+                let before = field().accesskit_node().value();
+                field().click();
+                h.run_steps(1);
+                h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+                h.event(Event::Text(separator.into()));
+                h.run_steps(1);
+                assert_eq!(h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().value(), before);
+                for text in ["3", separator, "6"] {
+                    h.event(Event::Text(text.into()));
+                    h.run_steps(1);
+                }
+                h.key_press(Key::Tab);
+                h.run_steps(3);
+                assert_eq!(fields(h.state(), id).number(key), Some(36.0), "{region} {key} {separator}");
+            }
+        }
+    }
+}

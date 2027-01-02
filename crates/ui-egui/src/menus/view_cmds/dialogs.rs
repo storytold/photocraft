@@ -195,6 +195,10 @@ fn open_form_values(
 /// form's builder runs at each): a row takes one `visible_when` condition, so a row shown by two values is shown by a
 /// shell key that combines them.
 fn derive(id: &str, fields: &mut DialogFields) {
+    if id == "select.saveSelection" && fields.text("channel").is_some_and(|channel| channel != "new") {
+        // OK must not send a name typed before switching to an existing channel.
+        fields.set("name", FieldValue::Text(String::new()));
+    }
     if id == "layer.new.artboard" {
         crate::dialogs::filter_dialog::artboard_from_layers_preset::derive(fields);
     }
@@ -1731,8 +1735,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         chans.extend(photocraft_engine::channel_cmds::color_names(mode).iter().map(|n| n.to_string()));
     }
     chans.extend(d.channels.iter().map(|c| c.name.clone()));
-    // Save Selection's destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
-    let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).chain(std::iter::once("new".to_string())).collect();
+    // Opening values that are not row defaults.
+    let mut opening = DialogFields::new();
     // The active layer's transparency, and its mask only when it has one.
     let layer = st.active_layer.and_then(|l| d.layer(l));
     let mut load = chans.clone();
@@ -1746,11 +1750,16 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
     let operation =
         || opts(&[("new", tl!("New")), ("replace", tl!("Replace")), ("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
     let rows = match id {
-        "select.saveSelection" => vec![
-            choice("channel", tl!("Channel"), channels(&alphas), "new"),
-            Param::new("name", tl!("Name"), ParamKind::text("")),
-            choice("operation", tl!("Operation"), operation(), "new"),
-        ],
+        "select.saveSelection" => {
+            // The destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
+            let (destinations, selectors) = save_selection_destinations(d);
+            opening.set(DESTINATION_SELECTORS, FieldValue::Json(Value::Object(selectors)));
+            vec![
+                choice("channel", tl!("Channel"), destinations, "new"),
+                Param::new("name", tl!("Name"), ParamKind::text("")).enabled_when("channel", "new").disabled_value(""),
+                choice("operation", tl!("Operation"), operation(), "new"),
+            ]
+        }
         "select.loadSelection" => {
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
             // doesn't offer it; Apply Image and Calculations keep it as a source.
@@ -1855,7 +1864,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         let rows = sources.with_rows(&rows, &mut fields);
         Some((rows, fields))
     } else {
-        Some((rows, DialogFields::new()))
+        Some((rows, opening))
     }
 }
 
@@ -2068,6 +2077,9 @@ mod apply_image_channel_list_tests;
 #[cfg(test)]
 #[path = "../../load_selection_quick_mask_tests.rs"]
 mod load_selection_quick_mask_tests;
+#[cfg(test)]
+#[path = "relink_error_tests.rs"]
+mod relink_error_tests;
 
 #[cfg(test)]
 #[path = "apply_image_remember_tests.rs"]
@@ -2147,6 +2159,50 @@ fn apply_image_layer_selector(id: &str) -> Value {
 /// The channel selector an Apply Image Channel option sends: `{"alpha": index}` for an [`ALPHA_AT`] id, else the id.
 fn apply_image_channel_selector(id: &str) -> Value {
     id.strip_prefix(ALPHA_AT).and_then(|i| i.parse::<u64>().ok()).map_or_else(|| json!(id), |i| json!({"alpha": i}))
+}
+
+/// The hidden Save Selection field that maps a destination id to the command's `channel` selector, for each id that is
+/// not itself that selector.
+const DESTINATION_SELECTORS: &str = "__destinationSelectors";
+
+/// Save Selection's destination options, the alpha channels and then New, with the [`DESTINATION_SELECTORS`] map.
+///
+/// A channel's id is its name, so a script sets it by name, and the name is what the command gets and an Action
+/// records. A name the command would read as New or as a built-in channel goes as `{"name": …}`. An alpha named `new`
+/// and a later one of a repeated name cannot have their name as id: theirs is [`ALPHA_AT`] and the index, lengthened
+/// until no channel has that name. Only the later one of a repeated name needs its position, `{"alpha": index}`.
+fn save_selection_destinations(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, serde_json::Map<String, Value>) {
+    use photocraft_engine::channel_cmds::{ChanRef, parse_ref};
+    let mut options = Vec::new();
+    let mut selectors = serde_json::Map::new();
+    for (i, channel) in doc.channels.iter().enumerate() {
+        let name = channel.name.as_str();
+        let first = doc.channels.iter().position(|c| c.name == name) == Some(i);
+        let mut id = channel.name.clone();
+        if !first || name == "new" {
+            id = format!("{ALPHA_AT}{i}");
+            while doc.channels.iter().any(|c| c.name == id) {
+                id.push('#');
+            }
+        }
+        if !first {
+            selectors.insert(id.clone(), json!({"alpha": i}));
+        } else if name == "new" || parse_ref(&json!(name), doc) != Some(ChanRef::Alpha(i)) {
+            selectors.insert(id.clone(), json!({"name": name}));
+        }
+        options.push((id, Label::from(channel.name.clone())));
+    }
+    options.extend(channels(&["new".to_string()]));
+    (options, selectors)
+}
+
+/// Save Selection's destination as the command takes it: the selector [`DESTINATION_SELECTORS`] holds for the chosen
+/// id, else the id itself (New, or an alpha's plain name).
+pub(crate) fn save_selection_params(map: &mut serde_json::Map<String, Value>) {
+    let selectors = map.remove(DESTINATION_SELECTORS);
+    if let Some(selector) = map.get("channel").and_then(Value::as_str).and_then(|id| selectors.as_ref()?.get(id)).cloned() {
+        map.insert("channel".into(), selector);
+    }
 }
 
 /// A selector as a dialog field: a plain id as text, an explicit selector as JSON.
@@ -2993,7 +3049,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                     return Err(format!("{path}: Relink to File needs a file on disk"));
                 }
                 app.with_document(doc, |app| {
-                    let value = app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path}))?;
+                    let value =
+                        app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path})).map_err(|e| app.relink_read_failed(&path, e))?;
                     crate::notices::io_result_warnings(app, &value, tl!("Relinked Smart Object"));
                     Ok(value)
                 })
@@ -3016,8 +3073,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e.to_string())),
             };
             let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
-            let suggested = convert_to_linked_name(&layer_name, &name, &bytes);
-            Some(app.pick_save(&suggested, move |app, path| {
+            let (suggested, extension) = convert_to_linked_suggestion(&layer_name, &name, &bytes);
+            Some(app.pick_save_embedded(&suggested, extension, move |app, path| {
                 app.with_document(doc, |app| {
                     let value = app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path}))?;
                     crate::notices::io_result_warnings(app, &value, tl!("Converted to a linked Smart Object"));
@@ -3031,7 +3088,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            Some(app.pick_file_filtered_with_path(&[], move |app, file| {
+            Some(app.pick_new_video_layer(move |app, file| {
                 let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
                 // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
@@ -3054,7 +3111,14 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            Some(app.pick_file_bytes(move |app, path, _bytes| {
+            Some(app.pick_footage(move |app, file| {
+                let path = match file {
+                    crate::file_dialog::PickedFile::Path(path) => {
+                        check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                        path
+                    }
+                    crate::file_dialog::PickedFile::Contents(name, _) => name,
+                };
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
                     footage_imported(app, &path, r.as_ref().ok(), true);
@@ -3063,7 +3127,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "view.newGuideLayout" => Some(crate::guide_layout_ui::open(app).map(opened).ok_or_else(|| "no document".into())),
-        "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
+        "type.warpText" => Some(crate::dialogs::warp_text_faux_bold_prompt::open(app, label).map(opened)),
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),
         // Merge to HDR Pro starts with its source dialog; its OK opens the settings form (#14010). The web build keeps
         // the settings form: its picker answers with file contents, which the source list (paths) cannot hold.
@@ -3282,7 +3346,7 @@ const MAX_SUGGESTED_NAME_BYTES: usize = 200;
 /// vector file, a camera raw or a PDF, a file without an extension, and a layer name that already ends in the extension were not
 /// measured in the reference application: they keep the embedded file's name. A gzipped XCF (`.xcf.gz`) counts as one
 /// extension, and the suggestion stays within `MAX_SUGGESTED_NAME_BYTES`.
-pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, bytes: &[u8]) -> String {
+fn convert_to_linked_suggestion(layer_name: &str, embedded_name: &str, bytes: &[u8]) -> (String, Option<String>) {
     // A gzipped XCF is recognised only by `.xcf.gz` (or `.xcfgz`), so `.xcf.gz` is one extension: `.gz` alone would not open.
     let tail = embedded_name.len().checked_sub(".xcf.gz".len());
     let gz_xcf = tail.is_some_and(|at| embedded_name.as_bytes()[at..].eq_ignore_ascii_case(b".xcf.gz"));
@@ -3293,7 +3357,7 @@ pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, byte
         std::path::Path::new(embedded_name).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty())
     };
     let Some(ext) = ext else {
-        return embedded_name.to_string();
+        return (embedded_name.to_string(), None);
     };
     let lower = ext.to_ascii_lowercase();
     let not_measured =
@@ -3301,8 +3365,11 @@ pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, byte
             || photocraft_io::svg::is_svg(bytes)
             || photocraft_io::raw::is_raw(bytes)
             || bytes.starts_with(b"%PDF");
-    if not_measured || layer_name.to_lowercase().ends_with(&format!(".{lower}")) {
-        return embedded_name.to_string();
+    if not_measured {
+        return (embedded_name.to_string(), None);
+    }
+    if layer_name.to_lowercase().ends_with(&format!(".{lower}")) {
+        return (embedded_name.to_string(), Some(lower));
     }
     // The default name after placing `art.xcf.gz` is `art.xcf`: keep it from becoming `art.xcf.xcf.gz`.
     let layer_name = match layer_name.len().checked_sub(".xcf".len()) {
@@ -3315,7 +3382,7 @@ pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, byte
     let layer_name = &layer_name[..layer_name.floor_char_boundary(limit)];
     let stem: String = layer_name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
     let stem = if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer".to_string() } else { photocraft_engine::file_cmds::portable_device_name(stem) };
-    format!("{stem}.{ext}")
+    (format!("{stem}.{ext}"), Some(lower))
 }
 
 #[cfg(test)]
