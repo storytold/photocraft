@@ -266,6 +266,45 @@ fn arrow_down_enters_the_flyouts_rows() {
 }
 
 #[test]
+fn a_two_column_toolbar_does_not_cover_the_neighbouring_tool_column_on_hover() {
+    let mut h = harness(None);
+    h.state_mut().run("window.panel.float", json!({"panel": "toolbar", "column": true, "x": 350.0, "y": 90.0})).unwrap();
+    h.run_steps(4);
+    h.query_by_label("Show in two columns").expect("the floating toolbar's column button").click();
+    h.run_steps(4);
+    let at = h.query_all_by_label("Gradient Tool").rfind(|node| node.rect().width() >= 16.0).expect("the floating toolbar shows Gradient Tool").rect().center();
+    to(&mut h, at);
+    let rail = h.get_by_role_and_label(Role::Toolbar, "Tools").rect();
+    let buttons: Vec<Rect> = h
+        .query_all_by_role(Role::Button)
+        .chain(h.query_all_by_role(Role::RadioButton))
+        .map(|node| node.rect())
+        .filter(|rect| rail.contains(rect.center()) && rect.width() >= 16.0 && rect.height() >= 16.0)
+        .collect();
+    let rows = h.query_all_by_role(Role::MenuItemCheckBox).map(|node| node.rect()).collect::<Vec<_>>();
+    assert!(
+        !rows.iter().any(|row| buttons.iter().any(|button| row.intersects(*button))),
+        "the hover flyout must not overlap a neighbouring tool in the two-column toolbar: rows={rows:?}, buttons={buttons:?}"
+    );
+    for label in ["Screen Mode", ADD_IMAGES] {
+        let at = h
+            .query_all_by_role(Role::Button)
+            .chain(h.query_all_by_role(Role::RadioButton))
+            .filter(|node| node.accesskit_node().label().is_some_and(|name| name.ends_with(label)))
+            .map(|node| node.rect())
+            .find(|rect| rail.contains_rect(*rect))
+            .unwrap_or_else(|| panic!("the floating toolbar shows {label}"))
+            .center();
+        to(&mut h, at);
+        assert!(self::rows(&h).is_empty(), "{label} does not open on hover in two columns");
+        click(&mut h, at, PointerButton::Secondary);
+        assert!(!self::rows(&h).is_empty(), "{label} still opens on right click");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+}
+
+#[test]
 fn nothing_opens_with_the_preference_off_or_under_a_dialog() {
     let mut h = harness(Some(false));
     let every = ["Gradient Tool", "Screen Mode", ADD_IMAGES];
