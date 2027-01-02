@@ -16,7 +16,7 @@ def validate_log(lines):
         # Authored skips, not nextest's summary of ignored/filtered-out tests.
         if re.search(r'\bskipping\b|\bno (?:GPU )?adapter\b', line):
             rejected.append(line.rstrip())
-        if 'SKIP ' in line and not (
+        elif 'SKIP ' in line and not (
             ('SKIP gpu timing:' in line and 'is a software adapter' in line)
             or 'SKIP the comparison: this GPU finishes' in line
             or 'SKIP the sum: this refresh still fit one command buffer' in line
