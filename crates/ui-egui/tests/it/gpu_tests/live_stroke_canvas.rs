@@ -33,8 +33,8 @@ fn raw_pointer_brush_and_mixer_pixels_appear_in_the_input_frame() {
             app.run("tools.setColors", json!({"foreground":"#ef2000"})).unwrap();
             app.run("tools.setBrush", json!({"brush":{"size":24,"hardness":1.0,"pressureSize":false,"smoothing":{"amount":0.0}}})).unwrap();
             app.ui.tool = tool;
-            app.ui.view.flip_horizontal = flip;
             app.sync_views();
+            app.ui.views[0].flip_horizontal = flip;
             h.run_steps(4);
             let at = h.state().last_canvas_rect.center();
             let before = rendered(&mut h, Harness::render).get_pixel(at.x as u32, at.y as u32).0;
@@ -78,6 +78,8 @@ fn harness() -> Option<Harness> {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             #[cfg(not(target_arch = "wasm32"))]
             photocraft_raster::spill::use_test_volume_space();
+            #[cfg(not(target_arch = "wasm32"))]
+            photocraft_raster::spill::use_test_setup_wait(true);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 DEVICE.set(Some(rs.device.clone()));
@@ -97,7 +99,7 @@ fn harness() -> Option<Harness> {
 
 thread_local! {
     /// The wgpu device of the harness this thread built last.
-    static DEVICE: std::cell::RefCell<Option<eframe::wgpu::Device>> = const { std::cell::RefCell::new(None) };
+    pub(super) static DEVICE: std::cell::RefCell<Option<eframe::wgpu::Device>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Calls `render` (`Harness::render`) and returns its image. egui_kittest submits the frame and waits
@@ -106,7 +108,7 @@ thread_local! {
 /// this waits up to 120 s for the device to finish all submitted work, then renders the frame once more
 /// with nothing else queued. A render that times out again fails the test. Any other render error fails
 /// the test at once, without a second render.
-fn rendered<H, T>(h: &mut H, render: fn(&mut H) -> Result<T, String>) -> T {
+pub(super) fn rendered<H, T>(h: &mut H, render: fn(&mut H) -> Result<T, String>) -> T {
     match render(h) {
         Ok(image) => image,
         Err(err) if is_gpu_wait_timeout(&err) => {
@@ -191,7 +193,7 @@ fn frames(h: &mut Harness, c: Case) -> (Pixels, Pixels, Pixels, bool) {
         let brush = json!({"size": 30, "hardness": c.hardness, "pressureSize": c.pressure, "smoothing": {"amount": c.smoothing}});
         app.run("tools.setBrush", json!({ "brush": brush })).expect("brush");
         app.sync_views();
-        app.ui.view.flip_horizontal = c.flip;
+        app.ui.views[0].flip_horizontal = c.flip;
     }
     control(h, "ui.set", json!({"tool": "brush", "zoom": c.zoom, "center": [150, 100]}));
     // The smoothing tool option syncs on the first frame with the Brush: set it after.
@@ -342,8 +344,8 @@ fn live_tool_camera_navigation_is_visible_in_the_input_frame() {
             app.run("paint.stroke", json!({"points":[[40,40],[240,160]],"size":30,"hardness":1.0,"color":"#2050df"})).unwrap();
             app.run("prefs.set", json!({"values":{"tools.overscroll":true,"general.animatedZoom":false,"general.zoomWithScrollWheel":false}})).unwrap();
             app.ui.tool = tool;
-            app.ui.view.flip_horizontal = flip;
             app.sync_views();
+            app.ui.views[0].flip_horizontal = flip;
             h.run_steps(4);
             control(&mut h, "ui.set", json!({"zoom":1.0,"center":[150,100]}));
             let at = h.state().last_canvas_rect.center() + egui::vec2(30.0, 10.0);

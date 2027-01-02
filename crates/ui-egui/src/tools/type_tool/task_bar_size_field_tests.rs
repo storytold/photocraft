@@ -148,6 +148,32 @@ fn an_untouched_size_field_leaves_mixed_sizes_alone() {
     }
 }
 
+/// #34075: at a bare caret the size waits for the letters typed next, so Escape has no run to restore, only the wait
+/// to end. The size typed again is still the choice for new type.
+#[test]
+fn a_size_at_a_caret_in_mixed_sizes_leaves_every_run_alone() {
+    let mut h = editing_mixed_sizes();
+    tap(&mut h, Key::ArrowRight, Modifiers::NONE);
+    let before = sizes(&h);
+    let shown = before[1].1;
+
+    let held = hold_size_drag(&mut h);
+    assert_eq!(sizes(&h), before, "the drag changes no run");
+    assert!(h.state().ui.type_insertion_style.as_ref().is_some_and(|next| next.style.size_pt > shown), "the dragged size waits at the caret");
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    h.event(pointer(held, false));
+    h.run_steps(2);
+    assert_eq!(sizes(&h), before, "Escape changes no run");
+    assert!(h.state().ui.type_insertion_style.is_none(), "Escape leaves no size waiting");
+
+    h.state_mut().ui.type_size_default_choice = None;
+    type_size(&mut h, shown);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(sizes(&h), before, "the shown size entered again changes no run");
+    assert_eq!(h.state().ui.type_size_default_choice.map(|(_, size)| size), Some(shown), "it is the size of new type");
+}
+
 /// Clicks the task bar's Size field, selects its text and types `typed`.
 fn type_size(h: &mut Harness<'_, Box<PhotocraftApp>>, typed: f32) {
     h.get_by_role_and_label(Role::SpinButton, "Size").click();

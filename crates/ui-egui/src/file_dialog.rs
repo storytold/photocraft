@@ -102,6 +102,9 @@ pub(crate) struct Pending {
     id: PickId,
     #[cfg(not(target_arch = "wasm32"))]
     request: PickRequest,
+    /// The embedded type describes the bytes and must not override a typed suffix.
+    #[cfg(not(target_arch = "wasm32"))]
+    embedded: bool,
     #[cfg(not(target_arch = "wasm32"))]
     recovery: Option<DialogId>,
     /// The web dialog's answer.
@@ -133,6 +136,7 @@ pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
 
 enum SaveKind {
     Document,
+    Embedded(String),
     SaveAs,
     Unnamed,
     Export,
@@ -231,7 +235,7 @@ impl PhotocraftApp {
             request.fallback = true;
         }
         let id = self.framework.files().pick(request.clone());
-        Ok(Pending { image_processor_source_owner: None, id, request, recovery: None, then })
+        Ok(Pending { image_processor_source_owner: None, id, request, embedded: false, recovery: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -322,6 +326,22 @@ impl PhotocraftApp {
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
+    }
+
+    /// Convert to Linked writes the original bytes. Only offer their type when known.
+    pub(crate) fn pick_save_embedded(
+        &mut self,
+        suggested: &str,
+        extension: Option<String>,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let Some(extension) = extension else { return self.pick_save(suggested, then) };
+        let result = self.pick_save_in(suggested, SaveKind::Embedded(extension), None, Listed::All, None, then)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = &mut self.file_dialog {
+            pending.embedded = true;
+        }
+        Ok(result)
     }
 
     /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
@@ -456,7 +476,11 @@ impl PhotocraftApp {
             }
         }
         let formats = self.listed_formats(listed);
-        let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
+        let mut request = if let SaveKind::Embedded(ext) = &kind {
+            filters::embedded_save_request(&suggested, ext)
+        } else {
+            save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref())
+        };
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
@@ -518,6 +542,18 @@ impl PhotocraftApp {
         self.pick_file_bytes_filtered(&[], then)
     }
 
+    /// Leave a desktop path unread for the footage loader, which applies its own size limits.
+    pub(crate) fn pick_footage(&mut self, then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let mut request = filters::footage_request(cfg!(target_os = "macos"));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, answer| {
+            let file = picked_files(answer)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
+        })
+    }
+
     /// Same asynchronous picker, with a platform-native extension filter (desktop and web).
     pub(crate) fn pick_file_bytes_filtered(
         &mut self,
@@ -536,6 +572,22 @@ impl PhotocraftApp {
         then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let request = self.open_file_request(PickKind::Open, None, extensions);
+        self.pick_path_or_contents(request, then)
+    }
+
+    pub(crate) fn pick_new_video_layer(&mut self, then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let mut request = filters::footage_filters(PickRequest::new(PickKind::Open, "file"));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.pick_path_or_contents(request, then)
+    }
+
+    fn pick_path_or_contents(
+        &mut self,
+        request: PickRequest,
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         self.ask_file(request, move |app, picked| {
             let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
             then(app, file)
@@ -722,8 +774,15 @@ impl PhotocraftApp {
         self.ask_file(request, |app, picked| {
             match picked {
                 Picked::Paths(_) => {
-                    // The order the dialog returns, not name order; the last is active.
-                    app.open_paths_in_order(&path_strings(&picked));
+                    // An SVG asks for its size first (#8910); the rest open in the order the dialog returns them,
+                    // the last is active.
+                    let (svgs, rest): (Vec<String>, Vec<String>) = path_strings(&picked).into_iter().partition(|p| crate::svg_open_ui::asks(p));
+                    app.open_paths_in_order(&rest);
+                    for path in svgs {
+                        if let Err(e) = crate::svg_open_ui::ask(app, &path, None) {
+                            app.open_failed(&crate::file_open::display_name(&path), &e);
+                        }
+                    }
                 }
                 Picked::Contents(files) => app.open_contents(files),
                 Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
@@ -755,16 +814,16 @@ impl PhotocraftApp {
     }
 
     /// File › Open as Smart Object…: the File › Open dialog (same filters, several files); each
-    /// chosen file opens as its own document holding one embedded smart object, in name order,
-    /// reporting each failure as File › Open does.
+    /// chosen file opens as its own document holding one embedded smart object, in the order the
+    /// dialog hands them over, reporting each failure as File › Open does.
     pub fn open_dialog_as_smart_object(&mut self) -> Result<Value, String> {
         let request = self.open_many_request();
         self.ask_file(request, |app, picked| {
             let Picked::Paths(_) = picked else { return Err(UNEXPECTED.into()) };
-            // Each file is a tracked open job like File › Open's, in name order. No `show_if_open`:
-            // the file opens as another document even when it is already open.
-            let mut paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
-            paths.sort_by(|a, b| crate::file_open::natural_cmp(a, b));
+            // Each file is a tracked open job like File › Open's, in the order the dialog hands them over, the last one
+            // active (#28779, as File › Open since #14056). No `show_if_open`: the file opens as another document even
+            // when it is already open.
+            let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
@@ -844,6 +903,15 @@ impl PhotocraftApp {
         Ok(self.session.active().ok_or("no document")?.doc.id)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn save_extension_policy(&self) -> craft::dialogs::service::ExtensionPolicy {
+        craft::dialogs::service::ExtensionPolicy {
+            lowercase: self.session.prefs().file_handling.lowercase_extension,
+            add_suggested: true,
+            picked_type: !self.file_dialog.as_ref().is_some_and(|pending| pending.embedded),
+        }
+    }
+
     /// Shows the queued native pickers with `parent` (the window) as their parent and settles the
     /// answers, once at the end of a frame. A second pass in the same frame pumps again with no
     /// input of its own to apply: the panels hold the only state. The Save extension policy comes
@@ -851,11 +919,7 @@ impl PhotocraftApp {
     /// always add the suggested extension to a bare name (the format follows the extension).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pump_files(&mut self, parent: &eframe::Frame) {
-        let policy = craft::dialogs::service::ExtensionPolicy {
-            lowercase: self.session.prefs().file_handling.lowercase_extension,
-            add_suggested: true,
-            picked_type: true,
-        };
+        let policy = self.save_extension_policy();
         // PLAN: `Services::file_panels: Option<craft::dialogs::FilePanels>` is dialogs-w59's field.
         let Some(panels) = self.services.file_panels.as_mut() else { return };
         panels.set_extension_policy(policy);
@@ -896,17 +960,26 @@ impl PhotocraftApp {
     }
 }
 
+/// The web host uses File › Open's filters for None. An empty list leaves the browser's accept attribute empty.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn web_open_extensions(request: &PickRequest) -> Option<Vec<String>> {
+    let first = request.filters.first()?;
+    if first.extensions.iter().any(|e| e == "*") {
+        return Some(Vec::new());
+    }
+    if first.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()) {
+        return None;
+    }
+    Some(request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect())
+}
+
 /// The web dialog request for `request`.
 #[cfg(target_arch = "wasm32")]
 fn web_request(request: &PickRequest) -> FileDialogRequest {
     let initial_dir = request.directory.as_ref().map(|d| path_string(d));
     match request.kind {
         PickKind::Open | PickKind::OpenMany => {
-            // File › Open's types (All Formats first) leave the dialog open to every file; a
-            // command's own types narrow it to all of their extensions (Color Table's ACT, ACO
-            // and PAL).
-            let file_open = request.filters.first().is_some_and(|f| f.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()));
-            let extensions = (!file_open && !request.filters.is_empty()).then(|| request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect());
+            let extensions = web_open_extensions(request);
             FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions }
         }
         PickKind::Folder => FileDialogRequest::Folder { initial_dir },
@@ -1025,8 +1098,15 @@ fn picked_files(picked: Picked) -> Result<Vec<PickedFile>, String> {
 mod tests;
 
 #[cfg(test)]
+mod new_video_layer_filter_tests;
+
+#[cfg(test)]
 #[path = "file_dialog/open_as_single_file_tests.rs"]
 mod open_as_single_file_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/open_as_smart_object_order_tests.rs"]
+mod open_as_smart_object_order_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
@@ -1096,7 +1176,7 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
     }
     let Some(layer) = crate::services::plain_raster(doc) else {
         // Not a Lab document's layers, nor what PSD's layer blocks can't keep.
-        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::losses_at(doc, "doc.tif").is_empty();
+        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::holds_layers(doc, "psd");
         return SaveAsState::Layered { tiff };
     };
     let lone = if doc.background().is_some() {
@@ -1117,12 +1197,13 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
 impl SaveAsState {
     /// Whether Save As offers the type `id` (a save type's first extension) for `doc`, whose
     /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
-    /// .pcraft and OpenRaster when they drop nothing ([`photocraft_engine::file_cmds::holds`]); a
+    /// .pcraft and OpenRaster when they keep the layers ([`photocraft_engine::file_cmds::holds_layers`]:
+    /// Content Credentials that are on, which only .pcraft stores, take no type off the list); a
     /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
     /// [`flat_keeps`] names. States the measurements don't cover keep every type.
     pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
         if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
-            return photocraft_engine::file_cmds::holds(doc, id);
+            return photocraft_engine::file_cmds::holds_layers(doc, id);
         }
         match self {
             SaveAsState::Unmeasured => true,
@@ -1205,6 +1286,10 @@ mod save_dialog_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/replace_title_tests.rs"]
 mod replace_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/replace_footage_filter_tests.rs"]
+mod replace_footage_filter_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;

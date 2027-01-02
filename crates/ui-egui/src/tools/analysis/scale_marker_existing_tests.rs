@@ -25,11 +25,11 @@ fn groups(app: &PhotocraftApp) -> Vec<u64> {
     analysis_cmds::scale_marker_groups(&app.session.active().unwrap().doc).into_iter().map(|id| id.0).collect()
 }
 
-/// Image › Analysis › Place Scale Marker…, then OK with the dialog's values (5 mm = 20 px).
+/// Image › Analysis › Place Scale Marker…, then OK with the dialog's values (one scale step = 5 mm = 20 px).
 fn place_from_menu(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::menus::invoke(app, ctx, PLACE, json!({})).unwrap();
     let dialog = app.framework.dialogs.get::<HostedParamDialog>().map(|d| d.id()).expect("the dialog is open");
-    app.framework.dialogs.set_json_field(ctx, dialog, "length", json!(5)).unwrap();
+    app.framework.dialogs.set_json_field(ctx, dialog, "length", json!(1)).unwrap();
     crate::dialogs::confirm(app, ctx, dialog).unwrap();
 }
 

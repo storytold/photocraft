@@ -132,6 +132,32 @@ fn alt_drag_on_an_anchor_away_and_back_keeps_the_path_the_steps_and_the_selectio
     assert_eq!((ds.target, ds.anchors.clone(), ds.segment), selected, "the selection from before the drag stays");
 }
 
+/// A copy the engine refuses (here past the 4096-knot limit) adds nothing, so the selection from before the drag stays
+/// instead of naming the anchors of a copy that does not exist.
+#[test]
+fn alt_drag_on_an_anchor_refused_by_the_knot_limit_keeps_the_path_the_steps_and_the_selection() {
+    let (mut app, _) = setup(Tool::AddAnchorPoint);
+    let run = |first: [f64; 2], y: f64| -> Vec<[f64; 2]> { std::iter::once(first).chain((1..2000).map(|i| [400.0 + i as f64 * 0.1, y])).collect() };
+    let shape = json!({"subpaths": [
+        {"closed": true, "knots": run([100.0, 300.0], 550.0)},
+        {"closed": false, "knots": run([700.0, 300.0], 600.0)},
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": shape})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    // An anchor of the second subpath selected beforehand.
+    click_with_modifiers(&mut app, [700.0, 300.0], Modifiers::NONE);
+    app.sync_views();
+    let selected = (app.ui.direct_selection.target, app.ui.direct_selection.anchors.clone(), app.ui.direct_selection.segment);
+    assert!(!selected.1.is_empty(), "an anchor is selected");
+    let (before, n) = (path(&app), steps(&app));
+    drag(&mut app, [100.0, 300.0], [50.0, 350.0], Modifiers::ALT);
+    app.sync_views();
+    assert!(app.ui.status_error, "the engine refused the copy: {}", app.ui.status);
+    assert_eq!((path(&app), steps(&app)), (before, n));
+    let ds = &app.ui.direct_selection;
+    assert_eq!((ds.target, ds.anchors.clone(), ds.segment), selected, "the selection from before the drag stays");
+}
+
 #[test]
 fn alt_drag_on_empty_canvas_or_with_shift_on_an_anchor_edits_nothing() {
     let mut app = path_one();

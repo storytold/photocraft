@@ -218,6 +218,21 @@ fn hdr_adjustments_preserve_range_and_cpu_parity() {
     }
 }
 
+fn gray_gamma_22_exposure_uses_the_same_curve_on_gpu() {
+    let Some(mut g) = gpu() else { return };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = Document::new("Gray ramp", Size::new(3, 1), ColorMode::Grayscale, depth);
+        doc.icc_profile = Some(craft_cms::Builtin::GrayGamma22.profile().to_bytes());
+        let mut layer = Layer::raster("Ramp", doc.pixel_format());
+        layer.surface_mut().unwrap().write_region(doc.bounds(), &[2.0 / 255.0, 1.0, 128.0 / 255.0, 1.0, 240.0 / 255.0, 1.0]);
+        doc.layers.push(layer);
+        doc.layers.push(Layer::new("Exposure", LayerContent::Adjustment(Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 })));
+        let out = check_full(&mut g, &doc, "Gray Gamma 2.2 Exposure");
+        assert!((out.whole[1][0] * 255.0 - 175.4).abs() <= 1.0, "{depth:?}: {:?}", out.whole[1]);
+        assert!(out.whole[0][0] * 255.0 <= 2.0, "{depth:?}: {:?}", out.whole[0]);
+    }
+}
+
 /// Phase timings for diagnosing expensive parity checks; nextest shows them only for the
 /// selected slow Windows tests, without changing their timeout or pass criteria.
 fn timed<T>(what: &str, run: impl FnOnce() -> T) -> T {
@@ -1230,6 +1245,26 @@ fn threshold_ties_split_like_the_cpu() {
         d.layers.push(l);
         d.layers.push(Layer::new("th", LayerContent::Adjustment(Adjustment::Threshold { level: f32::from(level) / 255.0 })));
         check(&mut g, &d, &format!("threshold ties at {level}"));
+    }
+}
+
+/// The usual one-byte tolerance would hide the 32-level expansion error (#25892).
+fn posterize_32_levels_matches_each_byte() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::new("ramp", Size::new(256, 1), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("ramp", PixelFormat::RGBA8);
+    let data: Vec<f32> = (0..=255u8).flat_map(|x| [x, 255 - x, x, 255]).map(|v| f32::from(v) / 255.0).collect();
+    layer.surface_mut().unwrap().write_region(d.bounds(), &data);
+    d.layers.push(layer);
+    d.layers.push(Layer::new("posterize", LayerContent::Adjustment(Adjustment::Posterize { levels: 32 })));
+    let cpu = photocraft_compose::render(&d, d.bounds());
+    let bytes = |px: [f32; 4]| px.map(|v| (v * 255.0).round() as u8);
+    for comp in [&mut g.comp, &mut g.paged] {
+        let pixels = render_to_vec(comp, &g.device, &g.queue, &d, d.bounds()).unwrap();
+        assert_eq!(pixels.len(), cpu.px.len());
+        for (x, pixel) in pixels.into_iter().enumerate() {
+            assert_eq!(bytes(pixel), bytes(cpu.px[x]), "input {x}");
+        }
     }
 }
 
@@ -2269,6 +2304,16 @@ fn bevel(style: BevelStyle, up: bool, size: f32, soften: f32) -> Bevel {
     }
 }
 
+/// Inner Bevel, Smooth, Soften 0, no Contour, textured with "checker": the case that takes the
+/// texture gain of #14841.
+fn own_slope_texture(depth: f32, scale: f32, link: bool) -> Bevel {
+    Bevel {
+        depth: 1.0,
+        texture: Some(photocraft_doc::BevelTexture { name: "checker".into(), id: String::new(), scale, depth, invert: false, link, phase: (0.0, 0.0) }),
+        ..bevel(BevelStyle::InnerBevel, true, 7.0, 0.0)
+    }
+}
+
 fn stroke(size: f32, position: StrokePosition, paint: FxPaint) -> StrokeFx {
     StrokeFx { common: FxCommon::new(BlendMode::Normal, 0.9), size, position, paint, overprint: false, fill: Default::default() }
 }
@@ -2439,6 +2484,13 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
                 ..bevel(BevelStyle::InnerBevel, true, 7.0, 1.0)
             })],
         ),
+        // #14841: an Inner Smooth bevel with no Soften and no Contour shades its texture at the
+        // bevel's own slope; the four settings the issue lists (Depth +1, -1, +10, Scale 2).
+        ("bevel texture own slope", vec![Effect::BevelEmboss(own_slope_texture(1.0, 1.0, true))]),
+        ("bevel texture own slope negative depth", vec![Effect::BevelEmboss(own_slope_texture(-1.0, 1.0, true))]),
+        ("bevel texture own slope deep", vec![Effect::BevelEmboss(own_slope_texture(10.0, 1.0, true))]),
+        ("bevel texture own slope scale 2", vec![Effect::BevelEmboss(own_slope_texture(1.0, 2.0, true))]),
+        ("bevel texture own slope scale 2 unlinked", vec![Effect::BevelEmboss(own_slope_texture(1.0, 2.0, false))]),
         (
             "bevel contour",
             vec![Effect::BevelEmboss(Bevel {
@@ -2601,6 +2653,95 @@ fn precise_outer_glow_matches_the_cpu_on_translucent_interiors_and_edges() {
     layer.effects.items.push(Effect::OuterGlow(effect));
     doc.layers.push(layer);
     fx_check(&mut g, &doc, "precise outer glow over partial alpha");
+}
+
+fn precise_outer_glow_spread_range_ramp_matches_the_cpu_across_pages() {
+    let Some(mut g) = gpu() else { return };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = Document::new("precise spread", Size::new(320, 180), ColorMode::Rgb, depth);
+        let mut layer = Layer::raster("Square", doc.pixel_format());
+        // The left edge sits on the simulated 256 px page boundary, so its glow reads the next page.
+        layer.surface_mut().unwrap().fill_rect(Rect::new(256, 40, 290, 140), &[0.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        for range in [0.25, 0.5, 0.75, 1.0] {
+            let mut effect = glow(FxPaint::Color(Color::BLACK), GlowTechnique::Precise, 16.0, 0.4, GlowSource::Edge);
+            effect.common = FxCommon::new(BlendMode::Normal, 1.0);
+            effect.range = range;
+            doc.layers[0].effects.items = vec![Effect::OuterGlow(effect)];
+            fx_check(&mut g, &doc, &format!("#26288 {depth:?}, range {range}"));
+        }
+    }
+}
+
+/// An outer Smooth bevel of Size 7 shades its last pixel (#25694) only away from partially covered
+/// shape pixels and curved edges: the GPU's two-pass window must give the CPU's pixels at a hard
+/// straight edge, with an anti-aliased top row, with one partial pixel at the window's edge (7 px
+/// from the reach pixel) and just past it (8 px), and around a binary disc. Other sizes keep the
+/// blur's band on both sides.
+fn outer_smooth_bevel_reach_matches_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let layer_with = |edit: &dyn Fn(&mut photocraft_raster::Surface)| {
+        let mut doc = Document::new("bevel reach", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("Square", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        s.fill_rect(Rect::new(20, 20, 44, 44), &[0.9, 0.4, 0.1, 1.0]);
+        edit(s);
+        doc.layers.push(layer);
+        doc
+    };
+    let mut failures = Vec::new();
+    let mut run = |doc: &mut Document, size: f32, what: &str| {
+        doc.layers[0].effects.items =
+            vec![Effect::BevelEmboss(Bevel { angle: 90.0, use_global_light: false, ..bevel(BevelStyle::OuterBevel, true, size, 0.0) })];
+        if let Err(e) = fx_diff(&mut g, doc, what) {
+            failures.push(e);
+        }
+    };
+    let mut hard = layer_with(&|_| {});
+    run(&mut hard, 7.0, "outer smooth size 7, hard edge");
+    run(&mut hard, 5.0, "outer smooth size 5, hard edge");
+    let mut aa_row = layer_with(&|s| s.fill_rect(Rect::new(20, 20, 44, 21), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut aa_row, 7.0, "outer smooth size 7, anti-aliased top row");
+    // Row 13 is the reach pixel above the square's top edge (y = 20): row 20 is 7 away, row 21 is 8.
+    let mut near = layer_with(&|s| s.fill_rect(Rect::new(32, 20, 33, 21), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut near, 7.0, "outer smooth size 7, partial pixel at the window edge");
+    let mut far = layer_with(&|s| s.fill_rect(Rect::new(32, 21, 33, 22), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut far, 7.0, "outer smooth size 7, partial pixel past the window");
+    // The same windows across the simulated 256 px page border: the square's left edge is at
+    // x = 260, so the reach pixel (x = 253) is on one page and the edge column (7 px away) on the
+    // next; the window crosses the border.
+    let paged_layer = |edit: &dyn Fn(&mut photocraft_raster::Surface)| {
+        let mut doc = Document::new("bevel reach paged", Size::new(320, 180), ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("Square", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        s.fill_rect(Rect::new(260, 40, 300, 140), &[0.9, 0.4, 0.1, 1.0]);
+        edit(s);
+        doc.layers.push(layer);
+        doc
+    };
+    let mut paged_hard = paged_layer(&|_| {});
+    run(&mut paged_hard, 7.0, "outer smooth size 7, hard edge across a page border");
+    let mut paged_near = paged_layer(&|s| s.fill_rect(Rect::new(260, 90, 261, 91), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut paged_near, 7.0, "outer smooth size 7, partial pixel at the window edge across a page border");
+    let mut paged_far = paged_layer(&|s| s.fill_rect(Rect::new(261, 90, 262, 91), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut paged_far, 7.0, "outer smooth size 7, partial pixel past the window across a page border");
+    // A fully opaque disc has a curved edge without anti-aliasing: its bends withhold the reach on
+    // both sides, also where the window crosses the page border (centre at x = 260).
+    let disc_doc = |size: Size, cx: i32, cy: i32| {
+        let mut doc = Document::new("bevel reach disc", size, ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("Disc", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        for y in cy - 18..=cy + 18 {
+            let dy = f64::from(y - cy) + 0.5;
+            let half = (18.0_f64 * 18.0 - dy * dy).max(0.0).sqrt().round() as i32;
+            s.fill_rect(Rect::new(cx - half, y, cx + half, y + 1), &[0.9, 0.4, 0.1, 1.0]);
+        }
+        doc.layers.push(layer);
+        doc
+    };
+    run(&mut disc_doc(Size::new(64, 64), 32, 32), 7.0, "outer smooth size 7, binary disc");
+    run(&mut disc_doc(Size::new(320, 180), 260, 90), 7.0, "outer smooth size 7, binary disc across a page border");
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
 fn layer_effects_every_kind() {
@@ -4121,13 +4262,25 @@ fn pattern_fill_layers() {
 
 fn quarter_turn_pattern_fills_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
-    let pat = checker_pattern();
-    for angle in [90.0, -90.0] {
-        let mut d = base_doc(22, 22);
-        d.patterns.push(pat.clone());
-        let fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0, angle, link: false, phase: (0.0, 0.0) };
-        d.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
-        check(&mut g, &d, &format!("pattern fill angle {angle}"));
+    // #26332: which texel a quarter turn reads depends on whether each tile side is even or odd,
+    // so every parity pair is here, with a colour of its own in every texel.
+    let distinct = |w: u32, h: u32| {
+        let mut s = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                s.write_pixel(x, y, &[(x + 1) as f32 / 32.0, (y + 1) as f32 / 32.0, 0.5, 1.0]);
+            }
+        }
+        Pattern::new(format!("distinct {w} x {h}"), s, w, h)
+    };
+    for pat in [checker_pattern(), distinct(8, 6), distinct(8, 5), distinct(7, 6), distinct(7, 5)] {
+        for angle in [90.0, -90.0] {
+            let mut d = base_doc(22, 22);
+            d.patterns.push(pat.clone());
+            let fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0, angle, link: false, phase: (0.0, 0.0) };
+            d.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
+            check(&mut g, &d, &format!("{} pattern fill angle {angle}", pat.name));
+        }
     }
 }
 
@@ -5300,14 +5453,8 @@ fn outer_glow_ramps(px: &[[f32; 4]]) -> [Vec<f32>; 4] {
     [line((200, 74), (0, -1)), line((99, 150), (-1, 0)), line((200, 225), (0, 1)), line((300, 150), (1, 0))]
 }
 
-/// Done when (#14951): the GPU map program honours the Anti-aliased checkbox like the CPU. The
-/// whole document (400 x 300 also runs the paged 256 px compositor, where the sub-pixel shift has
-/// to inflate the map windows) matches the CPU reference within one 8-bit step, and the GPU's four
-/// edge ramps land on the issue's measured profile within its 3 levels - except for the eight
-/// samples the outlier list below names (the four pixels #15302 still lists as missing the bar,
-/// plus their mirrored edges), each with the wider bar the compose-side test accepts for the same
-/// pixels. The Anti-aliased-off render does not reach these ramps at all, at either the top or the
-/// bottom edge.
+/// #15302: check all four ramps within three levels, including the steepest samples.
+/// The 400 x 300 canvas also exercises the paged compositor.
 fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
     let Some(mut g) = gpu() else { return };
     let on = outer_glow_issue_doc(true);
@@ -5318,18 +5465,9 @@ fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
     let gpu_off = render_to_vec(&mut g.comp, &g.device, &g.queue, &off, off.bounds()).expect("gpu render, Anti-aliased off");
     let tl: &[f32] = &[2.0, 17.0, 51.0, 108.0, 175.0, 223.0, 245.0, 252.0, 254.0, 255.0];
     let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0, 255.0];
-    // Accepted outliers (#15302): measured at this head the GPU sits 3.1 (top / left, 2 px out:
-    // 47.7 against 51), 3.2 (top / left, 4 px out: 171.8 against 175), 4.1 (bottom / right, 2 px
-    // out: 81.9 against 86) and 4.5 levels (bottom / right, 3 px out: 148.5 against 153) off - the
-    // same four pixels #15302 lists, with the CPU within 0.1 level of the GPU at each. The worst
-    // compliant sample here is 2.8 off. #15302 owns closing these four; every other sample keeps
-    // the issue's 3 levels.
-    let outliers: [(&str, usize, f32); 8] =
-        [("top", 2, 5.0), ("top", 4, 5.0), ("left", 2, 5.0), ("left", 4, 5.0), ("bottom", 2, 5.0), ("bottom", 3, 5.0), ("right", 2, 5.0), ("right", 3, 5.0)];
     for ((side, got), want) in ["top", "left", "bottom", "right"].iter().zip(outer_glow_ramps(&gpu_on)).zip([tl, tl, br, br]) {
         for (d, (got, want)) in got.iter().zip(want).enumerate() {
-            let bar = outliers.iter().find(|(o, o_d, _)| *o == *side && *o_d == d).map_or(3.0f32, |(_, _, bar)| *bar);
-            assert!((got - want).abs() <= bar, "GPU {side} edge, {d} px out: {got:.1} vs measured {want} (within {bar})");
+            assert!((got - want).abs() <= 3.0, "GPU {side} edge, {d} px out: {got:.1} vs measured {want} (within 3)");
         }
     }
     let ramps_on = outer_glow_ramps(&gpu_on);
@@ -5354,18 +5492,15 @@ fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
     }
 }
 
-/// Review finding (#14951): with Spread above 0 the CPU dilates the sub-pixel offset map and
-/// recomputes its chamfer distance on it (`effects::blur::dilate`), while `B::spread_blur` hands
-/// `dilate` the whole-pixel `StrokeOutside` field of the unshifted shape (at Distance 0 there is no
-/// field shift at all), so the two compositors part by the third of a pixel the offset adds. At
-/// Size 1 the blur is the identity, so the offset would be the whole map. The offset is gated off
-/// at both and this check pins the two compositors stay equal - while a fractional Size just above
-/// 1, which keeps the offset, still has to agree.
+/// #15302: require the same one-step CPU/GPU tolerance with dilation, an identity blur,
+/// and on the other side of both boundaries where the contour is supersampled.
 fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for (size, spread, what) in [
         (10.0, 0.5, "Size 10 Spread 50 %"),
         (1.0, 0.0, "Size 1"),
+        (2.0, 0.0, "Size 2 Spread 0 (supersampled)"),
+        (10.0, 0.04, "Size 10 Spread 4 % (dilates nothing, offset on)"),
         // Fractional Sizes just above 1 (Image Size scales effects without rounding): the blur is
         // barely wider than the identity, so the offset carries most of the map on both sides.
         (1.2, 0.0, "Size 1.2 (offset on)"),
@@ -5500,9 +5635,11 @@ fn adjustments_and_fills_match_the_cpu() {
 const ADJUSTMENTS_AND_FILLS_MATCH_THE_CPU: &[(&str, fn())] = cases![
     adjustment_layers,
     hdr_adjustments_preserve_range_and_cpu_parity,
+    gray_gamma_22_exposure_uses_the_same_curve_on_gpu,
     special_eight_fill_on_adjustment_layers_matches_cpu,
     hdr_hue_saturation_bright_colours,
     threshold_ties_split_like_the_cpu,
+    posterize_32_levels_matches_each_byte,
     legacy_contrast_cut_splits_like_the_cpu,
     grain_on_a_canvas_larger_than_one_gpu_cell_matches_the_cpu,
     integration_adjustment_fill_opacity_masks_and_hdr_match_cpu,
@@ -5560,9 +5697,11 @@ fn layer_effects_match_the_cpu() {
 const LAYER_EFFECTS_MATCH_THE_CPU: &[(&str, fn())] = cases![
     layer_effects_every_kind,
     precise_outer_glow_matches_the_cpu_on_translucent_interiors_and_edges,
+    precise_outer_glow_spread_range_ramp_matches_the_cpu_across_pages,
     unaligned_gradient_stroke_on_a_reveal_all_group_spans_the_canvas,
     semi_transparent_normal_stroke_knocks_out_the_layer_beneath_it,
     stroke_on_partial_raster_alpha_matches_on_gpu_across_page_boundaries,
+    outer_smooth_bevel_reach_matches_the_cpu,
     exterior_effects_merge_from_the_shape_at_any_fill,
     layer_effects_opacity_fill_blend_and_off_canvas,
     layer_effects_on_groups_clipping_and_fills,
