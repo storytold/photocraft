@@ -48,6 +48,8 @@ mod properties;
 #[cfg(test)]
 mod properties_field_tooltip_tests;
 #[cfg(test)]
+mod properties_limits_tests;
+#[cfg(test)]
 mod properties_stroke_picker_tests;
 #[cfg(test)]
 mod properties_stroke_range_tests;

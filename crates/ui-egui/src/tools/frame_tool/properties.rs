@@ -19,26 +19,36 @@ use serde_json::{Value, json};
 use std::ops::RangeInclusive;
 
 /// The range of W and H, in pixels.
-const SIZE: RangeInclusive<f64> = 1.0..=300_000.0;
+const SIZE: RangeInclusive<f64> = 1.0..=299_999.0;
 /// The range of X and Y, in pixels.
-const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
+const OFFSET: RangeInclusive<f64> = -299_999.0..=299_999.0;
 
-/// A glyph-labelled pixel field whose scrubbing label edits the value. Returns the landed value and its change.
+/// A glyph-labelled pixel field whose scrubbing label edits the value. Returns the landed value and its change. A typed
+/// value outside `range` is clamped with the range alert; text that is no number keeps the value with the invalid entry alert (#31345).
 fn field(
+    app: &mut PhotocraftApp,
     ui: &mut Ui,
-    glyph: &'static str,
-    name: &'static str,
-    tip: &'static str,
+    [glyph, name, tip]: [&'static str; 3],
     value: f64,
     range: &RangeInclusive<f64>,
     key: &str,
 ) -> Option<(f64, stroke::Change)> {
     let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph))).scrub(true);
-    let events = Field::new(name)
+    let (events, out_of_range, invalid) = Field::new(name)
         .side(side)
-        .show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).tooltip(tip).show(ui).edit.events)
+        .show(ui, |ui, _| {
+            let number = NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).invalid_entries().tooltip(tip);
+            let out = number.show(ui);
+            (out.edit.events, out.out_of_range, out.invalid_entry)
+        })
         .inner
         .unwrap_or_default();
+    if let Some(alert) = out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+    if let Some(alert) = invalid {
+        crate::option_cells::invalid_entry_alert(app, ui, &alert);
+    }
     let (v, change) = stroke::land(key, &events)?;
     Some((v?, change))
 }
@@ -138,7 +148,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                     (0, "W", tl!("Width"), tl!("Set the width of the frame"), &SIZE, "w"),
                     (1, "H", tl!("Height"), tl!("Set the height of the frame"), &SIZE, "h"),
                 ] {
-                    if let Some((v, ch)) = field(ui, glyph, name, tip, values[i], range, &format!("frame:{}:{key}", id.0)) {
+                    if let Some((v, ch)) = field(app, ui, [glyph, name, tip], values[i], range, &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
@@ -148,7 +158,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                 for (i, glyph, tip, key) in
                     [(2, "X", tl!("Set the horizontal position of the frame"), "x"), (3, "Y", tl!("Set the vertical position of the frame"), "y")]
                 {
-                    if let Some((v, ch)) = field(ui, glyph, glyph, tip, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
+                    if let Some((v, ch)) = field(app, ui, [glyph, glyph, tip], values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
