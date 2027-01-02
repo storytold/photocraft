@@ -105,6 +105,7 @@ fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
     assert!(h.query_all_by_label("Matte Color").next().is_none(), "a named Matte has no colour row");
     let keys = |h: &H| fields(h, id).iter().map(|(key, _)| key.to_owned()).filter(|key| key != "matteColor").collect::<Vec<String>>();
     let before = keys(&h);
+    assert!(before.iter().all(|key| key == "matte" || !key.starts_with("matte")), "{before:?}");
     let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
     picker::set_color(h.state_mut(), picker_id, "#0000ff");
     h.run_steps(4);
