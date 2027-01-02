@@ -820,7 +820,7 @@ fn selective_color_ok_on_malformed_params_reports_and_commits_nothing() {
 }
 
 /// The legacy single-colour form (`colors` with `cyan`..`black`) folds into the colour's row, and
-/// `relative` into the method, as the engine reads them (`relative` overrides `method`).
+/// `relative` into the method, as the engine reads them (`method` overrides `relative`).
 #[test]
 fn selective_color_dialog_folds_the_single_colour_form_into_the_rows() {
     let mut app = selective_app();
@@ -836,8 +836,15 @@ fn selective_color_dialog_folds_the_single_colour_form_into_the_rows() {
     let id = open_with_params(&mut app, SELECTIVE, &json!({"reds": [10.0, 0.0, 0.0, 0.0], "method": "relative", "relative": false})).unwrap();
     let shown = params(&mut app, id);
     assert!(shown.get("relative").is_none(), "folded: {shown}");
-    assert_eq!(shown["method"], json!("absolute"));
+    assert_eq!(shown["method"], json!("relative"));
     assert_eq!(shown["reds"][0].as_f64(), Some(10.0));
+    cancel(&mut app, &ctx, id);
+
+    // The legacy flag alone still picks the method.
+    let id = open_with_params(&mut app, SELECTIVE, &json!({"relative": false})).unwrap();
+    let shown = params(&mut app, id);
+    assert!(shown.get("relative").is_none(), "folded: {shown}");
+    assert_eq!(shown["method"], json!("absolute"));
 }
 
 /// #25599: dialog defaults and new layers use the same choice, including after a neutral OK.
