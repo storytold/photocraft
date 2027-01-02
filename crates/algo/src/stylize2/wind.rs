@@ -10,13 +10,25 @@ use photocraft_geom::Rect;
 
 const MAX_ROW: usize = 1_048_576;
 
-pub(super) fn carry(px: &mut [f32], source: &[f32], weight: f32) {
-    if weight == 1.0 {
-        px.copy_from_slice(source);
-    } else {
-        for (v, s) in px.iter_mut().zip(source) {
-            *v += (*s - *v) * weight;
-        }
+/// How bright `px` counts for a streak: a fully transparent pixel is white, whatever colour is stored in it (#32460).
+pub(super) fn brightness(ctx: &Ctx, px: &[f32]) -> f32 {
+    if clear(ctx, px) { 1.0 } else { luma(ctx, px) }
+}
+
+fn clear(ctx: &Ctx, px: &[f32]) -> bool {
+    ctx.alpha && px.last().is_some_and(|a| *a <= 0.0)
+}
+
+/// Blends the streak of `source` into `px`. A transparent source has no colour to carry: it only thins `px` out.
+/// A transparent `px` stays clear, also below a sample brighter than white (32 bit): nothing is painted beside the painted area.
+pub(super) fn carry(ctx: &Ctx, px: &mut [f32], source: &[f32], weight: f32) {
+    if clear(ctx, px) {
+        return;
+    }
+    let from = if clear(ctx, source) { px.len().saturating_sub(1) } else { 0 };
+    for (v, s) in px.iter_mut().zip(source).skip(from) {
+        // A full streak takes the sample over exactly.
+        *v = if weight == 1.0 { *s } else { *v + (*s - *v) * weight };
     }
 }
 
@@ -126,12 +138,12 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
         best.fill((0.0, 0.0, lmax + 1));
         targets.clear();
         read_px(src, start, y, &mut tmp[..n]);
-        let mut source = luma(ctx, &tmp[..n]);
+        let mut source = brightness(ctx, &tmp[..n]);
         for step in 0..sources {
             let s = i32::try_from(i64::from(start) + i64::from(d) * i64::try_from(step).ok()?).ok()?;
             let next = s.checked_add(d)?;
             read_px(src, next, y, &mut tmp[..n]);
-            let next_luma = luma(ctx, &tmp[..n]);
+            let next_luma = brightness(ctx, &tmp[..n]);
             let bright = std::mem::replace(&mut source, next_luma);
             let drop = bright - next_luma;
             let edge = edge_strength(ctx.mode, method, bright, next_luma);
@@ -144,7 +156,7 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
             if targets.is_empty() {
                 for x in out.x0..out.x1 {
                     read_px(src, x, y, &mut tmp[..n]);
-                    targets.push(luma(ctx, &tmp[..n]));
+                    targets.push(brightness(ctx, &tmp[..n]));
                 }
             }
             for k in 1..=(len.floor() as i32).min(lmax) {
@@ -169,8 +181,7 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
                 let sx = i32::try_from(i64::from(out.x0) + x as i64 - i64::from(d * k)).ok()?;
                 read_px(src, sx, y, &mut tmp[..n]);
                 let px = res.get_mut(row + x * n..row + (x + 1) * n)?;
-                // Alpha streaks too: transparent pixels take part with their stored colour.
-                carry(px, &tmp[..n], weight);
+                carry(ctx, px, &tmp[..n], weight);
             }
         }
     }
