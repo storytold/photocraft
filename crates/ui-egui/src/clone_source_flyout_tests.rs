@@ -67,10 +67,12 @@ fn state(app: &PhotocraftApp, label: &str) -> CommandState {
     (entry.states)(app, "cloneSource").iter().find(|(c, _)| *c == command).unwrap_or_else(|| panic!("a state for {label}")).1.clone()
 }
 
-/// Fires the row `label`: its command runs in the engine with its own params, as a click in the menu runs it.
+/// Fires the row `label`, as a click in the menu runs it: an engine command with its own params runs in the engine, an
+/// overlay row's command through the panel.
 fn fire(app: &mut PhotocraftApp, label: &str) {
+    let ctx = app.ctx().clone();
     let command = command(app, label);
-    app.run(command.id.as_str(), command.params.clone()).unwrap_or_else(|error| panic!("{label} runs: {error}"));
+    crate::menus::invoke(app, &ctx, command.id.as_str(), command.params.clone()).unwrap_or_else(|error| panic!("{label} runs: {error}"));
 }
 
 fn on(checked: bool) -> CommandState {
@@ -207,16 +209,47 @@ fn the_entries_work_with_no_document_and_add_no_history_state() {
 
 #[test]
 fn a_command_of_another_origin_is_not_the_menus() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app(false);
     let ctx = app.ctx().clone();
     let entry = registry::entry("cloneSource").unwrap();
-    // The rows are the engine's own commands: the panel claims none of them, so the same command fired elsewhere
-    // (the control channel, a script) takes the one path every engine command takes.
-    let mut commands: Vec<CommandRef> = rows(&app).into_iter().flatten().map(|(_, command)| command).collect();
-    commands.extend(["cloneSource.select", "cloneSource.resetTransform", "cloneSource.overlay", "history.stepBackward"].map(CommandRef::new));
-    for command in commands {
-        assert!(!(entry.run)(&mut app, &ctx, &command), "{} {} is not claimed by the panel", command.id, command.params);
+    // The panel claims only its overlay rows' own commands; the other rows are the engine's commands, run as they are,
+    // and the same engine command fired elsewhere (the control channel, a script) is not the menu's.
+    for (label, command) in rows(&app).into_iter().flatten() {
+        let overlay = ["Show Overlay", "Clip to Brush Tip", "Auto Hide Overlay", "Invert Overlay"].contains(&label.as_str());
+        assert_eq!((entry.run)(&mut app, &ctx, &command), overlay, "{label} {} {}", command.id, command.params);
     }
+    for id in ["cloneSource.select", "cloneSource.resetTransform", "cloneSource.overlay", "history.stepBackward"] {
+        assert!(!(entry.run)(&mut app, &ctx, &CommandRef::new(id)), "{id} is not the panel's");
+    }
+}
+
+#[test]
+fn an_overlay_row_keeps_its_command_whatever_the_setting_is() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app(false);
+    let labels = ["Show Overlay", "Clip to Brush Tip", "Auto Hide Overlay", "Invert Overlay"];
+    let before = labels.map(|label| command(&app, label));
+    let shown = |app: &PhotocraftApp| {
+        let o = &app.session.presets().clone.overlay;
+        [o.show, o.clipped, o.auto_hide, o.invert]
+    };
+    let was = shown(&app);
+    for label in labels {
+        fire(&mut app, label);
+    }
+    assert_eq!(shown(&app), was.map(|on| !on), "every switch flipped");
+    // The row's identity (its key in Edit › Menus, a shortcut's binding) does not follow the setting, and its state is
+    // still found under it.
+    assert_eq!(labels.map(|label| command(&app, label)), before);
+    for (label, on) in labels.iter().zip(shown(&app)) {
+        assert_eq!(state(&app, label), self::on(on), "{label} follows its setting");
+    }
+    // Fired again, the same command switches back.
+    for label in labels {
+        fire(&mut app, label);
+    }
+    assert_eq!(shown(&app), was);
 }
 
 fn click(h: &mut H, at: Pos2) {

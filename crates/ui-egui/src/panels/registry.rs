@@ -269,6 +269,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: super::preset_panels::clone_source::menu_rows,
         states: super::preset_panels::clone_source::menu_source_states,
+        run: super::preset_panels::clone_source::menu_run,
         closing_rows_only: true,
         ..floating(
             "cloneSource",

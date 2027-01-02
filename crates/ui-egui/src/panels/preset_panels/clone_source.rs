@@ -220,6 +220,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 const SELECT: &str = "cloneSource.select";
 const RESET: &str = "cloneSource.resetTransform";
 const OVERLAY: &str = "cloneSource.overlay";
+/// The panel's own command of an overlay row: it is no engine command. Its id and params name the setting and stay the
+/// same whatever the setting is, so that a row's identity (its shortcut, its place in Edit › Menus) does not change
+/// when the setting does; it reads the setting when it runs and runs [`OVERLAY`] with the other value.
+const TOGGLE_OVERLAY: &str = "cloneSource.toggleOverlay";
 
 /// Reads one overlay setting.
 type OverlayRead = fn(&photocraft_engine::presets::clone_source::CloneOverlay) -> bool;
@@ -235,18 +239,16 @@ fn reset_command() -> CommandRef {
     CommandRef::with_params(RESET, json!({}))
 }
 
-/// The row that switches the overlay setting `key`, now `current`: the command sets it to the other value and leaves
-/// Opacity and Blend Mode as they are.
-fn overlay_command(key: &str, current: bool) -> CommandRef {
-    CommandRef::with_params(OVERLAY, json!({ key: !current }))
+/// The row that switches the overlay setting `key`: the same command whatever the setting is now.
+fn overlay_command(key: &str) -> CommandRef {
+    CommandRef::with_params(TOGGLE_OVERLAY, json!({ "setting": key }))
 }
 
 /// The menu's own rows in the reference order, then the dock adds Close and Close Tab Group. Lock Frame is left out
 /// until the panel has that setting.
-pub(crate) fn menu_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    let overlay = &app.session.presets().clone.overlay;
+pub(crate) fn menu_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     let label = |text: &str, command| PanelRow::Labelled(Label::from(text.to_owned()), command);
-    let switch = |text: &str, at: usize| label(text, overlay_command(OVERLAY_KEYS[at].0, OVERLAY_KEYS[at].1(overlay)));
+    let switch = |text: &str, at: usize| label(text, overlay_command(OVERLAY_KEYS[at].0));
     vec![
         label(tl!("Source 1"), source_command(0)),
         label(tl!("Source 2"), source_command(1)),
@@ -287,7 +289,7 @@ fn menu_states(facts: &MenuFacts) -> Vec<(CommandRef, CommandState)> {
         .map(|i| (source_command(i), CommandState::new().enabled(true).checked(facts.active == i)))
         .collect();
     out.push((reset_command(), CommandState::new().enabled(facts.resets)));
-    out.extend(OVERLAY_KEYS.iter().zip(facts.overlay).map(|((key, _), on)| (overlay_command(key, on), CommandState::new().enabled(true).checked(on))));
+    out.extend(OVERLAY_KEYS.iter().zip(facts.overlay).map(|((key, _), on)| (overlay_command(key), CommandState::new().enabled(true).checked(on))));
     out
 }
 
@@ -295,4 +297,25 @@ fn menu_states(facts: &MenuFacts) -> Vec<(CommandRef, CommandState)> {
 pub(crate) fn menu_source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
     let facts = menu_facts(app);
     crate::app::framework::derived_states(app, name, &facts, || menu_states(&facts))
+}
+
+/// Runs the row `command` when it is an overlay row of this menu, and reports whether it is. The other rows are engine
+/// commands the framework runs as they are. An unknown `setting` goes to the status line.
+pub(crate) fn menu_run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id != TOGGLE_OVERLAY {
+        return false;
+    }
+    let overlay = &app.session.presets().clone.overlay;
+    let setting = command.params.get("setting").and_then(Value::as_str);
+    match OVERLAY_KEYS.iter().find(|(key, _)| Some(*key) == setting) {
+        Some((key, read)) => {
+            let now = !read(overlay);
+            run(app, OVERLAY, json!({ *key: now }));
+        }
+        None => {
+            app.ui.status = tl!("The parameter `setting` is missing or none of show, clipped, autoHide, invert.").to_owned();
+            app.ui.status_error = true;
+        }
+    }
+    true
 }
