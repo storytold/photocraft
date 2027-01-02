@@ -2,6 +2,28 @@ use super::*;
 use photocraft_doc::LayerMask;
 use photocraft_doc::vector::{Knot, Path, Subpath, VectorMask};
 
+thread_local! {
+    pub(super) static PIXEL_BUFFER: std::cell::Cell<*const f32> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// #3766: building a feathered pixel mask without a vector mask needs only
+/// the pixel coverage and the blur scratch, even across tile boundaries.
+#[test]
+fn feathered_pixel_mask_reuses_its_coverage_buffer() {
+    let area = Rect::new(-12, 0, 560, 64);
+    let mut mask = LayerMask::hide_all();
+    mask.density = 0.75;
+    mask.feather = 8.0;
+    mask.surface.fill_rect(Rect::new(256, 0, 560, 64), &[1.0]);
+    let sp = feather_sigma(mask.feather);
+    let values = mask_values(None, Some(&mask), area, 0.0, sp);
+    assert_eq!(values.as_ptr(), PIXEL_BUFFER.get(), "a second full coverage plane was allocated");
+    let mut expected = Vec::new();
+    mask.values_into(area, &mut expected);
+    gaussian(&mut expected, area.width() as usize, area.height() as usize, sp);
+    assert_eq!(values, expected);
+}
+
 fn pending(c: &Mutex<Cache>, k: u64) -> Arc<OnceLock<Surface>> {
     match lookup(c, k) {
         CachedMask::Pending(slot, _) => slot,

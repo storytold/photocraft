@@ -369,20 +369,25 @@ fn mask_values(compiled: Option<&photocraft_vector::CompiledVectorMask>, pixel: 
     let (w, h) = (r.width() as usize, r.height() as usize);
     // A slot initializer must not enter Rayon: another tile requesting the
     // same mask could be stolen onto its stack and wait for its own build.
-    let mut v = match compiled {
-        Some(vm) => vm.render_sequential(r),
-        None => vec![1.0; w * h],
-    };
-    super::par::nested(|| gaussian(&mut v, w, h, sv));
+    let mut vector = compiled.map(|vm| {
+        let mut v = vm.render_sequential(r);
+        super::par::nested(|| gaussian(&mut v, w, h, sv));
+        v
+    });
     if let Some(m) = pixel {
         let mut pm = Vec::new();
         m.values_into(r, &mut pm);
+        #[cfg(test)]
+        tests::PIXEL_BUFFER.set(pm.as_ptr());
         super::par::nested(|| gaussian(&mut pm, w, h, sp));
+        // With only a pixel mask, reuse its coverage instead of multiplying a
+        // second full-size plane of ones into it on a cold redraw (#3766).
+        let Some(v) = &mut vector else { return pm };
         for (a, b) in v.iter_mut().zip(pm) {
             *a *= b;
         }
     }
-    v
+    vector.unwrap_or_else(|| vec![1.0; w * h])
 }
 
 #[cfg(test)]
