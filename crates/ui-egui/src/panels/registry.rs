@@ -541,6 +541,10 @@ fn workspace_group(key: &str) -> Group<String> {
 /// saved before, so they are not among those.
 pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
 
+/// Clone Source, a group of its own at the foot of the column of icons (#27623). It floats in the layouts saved before,
+/// so it is not among the [`LEGACY_GROUPS`]; the entry's floating size stays what Window › Panels › Float uses.
+const CLONE_SOURCE: &str = "cloneSource";
+
 /// The size Glyphs opens at beside the column of icons, tab strip included, until the user resizes it (#30298).
 const GLYPHS_FLYOUT: [f32; 2] = [305.0, 245.0];
 
@@ -557,7 +561,9 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
     let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
     let mut glyphs = Group::new(vec!["glyphs".to_owned()], 0);
     [glyphs.flyout_width, glyphs.flyout_height] = GLYPHS_FLYOUT.map(Some);
-    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(glyphs_icon.then_some(glyphs)).collect()).with_iconic(true);
+    let clone_source = Group::new(vec![CLONE_SOURCE.to_owned()], 0);
+    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(glyphs_icon.then_some(glyphs)).chain(std::iter::once(clone_source)).collect())
+        .with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
@@ -567,7 +573,7 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
         .iter()
         .filter_map(|panel| panel.float_size.map(|size| (panel.id, size)))
         .zip(1_u64..)
-        .filter(|((id, _), _)| !STYLE_GROUP.contains(id) && !(glyphs_icon && *id == "glyphs"))
+        .filter(|((id, _), _)| !STYLE_GROUP.contains(id) && *id != CLONE_SOURCE && !(glyphs_icon && *id == "glyphs"))
         .map(|((id, size), window)| Floating::single(window, vec![id.to_owned()], 0, float_rect(id, size)))
         .collect();
     Layout::new(Some(root), floating)

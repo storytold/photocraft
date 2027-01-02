@@ -182,7 +182,8 @@ fn both_can_still_be_floated_and_the_other_floating_panels_still_float() {
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
     }
-    for panel in ["styles", "shapes", "toolPresets", "cloneSource"] {
+    // Clone Source joined the column of icons (#27623).
+    for panel in ["styles", "shapes", "toolPresets"] {
         choose(&mut app, panel);
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
