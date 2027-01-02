@@ -7571,6 +7571,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "skrifa 0.47.0",
+ "unicode-normalization",
 ]
 
 [[package]]
