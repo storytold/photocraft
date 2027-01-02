@@ -165,16 +165,16 @@ pub(crate) fn take_light_click(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Whether the preview of `subject` renders Lighting Effects against the canvas rather than the selection: through the
-/// smart-filter stack (an edited smart filter, a filter layer, or a new filter on a Smart Object's pixels), which
-/// takes the canvas as its bounds and uses a selection only as a mask. Direct pixel filtering, of a layer or of a
-/// mask or channel, measures positions in the selection.
+/// smart-filter stack (an edited smart filter, a filter layer, or a new filter on the pixels of a Smart Object whose
+/// source can be read), which takes the canvas as its bounds and uses a selection only as a mask. Direct pixel
+/// filtering, of a layer or of a mask or channel, measures positions in the selection, and so does the fallback on a
+/// Smart Object whose source cannot be read (a linked file that is missing): the filter runs on its cached pixels.
 fn measured_by_canvas(app: &PhotocraftApp, doc: &Document, subject: &Subject) -> bool {
     subject.previewed != subject.command
         || (photocraft_engine::channel_cmds::target_of(&subject.params) == photocraft_engine::channel_cmds::Target::Pixels
-            && photocraft_engine::commands::layer_param(&app.session, &subject.params)
-                .ok()
-                .and_then(|layer| doc.layer(layer))
-                .is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Smart(_))))
+            && photocraft_engine::commands::layer_param(&app.session, &subject.params).ok().and_then(|layer| doc.layer(layer)).is_some_and(|layer| {
+                matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if photocraft_engine::smart_cmds::source_bytes(&doc.metadata, &sm.source).is_some())
+            }))
 }
 
 /// `point` of the document as a fraction of what Lighting Effects measures its positions in: the canvas when
@@ -748,6 +748,19 @@ mod tests {
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).unwrap();
         assert!(by_canvas(&app), "a Smart Object takes the filter as a smart filter");
+        close_top(&mut app);
+        // Its source gone (a linked file that is missing), the filter runs on the cached pixels, in the selection.
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.session
+            .edit("Fixture", |doc, _| {
+                if let Some(photocraft_doc::LayerContent::Smart(sm)) = doc.layer_mut(layer).map(|l| &mut l.content) {
+                    sm.source = photocraft_doc::SmartSource::Linked { path: "/nonexistent/photocraft-missing-source.psd".into() };
+                }
+                Ok(())
+            })
+            .unwrap();
+        crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).unwrap();
+        assert!(!by_canvas(&app), "a Smart Object without a readable source is filtered in its cached pixels");
     }
 
     #[test]
