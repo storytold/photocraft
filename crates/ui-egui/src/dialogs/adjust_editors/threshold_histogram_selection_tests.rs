@@ -32,3 +32,24 @@ fn threshold_histogram_follows_the_selection_on_reopen() {
     app.session.execute("select.deselect", json!({})).unwrap();
     assert_eq!(dialog_bins(&mut app, "threshold"), whole);
 }
+
+#[test]
+fn threshold_on_large_document_with_large_selection_uses_reduced_copy() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 6000, "height": 3000})).unwrap();
+    // Paint a narrow strip black, then invert so the remaining 5800x3000 (> 16 MP exact_limit) white region is selected.
+    session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 3000})).unwrap();
+    session.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+    session.execute("select.inverse", json!({})).unwrap();
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+    let ctx = app.ctx().clone();
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.threshold").unwrap();
+    let bins = app.adjust_open.as_ref().unwrap().setup.lock().unwrap().histograms[0];
+    let level = app.tone_hist.as_ref().expect("threshold cached its histogram").3.level;
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+
+    assert!(level > 1, "expected reduced-copy histogram for a large selection, got level {level}");
+    assert!(bins[255] > 0 && bins[0] == 0, "histogram follows the selected white region");
+    let counted: u64 = bins.iter().map(|&c| u64::from(c)).sum();
+    assert!(counted < 5800 * 3000, "expected proxy pixel count, got {counted}");
+}
