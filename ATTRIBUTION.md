@@ -20,6 +20,7 @@ next to them.
 | `assets/icons/vector-shape.svg` | Vector path shape-layer glyph with four anchor points | @superplay2021 | Original work for PhotoCraft | MIT OR Apache-2.0 |
 | `assets/icons/outline-fill.svg` | Outline Fill tool glyph: a filled freehand loop with its tail | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/layer-mask-slash.svg` | Disable mask glyph (layer mask task bar): a frame with a disc, crossed by a diagonal stroke | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
+| `assets/icons/skin-tone-person.svg` | Protect skin tones glyph (Content-Aware Scale options bar): a head over rounded shoulders, drawn on a 24 px grid with a 2 px stroke | PhotoCraft contributors | Original work; drawn for PhotoCraft, no path taken from another icon set | MIT OR Apache-2.0 |
 | `assets/icons/gradient-tool.svg` | Gradient tool glyph with a horizontal opacity ramp | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/lasso-polygon.svg` | Polygonal Lasso tool glyph: a lasso loop drawn in straight segments, with its knot and tail, on Lucide's 24 px grid and stroke | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/spirit-level.svg` | Straighten tool glyph: a spirit level with its vial and bubble under a dotted arc | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |

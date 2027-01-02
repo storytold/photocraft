@@ -48,6 +48,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("path-op-new-layer", include_bytes!("../../../assets/icons/path-op-new-layer.svg")),
     ("path-op-subtract", include_bytes!("../../../assets/icons/path-op-subtract.svg")),
     ("outline-fill", include_bytes!("../../../assets/icons/outline-fill.svg")),
+    ("skin-tone-person", include_bytes!("../../../assets/icons/skin-tone-person.svg")),
     ("pipette", include_bytes!("../../../assets/icons/pipette.svg")),
     ("quick-mask-masked-areas", include_bytes!("../../../assets/icons/quick-mask-masked-areas.svg")),
     ("quick-mask-off", include_bytes!("../../../assets/icons/quick-mask-off.svg")),
