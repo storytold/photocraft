@@ -716,9 +716,10 @@ pub(crate) fn pattern_placement(d: &Descriptor) -> (f32, bool, (f32, f32)) {
 /// selection) moves to the mask's painted area; a PSD measures it from the document origin (or
 /// the vector mask's corner), as the reference application writes and reads it. Saving adds the
 /// shift, opening takes it off again. `None` when the two agree: no hide-all mask, Link with
-/// Layer off, or another kind of layer.
+/// Layer off, another kind of layer, or a finite `fxrp` reference point, which the layer tiles
+/// from directly.
 pub(crate) fn pattern_phase_shift(l: &photocraft_doc::Layer, canvas: photocraft_geom::Rect) -> Option<(f32, f32)> {
-    if l.effects.reference.is_some_and(|(x, y)| x.is_finite() && y.is_finite()) {
+    if photocraft_compose::reference_anchor(l).is_some() {
         return None;
     }
     let photocraft_doc::LayerContent::Fill(Fill::Pattern { link: true, .. }) = &l.content else { return None };

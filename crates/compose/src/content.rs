@@ -256,14 +256,18 @@ pub(crate) fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, c
     Ok(buf)
 }
 
-/// Anchor point for a pattern fill layer: its PSD `fxrp` effects reference point rounded to
-/// whole pixels when present, else the top-left of `frame`.
+/// A pattern fill layer's PSD `fxrp` effects reference point rounded to whole pixels, when both
+/// its coordinates are finite; `None` otherwise, as for a layer without one.
+pub fn reference_anchor(layer: &Layer) -> Option<(f64, f64)> {
+    let (x, y) = layer.effects.reference?;
+    (x.is_finite() && y.is_finite()).then(|| (x.round(), y.round()))
+}
+
+/// Anchor point for a pattern fill layer: its [`reference_anchor`] when present, else the
+/// top-left of `frame`.
 pub fn pattern_anchor(layer: &Layer, frame: Rect) -> (f64, f64) {
-    if let Some((x, y)) = layer.effects.reference
-        && x.is_finite()
-        && y.is_finite()
-    {
-        return (x.round(), y.round());
+    if let Some(anchor) = reference_anchor(layer) {
+        return anchor;
     }
     if frame.is_empty() { (0.0, 0.0) } else { (f64::from(frame.x0), f64::from(frame.y0)) }
 }
