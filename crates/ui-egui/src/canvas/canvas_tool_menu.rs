@@ -3594,13 +3594,73 @@ impl From<ContextRequest> for Asked {
 /// A secondary press the tool did not take that came up after moving past the click distance. The tool host asks for
 /// the canvas menu only when such a press ends as a click; a right press here opens the menu however far it moved
 /// before the button came up (a high-DPI mouse's click, a drag that ends elsewhere). A press the tool or a stand-in
-/// took ran a gesture and asks for nothing; one made with a momentary tool held, or with a modifier held (the colour
-/// HUD's Shift+Alt drag), keeps the host's click rule.
+/// took ran a gesture and asks for nothing; one made with a momentary tool held, or with another modifier held (the
+/// colour HUD's Shift+Alt drag), keeps the host's click rule. The two menu gestures count as plain here: the layer list
+/// of Cmd (Ctrl) and the brush mode menu of Shift open after a move too, as a tablet's pen moves while it presses
+/// (#35777).
 fn refused_secondary_drag(ctx: &Context, app: &PhotocraftApp, canvas: &CanvasOutput, host: &ToolHostResponse) -> Option<Asked> {
     let PressPhase::Release { start, pos, click: false, .. } = canvas.press.phase else { return None };
-    let plain = craft::ui::runtime::pointer::mods(ctx) == Mods::NONE;
-    let refused = start.button == PointerButton::Secondary && plain && host.gesture.is_none() && app.canvas_tools.momentary.held().is_none();
-    refused.then_some(Asked { at: pos, mods: Mods::NONE, momentary: None, source: ContextSource::Pointer })
+    if start.button != PointerButton::Secondary {
+        return None;
+    }
+    // What the press was when it went down picks the menu, not the state when the button comes up: Shift let go of
+    // for Cmd during the drag still opens the brush mode menu, a momentary key let go of first still counts, and a
+    // press the tool took in any pass asks for nothing (#35777). A press whose going down this canvas didn't see (its
+    // press and release in one pass) is read from this pass.
+    let press = secondary_press(ctx, canvas, start.time).unwrap_or_else(|| SecondaryPress {
+        time: start.time.to_bits(),
+        mods: event_mods(ctx),
+        momentary: app.canvas_tools.momentary.held().is_some(),
+        taken: false,
+    });
+    let mods = press.mods;
+    let tool = app.ui.tool;
+    let layer_list = mods.cmd && !mods.alt && !mods.shift && crate::layer_pick_ui::is_gesture(tool, mods);
+    let menu = mods == Mods::NONE || layer_list || crate::brush_mode_menu::is_gesture(tool, mods);
+    let refused = menu && !press.taken && host.gesture.is_none() && !press.momentary && app.canvas_tools.momentary.held().is_none();
+    refused.then_some(Asked { at: pos, mods, momentary: None, source: ContextSource::Pointer })
+}
+
+/// A right press on a canvas, as it was when the button went down, kept for [`refused_secondary_drag`].
+#[derive(Clone, Copy)]
+struct SecondaryPress {
+    /// The press's `PressStart::time`, as bits.
+    time: u64,
+    /// The modifiers the button event carried.
+    mods: Mods,
+    /// A momentary tool was held.
+    momentary: bool,
+    /// The tool took the press in some pass: it ran a gesture, so the press asks for no menu.
+    taken: bool,
+}
+
+fn secondary_press_key(canvas: &CanvasOutput) -> egui::Id {
+    canvas.response.id.with("secondary press")
+}
+
+/// The modifiers of this pass's button event, else the ones held now.
+fn event_mods(ctx: &Context) -> Mods {
+    let frame = craft::ui::runtime::pointer::frame(ctx);
+    frame.press_mods.unwrap_or(frame.mods)
+}
+
+/// Keeps a right press as it was when it went down, and marks it taken in any pass of it where the tool runs a gesture.
+fn note_secondary_press(ctx: &Context, app: &PhotocraftApp, canvas: &CanvasOutput, host: &ToolHostResponse) {
+    let Some(start) = canvas.press.phase.start().filter(|start| start.button == PointerButton::Secondary) else { return };
+    let key = secondary_press_key(canvas);
+    let taken = host.gesture.is_some();
+    if matches!(canvas.press.phase, PressPhase::Down { .. }) {
+        let press = SecondaryPress { time: start.time.to_bits(), mods: event_mods(ctx), momentary: app.canvas_tools.momentary.held().is_some(), taken };
+        ctx.data_mut(|data| data.insert_temp(key, press));
+    } else if taken && let Some(mut press) = secondary_press(ctx, canvas, start.time) {
+        press.taken = true;
+        ctx.data_mut(|data| data.insert_temp(key, press));
+    }
+}
+
+/// The right press of `time`, if this canvas saw it go down.
+fn secondary_press(ctx: &Context, canvas: &CanvasOutput, time: f64) -> Option<SecondaryPress> {
+    ctx.data(|data| data.get_temp::<SecondaryPress>(secondary_press_key(canvas))).filter(|press| press.time == time.to_bits())
 }
 
 /// Takes an ordinary Eyedropper right-click in another document's tile without changing the active document.
@@ -3674,6 +3734,7 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
+    note_secondary_press(ui.ctx(), app, canvas, host);
     let asked = host.context.map(Asked::from).or_else(|| refused_secondary_drag(ui.ctx(), app, canvas, host));
     if let Some(request) = asked {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
