@@ -173,7 +173,9 @@ fn navigator_viewport_follows_the_canvas_zoom_ease() {
         h.run_steps(1);
         percents(&h).iter().any(|p| (p - 200.0).abs() < 0.5)
     });
-    assert!(arrived, "the ease ends on the target: {:?}", percents(&h));
+    assert!(arrived, "the ease reaches the target: {:?}", percents(&h));
+    h.run_steps(5);
+    assert!(percents(&h).iter().any(|p| (p - 200.0).abs() < 0.5), "and stays there: {:?}", percents(&h));
 }
 
 /// #22064: with Animated Zoom on, a percentage typed into the Navigator's zoom field zooms the canvas to it, and the

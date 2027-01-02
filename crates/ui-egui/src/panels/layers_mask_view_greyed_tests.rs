@@ -9,14 +9,27 @@ use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::layers_panel_nodes::H;
+use crate::{PhotocraftApp, state::Tool};
 
-/// The Layers panel on a document with a Background and a pixel layer that has a layer mask, that layer active.
-fn harness() -> H {
+/// A document with a Background and a pixel layer that has a layer mask, that layer active.
+fn document() -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Green"})).unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    crate::layers_panel_nodes::panel_harness(s)
+    s
+}
+
+/// The Layers panel alone on `document()`.
+fn harness() -> H {
+    crate::layers_panel_nodes::panel_harness(document())
+}
+
+/// The whole window on `document()` with the Move tool, whose arrow keys would nudge the layer.
+fn window() -> H {
+    let mut app = PhotocraftApp::new(document(), crate::Services::default());
+    app.ui.tool = Tool::Move;
+    crate::shortcut_dispatch::tests::app_harness(app)
 }
 
 /// The Layers panel's three fields (the ones in its top two rows), by their accessible names.
@@ -86,7 +99,7 @@ fn step_opacity_up(h: &mut H) {
 fn the_greyed_fields_refuse_input() {
     // In the black and white view the Opacity field takes no step from the Down arrow: the layer's
     // opacity is unchanged and no history step is added. In the normal view the same key does step it.
-    let mut h = harness();
+    let mut h = window();
     let before = opacity_and_steps(&h);
     step_opacity_up(&mut h);
     let after = opacity_and_steps(&h);

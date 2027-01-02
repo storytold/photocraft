@@ -248,10 +248,11 @@ fn a_hovered_blend_mode_previews_until_the_list_closes() {
 }
 
 /// The arrow keys in the open list preview the mode they reach as the pointer does; Escape puts the
-/// document's mode back with no step, and Enter applies the reached mode in one step.
+/// document's mode back with no step, and Enter applies the reached mode in one step. In the whole window, so a key that
+/// also reached the app's shortcuts would show.
 #[test]
 fn arrow_keys_in_the_open_blend_list_preview_the_mode_they_reach() {
-    let mut h = panel();
+    let mut h = harness(64, 64);
     let before = recorded(&h);
     open_list(&mut h);
     for _ in 0..3 {

@@ -126,10 +126,11 @@ fn no_background_or_delete_cropped_pixels_off_lists_crop_preview_alone() {
     assert_eq!(listed(&CropRows::of(h.state()).unwrap()), ["Crop Preview"], "no Background");
 
     let mut h = harness(document(true));
-    pend(&mut h);
-    assert_eq!(listed(&CropRows::of(h.state()).unwrap()).len(), 2, "CONTROL: both rows with the option on");
     h.state_mut().ui.tool_options.crop.delete_pixels = false;
+    pend(&mut h);
     assert_eq!(listed(&CropRows::of(h.state()).unwrap()), ["Crop Preview"], "Delete Cropped Pixels off");
+    h.state_mut().ui.tool_options.crop.delete_pixels = true;
+    assert_eq!(listed(&CropRows::of(h.state()).unwrap()).len(), 2, "CONTROL: both rows with the option on");
 }
 
 #[test]

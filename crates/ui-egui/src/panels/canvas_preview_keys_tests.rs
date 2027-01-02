@@ -254,7 +254,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
         app.run("layer.new.layer", json!({})).unwrap();
         app.ui.tool = Tool::Move;
-        // The Layers panel alone: a blend mode and a layer drag preview only while it shows.
+        // Only the document and the Layers panel: a blend mode and a layer drag preview only while it shows.
         crate::panel_docking::probe::only_documents(&mut app);
         crate::panel_docking::show_panel(&mut app, "layers", Some(true)).unwrap();
         app

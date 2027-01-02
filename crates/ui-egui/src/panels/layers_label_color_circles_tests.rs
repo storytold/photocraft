@@ -23,8 +23,6 @@ fn harness() -> H {
     let group = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Pix"})).unwrap();
-    // No update check: its prompt is modal and would take the clicks.
-    s.execute("prefs.set", json!({"path": "general.automaticallyCheckUpdates", "value": false})).unwrap();
     crate::layers_panel_nodes::panel_harness(s)
 }
 

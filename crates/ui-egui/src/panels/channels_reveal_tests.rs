@@ -66,11 +66,12 @@ fn wheel_to_top(h: &mut H) {
 fn a_channel_made_active_scrolls_into_view_and_the_list_stays_where_the_user_scrolled_it() {
     let mut h = app_harness(app());
     let last = format!("Alpha {CHANNELS}");
+    run(&mut h, "channel.target", json!({"channel": 0}));
+    run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
+    assert!(in_view(&h, &last) && !in_view(&h, "RGB"), "the command scrolls down to the last channel");
     tap(&mut h, Key::Num2, Modifiers::COMMAND);
     h.run_steps(8);
     assert!(in_view(&h, "RGB") && !in_view(&h, &last), "the composite's key scrolls back to the top");
-    run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
-    assert!(in_view(&h, &last) && !in_view(&h, "RGB"), "the command scrolls down to the last channel");
     h.get_by_label("Create new channel").click();
     h.run_steps(8);
     assert!(in_view(&h, &format!("Alpha {}", CHANNELS + 1)), "the New button's channel is wholly in view");
@@ -78,6 +79,15 @@ fn a_channel_made_active_scrolls_into_view_and_the_list_stays_where_the_user_scr
     assert!(in_view(&h, "RGB"), "the wheel scrolls away from the active channel");
     run(&mut h, "edit.fill", json!({"contents": "white"}));
     assert!(in_view(&h, "RGB"), "an edit does not scroll back");
+    run(&mut h, "channel.move", json!({"channel": CHANNELS, "to": CHANNELS - 2}));
+    assert!(in_view(&h, "RGB"), "moving the active channel does not scroll back");
+
+    run(&mut h, "channel.target", json!({"channel": CHANNELS}));
+    assert!(in_view(&h, &last) && !in_view(&h, "RGB"), "the list is at its end");
+    run(&mut h, "channel.delete", json!({"channel": CHANNELS}));
+    assert!(!in_view(&h, "RGB"), "deleting the active channel does not jump to the composite");
+    let left = h.state().session.active().unwrap().doc.channels.last().unwrap().name.clone();
+    assert!(in_view(&h, &left), "the last channel left is in view");
 }
 
 /// The row the next pass scrolls to after `commands` ran between two passes.
@@ -94,6 +104,7 @@ fn revealed(app: &mut PhotocraftApp, commands: &[(&str, serde_json::Value)]) -> 
 #[test]
 fn the_list_stays_while_the_active_channel_is_the_same_under_another_index() {
     let mut app = app();
+    app.run("channel.target", json!({"channel": CHANNELS - 1})).unwrap();
     assert_eq!(revealed(&mut app, &[("channel.move", json!({"channel": CHANNELS - 1, "to": CHANNELS - 3}))]), None, "the active channel moved");
     assert_eq!(revealed(&mut app, &[("channel.move", json!({"channel": 0, "to": CHANNELS - 1}))]), None, "another one moved past it");
     assert_eq!(revealed(&mut app, &[("channel.delete", json!({"channel": 0}))]), None, "one above it deleted");

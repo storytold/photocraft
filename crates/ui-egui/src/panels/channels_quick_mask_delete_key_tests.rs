@@ -49,6 +49,7 @@ fn click_row(h: &mut H, name: &str) {
         h.ctx.memory_mut(|m| m.surrender_focus(id));
         h.run_steps(2);
     }
+    assert_eq!(h.ctx.memory(|m| m.focused()), None, "nothing has the focus before the click");
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false] {
@@ -90,7 +91,8 @@ fn the_delete_keys_on_the_quick_mask_row_do_what_they_do_on_the_canvas() {
         assert_ne!(expected, before, "CONTROL: {key:?} on the canvas does something, selection: {selected}");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.run_steps(2);
-        assert_eq!(outcome(&h).mask, before.mask, "CONTROL: undone");
+        let undone = outcome(&h);
+        assert_eq!((undone.mask, undone.layers, undone.selected), (before.mask, before.layers, before.selected), "CONTROL: undone");
 
         click_row(&mut h, "Quick Mask");
         tap(&mut h, key, Modifiers::NONE);

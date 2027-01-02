@@ -98,7 +98,7 @@ fn squashed(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '\u{2019}')).collect::<String>().replace('\u{2212}', "-")
 }
 
-/// Shows the page `section` with `control` in its Control rows.
+/// Shows the page `section`, with `control` in the Size and Roundness rows of Shape Dynamics.
 fn turn_to(h: &mut Panel, section: usize, control: Control) {
     h.state_mut().ui.brush_section = section;
     let mut brush = (*h.state().session.tools.brush).clone();
@@ -108,15 +108,14 @@ fn turn_to(h: &mut Panel, section: usize, control: Control) {
     h.run_steps(3);
 }
 
-/// Each field past its high end, Angle (the one with a negative low end) past both; an end typed exactly opens none.
+/// Each field past both ends; an end typed exactly opens none.
 #[test]
 fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
     let mut h = panel(0, Control::Fade);
     for (section, label, unit) in FIELDS {
         turn_to(&mut h, section, Control::Fade);
         let (low, high) = limits(&h, label);
-        let past = [(high + 1.0, high), (low - 1.0, low)];
-        for &(typed, closest) in if label == "Angle" { &past[..] } else { &past[..1] } {
+        for (typed, closest) in [(high + 1.0, high), (low - 1.0, low)] {
             enter(&mut h, label, &format!("{typed}"));
             let open = alerts(&h);
             assert_eq!(open.len(), 1, "page {section}, {label} {typed}: {open:?}");
@@ -127,9 +126,9 @@ fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
             assert_eq!(alerts(&h).len(), 0, "page {section}, {label} {typed}: OK closes the only alert");
             assert_eq!(value(&h, label), closest, "page {section}, {label} {typed}");
         }
-        if label == "Angle" {
-            enter(&mut h, label, &format!("{high}"));
-            assert_eq!((value(&h, label), alerts(&h).len()), (high, 0), "{label}: its end typed exactly opens no alert");
+        for end in [high, low] {
+            enter(&mut h, label, &format!("{end}"));
+            assert_eq!((value(&h, label), alerts(&h).len()), (end, 0), "page {section}, {label}: its end typed exactly opens no alert");
         }
     }
 }
@@ -138,7 +137,8 @@ fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
 #[test]
 fn slider_drags_unmeasured_ranges_and_text_that_is_no_number_open_no_alert() {
     let mut h = panel(0, Control::Fade);
-    for label in ["Size", "Hardness", "Spacing"] {
+    for (section, label) in [(0, "Size"), (0, "Hardness"), (0, "Spacing"), (2, "Count")] {
+        turn_to(&mut h, section, Control::Fade);
         let (_, high) = limits(&h, label);
         let track = control(&h, Role::Slider, label).rect();
         let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
@@ -155,12 +155,15 @@ fn slider_drags_unmeasured_ranges_and_text_that_is_no_number_open_no_alert() {
         assert_eq!(alerts(&h).len(), 0, "{label}");
     }
 
-    let before = value(&h, "Angle");
-    enter(&mut h, "Angle", "abc");
-    assert_eq!(alerts(&h).len(), 0, "text that is no number");
-    h.key_press(Key::Escape);
-    h.run_steps(3);
-    assert_eq!(value(&h, "Angle"), before, "the value stays");
+    for (section, label) in [(0, "Size"), (0, "Angle"), (SHAPE_DYNAMICS, "Fade steps")] {
+        turn_to(&mut h, section, Control::Fade);
+        let before = value(&h, label);
+        enter(&mut h, label, "abc");
+        assert_eq!(alerts(&h).len(), 0, "{label}: text that is no number");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(value(&h, label), before, "{label}: the value stays");
+    }
 
     for (control, label) in [(Control::PenTilt, "Tilt Scale"), (Control::Fade, "Minimum Roundness")] {
         turn_to(&mut h, SHAPE_DYNAMICS, control);
