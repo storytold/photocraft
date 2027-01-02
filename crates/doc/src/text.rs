@@ -218,6 +218,36 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// The longest name, in bytes, of a kinsoku or mojikumi set of a file ([`Kinsoku::Other`], [`Mojikumi::Other`]): a PSD does not
+/// read a longer one back, as it would be copied into every paragraph that uses it.
+pub const MAX_SET_NAME: usize = 128;
+
+/// The set of characters a paragraph keeps off the start and end of a line (kinsoku). Kept with the
+/// text; the layout does not apply it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Kinsoku {
+    #[default]
+    None,
+    JisWeak,
+    JisMaximum,
+    /// A set of a file that is none of the above, by its name there.
+    Other(String),
+}
+
+/// The table a paragraph takes the spacing of its Japanese text from (mojikumi). Kept with the
+/// text; the layout does not apply it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Mojikumi {
+    #[default]
+    None,
+    Set1,
+    Set2,
+    Set3,
+    Set4,
+    /// A table of a file that is none of the above, by its name there.
+    Other(String),
+}
+
 /// The least, wanted and most spacing of a paragraph's text, as shares of the normal spacing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct SpacingRange {
@@ -291,6 +321,8 @@ pub struct ParagraphStyle {
     /// Bulleted or numbered list item (#6725); `None` = not a list item. Always serialized, so
     /// `list` is a paragraph attribute that styles can set and clear.
     pub list: Option<ListStyle>,
+    pub kinsoku: Kinsoku,
+    pub mojikumi: Mojikumi,
     /// Word spacing (#29156), in shares of the font's space.
     pub word_spacing: SpacingRange,
     /// Letter spacing, in shares of the font's space.
@@ -334,6 +366,8 @@ impl Default for ParagraphStyle {
             hyphenate_capitalized: true,
             style_sheet: None,
             list: None,
+            kinsoku: Kinsoku::None,
+            mojikumi: Mojikumi::None,
             word_spacing: SpacingRange::WORD,
             letter_spacing: SpacingRange::LETTER,
             glyph_scaling: SpacingRange::GLYPH,
@@ -569,6 +603,10 @@ pub struct TextWarp {
     pub vertical_distortion: f32,
     /// Horizontal (true) or vertical warp axis.
     pub horizontal: bool,
+    /// A Cylinder's (`warpCylinder`) seven `warpValues` in text space: left, bottom, right, top, the
+    /// top and bottom ellipses' depths and the wrap. Empty for every other style.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<f64>,
 }
 
 /// How Dynamic Text lays the type out: Block fits it to its box; Circle, Arch and Bow set it on

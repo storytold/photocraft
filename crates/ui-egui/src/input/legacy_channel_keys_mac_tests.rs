@@ -42,7 +42,7 @@ fn cmd_1_and_cmd_2_are_the_first_two_channels() {
         ("rgb", "channel.target.slot3", "channel.target.slot4"),
         ("cmyk", "channel.target.slot3", "channel.target.slot4"),
         ("lab", "channel.target.slot3", "channel.target.slot4"),
-        ("grayscale", "channel.target.composite", "channel.target.slot3"),
+        ("grayscale", "channel.target.composite", "channel.target.slot4"),
     ] {
         assert_eq!(fired(mode, json!({}), &[Key::Num1, Key::Num2]), [[first], [second]], "{mode}");
     }

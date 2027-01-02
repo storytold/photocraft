@@ -140,9 +140,10 @@ const TOOL_HISTORY_NAMES: [&str; 7] =
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -152,6 +153,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -171,7 +173,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\", \"Make Shape from Path\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }
@@ -838,11 +840,40 @@ fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
     near.0 + (bottom.0 / 2.0 - top.0 / 2.0) * ratio * 2.0
 }
 
+/// Where Make Selection's last Feather Radius and Anti-aliased are kept: the preferences' `dialogs` map.
+pub const MAKE_SELECTION: &str = "path.toSelection";
+
+/// The Feather Radius and Anti-aliased Make Selection last ran with: 0 and on before the first time.
+pub fn make_selection_values(s: &Session) -> (f64, bool) {
+    let kept = s.prefs().dialogs.get(MAKE_SELECTION);
+    let feather = kept.and_then(|v| v.get("feather")).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 250.0));
+    let aa = kept.and_then(|v| v.get("antiAlias")).and_then(Value::as_bool);
+    (feather.unwrap_or(0.0), aa.unwrap_or(true))
+}
+
+/// Keep the values a `path.toSelection` call gave; one left out stays as it was.
+fn remember_make_selection(s: &mut Session, p: &Value) {
+    let (feather, aa) = make_selection_values(s);
+    let feather = p.get("feather").and_then(Value::as_f64).unwrap_or(feather);
+    let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(aa);
+    let kept = json!({ "feather": feather, "antiAlias": aa });
+    if s.prefs().dialogs.get(MAKE_SELECTION) != Some(&kept) {
+        s.prefs.edit(|prefs| prefs.dialogs.insert(MAKE_SELECTION.into(), kept));
+    }
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
+    // `"remember": false` (the shortcuts, the Paths panel's other loads) neither reads nor stores the kept values.
+    let remember = match p.get("remember") {
+        None => true,
+        Some(Value::Bool(v)) => *v,
+        _ => return Err(bad("path.toSelection", "`remember` must be a boolean")),
+    };
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
+        None if remember => make_selection_values(s).0 as f32,
         None => 0.0,
         Some(v) => v
             .as_f64()
@@ -884,6 +915,9 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
         Ok(doc.selection.is_some())
     })?;
+    if remember && (p.get("feather").is_some() || p.get("antiAlias").is_some()) {
+        remember_make_selection(s, p);
+    }
     Ok(json!({ "selected": selected }))
 }
 
@@ -956,6 +990,7 @@ pub(super) fn path_to_selection_with_mode(s: &mut Session, p: &Value, mode: &str
         _ => json!({}),
     };
     q["mode"] = json!(mode);
+    q["remember"] = json!(false);
     path_to_selection(s, &q)
 }
 
@@ -979,28 +1014,50 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
-    let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
-    let contents = fill_contents(s, p, mode)?;
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
-    let keep_alpha = keeps_alpha(s, p, id, mode)?;
     let percent = f64p(p, "opacity").unwrap_or(100.0);
-    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
-    // Indexed Color document, where a colour fills as Edit › Fill does.
-    let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
-    let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
-    let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
-    let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let mask_target = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+    let (mode, contents, keep_alpha, opacity) = if mask_target {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let (mode, alpha_paint) = crate::pixel_fill::parse_fill_mode("path.fill", p, Some(doc.mode))?;
+        crate::pixel_fill::check_gray_target_mode("path.fill", "a layer mask", mode)?;
+        crate::pixel_fill::check_mode_available("path.fill", doc, mode)?;
+        if alpha_paint.is_some() {
+            return Err(bad("path.fill", "Behind and Clear need a target with transparency"));
+        }
+        // A mask takes the colour as a grey in the document's own terms, never the CMYK inks.
+        let rgba = match fill_contents(s, p, mode)? {
+            FillContents::Color(rgba, _) => crate::color_cmds::swatch_in_doc(s, rgba),
+            FillContents::Inks(Source::Cmyk { rgba, .. } | Source::Color(rgba)) => rgba,
+            FillContents::Inks(_) => return Err(bad("path.fill", "that colour is not available on a layer mask")),
+            FillContents::History(_) => return Err(bad("path.fill", "History is not available on a layer mask")),
+        };
+        (mode, FillContents::Color(rgba, Source::Color(rgba)), false, crate::pixel_fill::fill_opacity(mode, percent))
+    } else {
+        let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+        let contents = fill_contents(s, p, mode)?;
+        let keep_alpha = keeps_alpha(s, p, id, mode)?;
+        // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
+        // Indexed Color document, where a colour fills as Edit › Fill does.
+        let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
+        let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
+        let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
+        (mode, contents, keep_alpha, (percent / 100.0).clamp(0.0, 1.0) as f32)
+    };
     s.edit("Fill Path", |doc, _| {
         // The layer's own refusals come first, so they are what the user sees when the fill would be empty too.
         let locks = doc.effective_locks(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.pixels || locks.all {
-            return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
-        }
-        if l.surface_mut().is_none() {
-            return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+        // A mask target answers to the mask's own locks, which the mask fill checks.
+        if !mask_target {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            if locks.pixels || locks.all {
+                return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+            }
+            if l.surface_mut().is_none() {
+                return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+            }
         }
         let lock = locks.transparency;
         let canvas = doc.bounds();
@@ -1032,6 +1089,21 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(selection) = doc.selection.as_ref() {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
+        }
+        if mask_target {
+            let FillContents::Color(_, source) = &contents else { return Err(bad("path.fill", "History is not available on a layer mask")) };
+            // Use Edit › Fill's layer mask lock checks and rounding.
+            let (surf, _) = crate::channel_cmds::target_surface(doc, Some(id), p)?;
+            let coverage = sel::try_mask_to_surface(&cov, area)?;
+            blend_into(
+                surf,
+                area,
+                source,
+                Some(&coverage),
+                Blend { mode, opacity, keep_alpha: false, restore: false, threshold: false, mask_target: true, opacity_steps: false },
+            )?;
+            surf.prune();
+            return Ok(());
         }
         let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
         let table = indexed_table(doc);
@@ -1335,8 +1407,11 @@ struct CoverageBlend {
 /// Composites `src` × coverage onto a surface over `area` (any pixel format). With `bitmap` (a Bitmap document) Dissolve
 /// is resolved per pixel, as Edit > Fill does: the pixel is painted whole or left, with `src` alpha × coverage × opacity
 /// as the odds. Every pixel that is painted is then snapped to black or white; the others are left as they are.
+/// With locked transparency, Normal mode mixes colour by the source strength and keeps the old alpha
+/// (`composite_atop`, as Edit › Fill does, #29237). Other modes restore the old alpha after compositing.
 fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32], src: [f32; 4], blend: CoverageBlend) {
     let CoverageBlend { opacity, mode, lock_alpha, bitmap } = blend;
+    let use_atop = lock_alpha && mode == BlendMode::Normal;
     let fmt = surf.format();
     let ch = fmt.channels();
     let width = area.width().max(1) as usize;
@@ -1357,10 +1432,16 @@ fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32]
             continue;
         }
         let dst = photocraft_raster::to_rgba(&fmt, px);
-        let mut out = photocraft_compose::psblend::composite(mode, dst, [src[0], src[1], src[2], alpha], opacity);
-        if lock_alpha {
-            out[3] = dst[3];
-        }
+        let source = [src[0], src[1], src[2], alpha];
+        let out = if use_atop {
+            photocraft_color::blend::composite_atop(mode, dst, source, opacity)
+        } else {
+            let mut out = photocraft_compose::psblend::composite(mode, dst, source, opacity);
+            if lock_alpha {
+                out[3] = dst[3];
+            }
+            out
+        };
         photocraft_raster::from_rgba_into(&fmt, out, px);
         if bitmap {
             px[0] = if px[0] >= 0.5 { 1.0 } else { 0.0 };
@@ -1387,6 +1468,7 @@ pub const STROKE_PATH_TOOLS: &[(&str, &str)] = &[
     ("sponge", "paint.sponge"),
     ("colorReplacement", "paint.colorReplacement"),
     ("mixerBrush", "paint.mixerBrush"),
+    ("quickSelection", "select.quick"),
 ];
 
 /// At most this many points per subpath when Simulate Pressure resamples it.
@@ -1434,27 +1516,65 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
 /// Stroke Path with a tool that has its own `paint.*` command: the command runs once per subpath,
 /// with the caller's params (size, opacity, the tool's options) and the path's points, all in one
 /// history step. Only `path.stroke` itself is journalled, so a recorded action replays it once.
+///
+/// Quick Selection (`select.quick`) takes only its own params. It reads a call that misses the canvas
+/// as a pasteboard click, which deselects (except in Subtract), so a subpath whose brush misses the
+/// canvas is skipped unless they all do. In New mode the calls replace the selection until one
+/// changes it, and the later ones add.
 fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
-    let mut params = p.as_object().cloned().unwrap_or_default();
-    for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
-        params.remove(k);
-    }
-    // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
-    // path and stops before its end (#29314). This switches it off for these strokes only.
-    params.insert("smoothing".into(), Value::Bool(false));
+    let quick = cmd == "select.quick";
+    let params = if quick {
+        // `select.quick` rejects unknown keys (`param_check`), so forward only its own parameters.
+        p.as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| matches!(k.as_str(), "size" | "mode" | "sampleAllLayers" | "enhanceEdge"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    } else {
+        let mut map = p.as_object().cloned().unwrap_or_default();
+        for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
+            map.remove(k);
+        }
+        // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
+        // path and stops before its end (#29314). This switches it off for these strokes only.
+        map.insert("smoothing".into(), Value::Bool(false));
+        map
+    };
+    let replace = quick && matches!(params.get("mode").and_then(Value::as_str), Some("replace" | "new"));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let canvas = before.bounds();
+    let size = crate::smartselect_cmds::quick_size(p);
+    // The reach check looks at the points the command gets (Simulate Pressure adds some, and a brush can reach
+    // the canvas from one of them). Only one subpath's points live at a time: each is made again where it is
+    // used and freed after, so many long subpaths do not add up in memory.
+    let reaches = |pts: &[photocraft_paint::StrokePoint]| {
+        let pts: Vec<(f32, f32)> = pts.iter().map(|q| (q.x as f32, q.y as f32)).collect();
+        photocraft_algo::segment::quick::stroke_reaches(canvas, &pts, size)
+    };
+    let skip_misses = quick && lines.iter().any(|pl| reaches(&stroke_points(&pl.pts, pl.closed, simulate)));
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
         // The stroke follows the path alone: Paint Symmetry must not mirror it.
         let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
+        let mut replaced = false;
         for pl in lines {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
-            if pts.is_empty() {
+            if pts.is_empty() || (skip_misses && !reaches(&pts)) {
                 continue;
             }
             let mut call = params.clone();
-            call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
-            s.execute(cmd, Value::Object(call))?;
+            if quick {
+                if replace && replaced {
+                    call.insert("mode".into(), json!("add"));
+                }
+                call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y])).collect()));
+            } else {
+                call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
+            }
+            let done = s.execute(cmd, Value::Object(call))?;
+            // A Quick Selection call that found nothing left the selection alone: the next one still replaces it.
+            replaced |= done.get("changed").and_then(Value::as_bool) == Some(true);
         }
         if let Some(st) = s.active_mut() {
             st.symmetry = symmetry;
@@ -1475,6 +1595,25 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
 fn stroke_tool_refusal(s: &Session, p: &Value) -> Option<String> {
     use photocraft_color::{ColorMode, SampleType};
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
+    if tool == "quickSelection" {
+        let st = s.active()?;
+        if let Some(why) = crate::smartselect_cmds::quick_mode_refusal(st.doc.mode) {
+            return Some(why.to_owned());
+        }
+        if st.doc.mode == ColorMode::Multichannel {
+            return Some(
+                "Could not use the Quick Selection because it does not work with Multichannel images (convert image to RGB Color mode to edit).".into(),
+            );
+        }
+        // `select.quick` has no `layer` param: another layer's name would select from the wrong pixels.
+        return match crate::commands::explicit_layer(s, p) {
+            Ok(Some(id)) if st.active_layer != Some(id) => {
+                Some("Could not use the Quick Selection because it samples the active layer (make that layer active, or leave out `layer`).".into())
+            }
+            Ok(_) => None,
+            Err(e) => Some(e.to_string()),
+        };
+    }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return None;
     }

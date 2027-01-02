@@ -301,6 +301,21 @@ fn preset_filters_record_their_own_name() {
 }
 
 #[test]
+fn sharpen_presets_report_unsharp_mask() {
+    for id in ["filter.sharpen.sharpen", "filter.sharpen.sharpenMore", "filter.sharpen.sharpenEdges"] {
+        for smart in [false, true] {
+            let mut s = session();
+            paint_pattern(&mut s);
+            if smart {
+                s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+            }
+            let reply = s.execute(id, json!({})).unwrap();
+            assert_eq!(reply["filter"]["filter"], "unsharpMask", "{id}, smart = {smart}");
+        }
+    }
+}
+
+#[test]
 fn specs_are_complete_and_documented() {
     let specs = specs();
     for id in ALL {
