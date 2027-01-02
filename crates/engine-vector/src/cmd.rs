@@ -13,6 +13,8 @@ pub mod path_edit_cmds;
 mod rasterize_style_blend_tests;
 pub mod rasterize_style_cmds;
 #[cfg(test)]
+mod rasterize_style_hidden_effects_tests;
+#[cfg(test)]
 mod rasterize_style_locks_tests;
 pub mod shape_attributes_cmds;
 pub mod smart_svg_cmds;
