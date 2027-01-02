@@ -132,6 +132,7 @@ fn text_shape_smart_raw_blocks_survive() {
             interpolation: Default::default(),
             drawn_interpolation: None,
             perspective: None,
+            placed_size: None,
         }),
     );
     smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"vmsk", Arc::new(vec![5; 8])), (*b"luni", Arc::new(vec![0; 8]))];
@@ -192,6 +193,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 interpolation: None,
                 drawn_interpolation: None,
                 perspective: None,
+                placed_size: None,
                 source_size: None,
             }),
         );
@@ -232,6 +234,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             interpolation: None,
             drawn_interpolation: None,
             perspective: None,
+            placed_size: None,
             source_size: None,
         }),
     );

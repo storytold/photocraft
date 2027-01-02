@@ -231,6 +231,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             interpolation: s.interpolation,
             drawn_interpolation: s.drawn_interpolation,
             perspective: s.perspective,
+            placed_size: s.placed_size(),
         },
         LayerContent::Filter(f) => ContentM::Filter { filter: f.clone() },
     };
@@ -686,6 +687,7 @@ impl Loader<'_> {
                 interpolation,
                 drawn_interpolation,
                 perspective,
+                placed_size,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
                 source: match source {
@@ -724,6 +726,7 @@ impl Loader<'_> {
                 interpolation: *interpolation,
                 drawn_interpolation: *drawn_interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
+                placed_size: placed_size.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0).map(Box::new),
             }),
             ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
         };

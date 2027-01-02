@@ -20,6 +20,7 @@ use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Me
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
+use super::placing::affine_homography;
 use super::{authorize_source, authorized_source_bytes, bad, decode_source_with_warnings, detach_psd, lock_all, other, placement, shift_layer, smart};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
@@ -135,7 +136,9 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
         layers.iter_mut().for_each(|l| shift_layer(l, dx as i32, dy as i32));
         return Ok(());
     }
-    let [a, b, c, d, e, f] = sm.transform.m;
+    let stretch = photocraft_algo::warp::placed_stretch(canvas, sm.placed_size());
+    let t = sm.transform.mul(&stretch);
+    let [a, b, c, d, e, f] = t.m;
     let whole = |v: f64| (v - v.round()).abs() < 1e-9;
     if sm.perspective.is_none() && [a - 1.0, b, c, d - 1.0].iter().all(|v| v.abs() < 1e-9) && whole(e) && whole(f) {
         // Saturating casts: a placement that far out moves the layers off any canvas either way.
@@ -153,8 +156,8 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
             pending.extend(l.children().into_iter().flatten());
         }
     }
-    let h = placement(sm);
-    let affine = sm.perspective.is_none().then_some(sm.transform);
+    let h = placement(sm).mul(&affine_homography(&stretch));
+    let affine = sm.perspective.is_none().then_some(t);
     if let SmartSource::Embedded { bytes, .. } = &sm.source
         && photocraft_io::svg::is_svg(bytes)
         && let Some(transform) = affine

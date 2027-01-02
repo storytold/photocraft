@@ -1244,6 +1244,68 @@ fn reset_transform_restores_100_percent_in_place() {
     assert_eq!(active_smart(&s).transform, after.transform, "idempotent");
 }
 
+/// Reset Transform establishes source-pixel coordinates even when the runtime placed size has no
+/// PSD record left: the reset object is not scaled by the old units again.
+#[test]
+fn reset_transform_rebases_runtime_placed_size_without_a_psd_record() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    let b = crate::smart_cmds::source_box(&s.active().unwrap().doc, &active_smart(&s)).unwrap();
+    let pixels = (b[2] - b[0], b[3] - b[1]);
+    s.edit("runtime placed size", move |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.placed_size = Some(Box::new((pixels.0 / 2.0, pixels.1 / 2.0)));
+        crate::smart_cmds::refresh(doc, LayerId(id)).map(|_| ())
+    })
+    .unwrap();
+    let before = active_smart(&s).cache.unwrap().content_bounds();
+
+    s.execute("layer.smartObjects.resetTransform", json!({})).unwrap();
+    let after = active_smart(&s);
+    assert_eq!(after.placed_size(), Some(pixels));
+    assert_eq!(&after.transform.m[..4], &[1.0, 0.0, 0.0, 1.0]);
+    let reset = after.cache.unwrap().content_bounds();
+    assert!(reset.width() >= 2 * before.width() - 1 && reset.height() >= 2 * before.height() - 1, "{before:?} reset to {reset:?}");
+}
+
+/// A runtime placed size stays authoritative when the kept PSD record already has the contents'
+/// pixel size: the record needs no byte change, but the placement still moves out of the runtime
+/// units before they are rebased.
+#[test]
+fn a_render_restates_runtime_units_when_the_record_already_matches_the_contents() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    let b = crate::smart_cmds::source_box(&s.active().unwrap().doc, &active_smart(&s)).unwrap();
+    let pixels = (b[2] - b[0], b[3] - b[1]);
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "runtime-units",
+        placed: "runtime-units-placed",
+        transform: Affine::IDENTITY,
+        perspective: None,
+        size: pixels,
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut Vec::new());
+    let fresh = active_smart(&s).cache.unwrap().content_bounds();
+    s.edit("stale runtime units", move |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.psd_raw = Some(Arc::new(sold));
+        sm.placed_size = Some(Box::new((pixels.0 / 2.0, pixels.1 / 2.0)));
+        crate::smart_cmds::refresh(doc, LayerId(id)).map(|_| ())
+    })
+    .unwrap();
+
+    let after = active_smart(&s);
+    assert_eq!(after.placed_size(), Some(pixels));
+    assert!(after.transform.m[0] < 1.0 && after.transform.m[3] < 1.0, "the placement left the half-size units: {:?}", after.transform);
+    let drawn = after.cache.unwrap().content_bounds();
+    assert!(drawn.width() < fresh.width() && drawn.height() < fresh.height(), "{fresh:?} vs {drawn:?}");
+}
+
 /// Reset Transform takes the Warp back with the transform and keeps the smart filter stack:
 /// measured in the reference application 2026-11-06 (an Arc 50 warp came back as no warp at all),
 /// see the #11675 discussion.
@@ -2466,6 +2528,102 @@ fn convert_to_layers_applies_the_placement() {
     assert!(mean_diff(&flat(&s), &before) < 2e-3);
 }
 
+/// The `Sz` an imported `SoLd` stores can differ from the source's pixels: Convert to Layers
+/// must scale the unpacked layers by that stretch too, not just the transform (#10207).
+#[test]
+fn convert_to_layers_applies_the_placed_size_stretch() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    let b = crate::smart_cmds::source_box(&s.active().unwrap().doc, &active_smart(&s)).unwrap();
+    s.edit("props", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.placed_size = Some(Box::new(((b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0)));
+        crate::smart_cmds::refresh(doc, LayerId(id)).map(|_| ())
+    })
+    .unwrap();
+    let before = flat(&s);
+    convert_to_layers(&mut s);
+    assert!(mean_diff(&flat(&s), &before) < 2e-3, "{}", mean_diff(&flat(&s), &before));
+    // And again with a non-uniform `Sz` on top of a scaled transform.
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    let b = crate::smart_cmds::source_box(&s.active().unwrap().doc, &active_smart(&s)).unwrap();
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.5, 0, 0, 0.5, 10.25, 3]})).unwrap();
+    s.edit("props", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.placed_size = Some(Box::new(((b[2] - b[0]) / 3.0, b[3] - b[1])));
+        crate::smart_cmds::refresh(doc, LayerId(id)).map(|_| ())
+    })
+    .unwrap();
+    let before = flat(&s);
+    convert_to_layers(&mut s);
+    assert!(mean_diff(&flat(&s), &before) < 2e-3, "{}", mean_diff(&flat(&s), &before));
+}
+
+/// Free Transform and the warp UI measure a `placed_size` even when the PSD record it came from
+/// is already gone: the source pixels are first scaled into those placement units.
+#[test]
+fn transform_boxes_apply_placed_size_without_a_psd_record() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    let doc = &s.active().unwrap().doc;
+    let layer = doc.layer(LayerId(id)).unwrap();
+    let (source, before) = placed_box(doc, layer).unwrap();
+    let source_size = (source[2] - source[0], source[3] - source[1]);
+    assert!(((before[1][0] - before[0][0]) - source_size.0).abs() < 1e-9, "unscaled fixture: {before:?}");
+    let placed = (source_size.0 / 2.0, source_size.1 / 2.0);
+    s.edit("placed size", move |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.transform = Affine::IDENTITY;
+        sm.placed_size = Some(Box::new(placed));
+        Ok(())
+    })
+    .unwrap();
+
+    let doc = &s.active().unwrap().doc;
+    let layer = doc.layer(LayerId(id)).unwrap();
+    let (source, quad) = placed_box(doc, layer).unwrap();
+    let (w, h) = (source[2] - source[0], source[3] - source[1]);
+    assert!(((quad[1][0] - quad[0][0]) - w / 2.0).abs() < 1e-9, "width follows the placed size: {quad:?}");
+    assert!(((quad[3][1] - quad[0][1]) - h / 2.0).abs() < 1e-9, "height follows the placed size: {quad:?}");
+    let units = crate::smart_cmds::placement_box(doc, &active_smart(&s)).unwrap();
+    assert!((units[2] - units[0]) < w && (units[3] - units[1]) < h, "the warp box is in the smaller placed units");
+}
+
+/// A projective placement that is mathematically affine must draw like the affine path when
+/// `Sz` stretches the source first; the projective renderer composes that stretch itself.
+#[test]
+fn placed_size_projective_matches_equivalent_affine() {
+    for warped in [false, true] {
+        let render = |projective: bool| {
+            let mut s = session(8);
+            paint(&mut s);
+            let id = convert(&mut s);
+            let b = crate::smart_cmds::source_box(&s.active().unwrap().doc, &active_smart(&s)).unwrap();
+            let placed = ((b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0);
+            let t = Affine { m: [0.8, 0.15, -0.1, 0.65, 4.0, 3.0] };
+            s.edit("placement", move |doc, _| {
+                let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+                sm.transform = t;
+                sm.perspective = projective.then(|| affine_homography(&t).0);
+                sm.placed_size = Some(Box::new(placed));
+                if warped {
+                    sm.warp = Some(photocraft_geom::warp::Warp::preset(photocraft_geom::warp::WarpStyle::Arc, 20.0, [0.0, 0.0, placed.0, placed.1]));
+                }
+                crate::smart_cmds::refresh(doc, LayerId(id)).map(|_| ())
+            })
+            .unwrap();
+            flat(&s)
+        };
+        let (affine, projective) = (render(false), render(true));
+        let diff = mean_diff(&affine, &projective);
+        assert!(diff < 2e-3, "warped={warped}: mean diff {diff}");
+    }
+}
+
 #[test]
 fn convert_to_layers_rejects_what_it_cannot_unpack() {
     let mut s = session(8);
@@ -2903,6 +3061,18 @@ fn native_digest_cache_misses_after_copy_on_write_and_keeps_recently_used_source
     let weak = Arc::downgrade(&newest);
     drop(newest);
     assert!(weak.upgrade().is_none());
+}
+
+/// `Sz` is part of the rasterisation scale: the transform alone would render an SVG at the
+/// wrong resolution for a placement stretched onto a different box (#10207 review).
+#[test]
+fn vector_scale_counts_the_placed_size_stretch() {
+    let mut sm =
+        SmartObject::new(SmartSource::Embedded { file_name: "a.svg".into(), bytes: Arc::new(vec![]) }, Affine { m: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] }, None);
+    sm.placed_size = Some(Box::new((10.0, 20.0)));
+    let b = Rect::new(0, 0, 40, 40);
+    assert_eq!(vector_scale(&sm, Some(b)), 1.0, "stretch (0.25, 0.5) on scale 2 tops out at 1");
+    assert_eq!(vector_scale(&sm, None), 2.0, "unknown bounds keep the transform's own scale");
 }
 
 /// `replace` makes `params` the filter's whole settings, so a key the edit left out stops

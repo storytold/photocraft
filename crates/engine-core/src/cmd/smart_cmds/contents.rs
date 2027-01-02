@@ -1,13 +1,11 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{
-    preview_frame_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters,
-};
+use super::rendering::{contents_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, unapplied_filter_warning, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, ColorMode, DocId, Document, EngineError, Layer, LayerContent, LayerId, Metadata, Result, SampleType, Session, SmartContentsId, SmartLink,
     SmartObject, SmartSource, Value, affine_homography, bad, base_name, decode_source, decode_source_with_warnings, encode_source, json, layer_param, other,
-    placement, set_placement,
+    placement, set_placement, source_box,
 };
 use photocraft_geom::warp::{Warp, WarpStyle};
 
@@ -126,8 +124,9 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 Some(format!("{stem}{suffix}"))
             });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
-            // The frame the replaced contents filled, measured while they are still the source.
-            let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
+            // The frame the replaced contents filled in the placement's units, measured while
+            // they are still the source.
+            let frame = if fit.is_some() || kept_warp { placement_frame(doc, sm) } else { None };
             warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
@@ -137,6 +136,12 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             }
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
+            }
+            if keep_placement
+                && let Some(new_box) = contents_box(doc, smart(doc, instance)?)
+                && let Some(size) = runtime_placed_size(new_box)
+            {
+                smart_mut(doc, instance)?.placed_size = Some(size);
             }
             if let Some(fit) = fit {
                 warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?);
@@ -265,17 +270,22 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
 /// a tenth of a percent of the aspect ratio.
 const SHAPE_SLACK: f64 = 1e-3;
 
-/// The contents' box in source pixels: what the placement maps into the document, so the frame
-/// the art stands in. Contents PhotoCraft can't decode itself (a native AI, PDF or EPS vector
-/// with no display preview, #11529) keep the frame their PSD placed layer recorded.
+/// The contents' box in their own source pixels. Contents PhotoCraft can't decode itself (a
+/// native AI, PDF or EPS vector with no display preview, #11529) keep the frame their PSD placed
+/// layer recorded.
 ///
-/// This is also why the frame needs no extra state on the object: it is the placement of the current
-/// source box, as durable across `.pcraft` and PSD saves as the transform and source it is read
-/// from. With [`Fit::Contents`] [`fit_map`] maps each replacement's box exactly onto the box the
+/// With [`Fit::Contents`] [`fit_map`] maps each replacement's box exactly onto the box the
 /// previous contents filled, so the frame is a fixed point of Replace Contents; with [`Fit::Cover`]
 /// and [`Fit::Contain`] the next frame is the covering or contained box.
 fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    source_box(doc, sm).or_else(|| placed_frame(sm))
+    contents_box(doc, sm).or_else(|| placement_units_frame(sm))
+}
+
+/// The contents' box in the units the current placement and warp consume: their `placed_size`
+/// when one is set, else their own pixels. This is the frame a replacement fit composes under the
+/// placement; measuring the contents' pixels instead would scale a `placed_size` twice.
+fn placement_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    placement_units_frame(sm).or_else(|| source_box(doc, sm))
 }
 
 /// The source-pixel frame a PSD placed layer records for its embedded file.
@@ -462,8 +472,15 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
     Ok(notes)
 }
 
+/// The runtime placed size for a contents box, when it has a usable size.
+fn runtime_placed_size([x0, y0, x1, y1]: [f64; 4]) -> Option<Box<(f64, f64)>> {
+    let (w, h) = (x1 - x0, y1 - y0);
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then(|| Box::new((w, h)))
+}
+
 /// Composes fit `m` (from the contents' box `new` onto the frame) under `sm`'s placement, and its
-/// warp with it ([`fit_warp`]). `rebase` maps the frame onto `new` for a [`Fit::Cover`] or
+/// warp with it ([`fit_warp`]). The placement and warp are then in `new`'s units, so its size
+/// becomes the runtime placed size. `rebase` maps the frame onto `new` for a [`Fit::Cover`] or
 /// [`Fit::Contain`] fit; `None` takes the fit's own inverse, as a [`Fit::Contents`] fit does.
 /// `units_only` says the fit restates units for the same art ([`restate_units`]), not a replacement.
 /// Returns true when the fit has no inverse, so the warp was kept as it was and still spans the old
@@ -484,56 +501,78 @@ pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, rebase: Option<&Affi
             set_placement(sm, h);
         }
     }
+    if let Some(size) = runtime_placed_size(new) {
+        sm.placed_size = Some(size);
+    }
     let kept = sm.warp.is_some() && inverse.is_none();
     sm.warp = warp;
     kept
 }
 
-/// A placed layer opened from a PSD is placed by the size its `SoLd` record stores (`Sz  `), the
-/// box its corners frame, and that size need not be its contents' pixel size: while the record is
-/// kept, the file's own pixels show it. Once the record is dropped and the layer re-renders from
-/// its contents (Edit Contents saved, Replace Contents, a relink, a copy with contents of its own),
-/// the placement is first restated for the contents' pixels, so the art fills the frame the file
-/// showed it in instead of being scaled by the two sizes' ratio and shifted off it (#10553).
+/// A placed layer opened from a PSD can be placed by the size its `SoLd` record stores (`Sz  `),
+/// which need not be its contents' pixel size; `placed_size` carries those units at runtime. When
+/// the layer re-renders from its contents, its placement is first restated for the contents'
+/// pixels, so the art fills the frame the file showed it in instead of being scaled by the two
+/// sizes' ratio and shifted off it (#10553). A kept record is rebased to those pixels with it.
 ///
-/// `None` when there is nothing to restate: no `SoLd` record, contents that can't be measured, or
-/// a stored size that already is the contents' pixel size (every file PhotoCraft writes), so the
-/// placement stays exactly as it was.
+/// `None` when there is nothing to restate: no stored or runtime placed size, contents that can't
+/// be measured, or a size that already is the contents' pixel size (every file PhotoCraft writes),
+/// so the placement stays exactly as it was.
 pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
-    units_fit(sm, || {
-        // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
-        // its rounded display canvas must not stand in for it.
-        preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))
-    })
+    units_fit(sm, || contents_box(doc, sm))
 }
 
-/// [`psd_units_fit`] for a caller that has measured the contents' box already (`measured`, from
-/// [`source_box`]): the fit comes from that measurement instead of reading the source again, so a
-/// linked file replaced in between can't give the two different sizes.
-pub(super) fn psd_units_fit_measured(doc: &Document, sm: &SmartObject, measured: [f64; 4]) -> Option<(Affine, [f64; 4])> {
-    units_fit(sm, || preview_frame_box(doc, sm).or(Some(measured)))
+/// The map from the contents' pixels into the units `sm`'s placement and warp are stored in.
+/// Unlike [`units_fit`], this is a read-only measurement of the runtime placed size: it also
+/// applies after the PSD record that size came from is gone.
+pub(super) fn placement_units_fit(sm: &SmartObject, pixels: [f64; 4]) -> Option<Affine> {
+    let stored = placement_units_frame(sm)?;
+    let m = fit_map(stored, pixels, Fit::Contents)?;
+    (!already_fitted(&m)).then_some(m)
 }
 
-/// [`psd_units_fit`] with the contents' box from `pixels`, asked for only when there is a record.
+/// The runtime frame of the units `sm`'s placement is stored in, when valid.
+fn runtime_units_frame(sm: &SmartObject) -> Option<[f64; 4]> {
+    sm.placed_size().filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0).map(|(w, h)| [0.0, 0.0, w, h])
+}
+
+/// [`runtime_units_frame`], else the size `sm`'s PSD record stores (for a file written before
+/// the runtime field existed).
+fn stored_units_frame(sm: &SmartObject) -> Option<[f64; 4]> {
+    runtime_units_frame(sm).or_else(|| placed_frame(sm))
+}
+
+/// [`stored_units_frame`] as the box the placement currently consumes. Once a linked source has
+/// been drawn, its placement is in the file's pixels, so a legacy record's size is not one.
+pub(super) fn placement_units_frame(sm: &SmartObject) -> Option<[f64; 4]> {
+    match runtime_units_frame(sm) {
+        Some(frame) => Some(frame),
+        None if matches!(sm.source, SmartSource::Linked { .. }) && sm.source_size.is_some() => None,
+        None => placed_frame(sm),
+    }
+}
+
+/// [`psd_units_fit`] with the contents' box from `pixels`.
 pub(super) fn units_fit(sm: &SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) -> Option<(Affine, [f64; 4])> {
     // A linked file's size is recorded once the layer was drawn from the file: from then on its
     // placement is in the file's pixels, also when the file changes size on disk.
     if matches!(sm.source, SmartSource::Linked { .. }) && sm.source_size.is_some() {
         return None;
     }
-    let stored = placed_frame(sm)?;
+    let stored = stored_units_frame(sm)?;
     let pixels = pixels()?;
     let m = fit_map(stored, pixels, Fit::Contents)?;
     (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
 }
 
-/// Restates `sm`'s placement for its contents' pixels ([`psd_units_fit`]) and keeps its PSD record,
-/// whose stored size becomes the pixel size, so the two still agree and a later call changes
+/// Restates `sm`'s placement for its contents' pixels ([`psd_units_fit`]). A kept PSD record's
+/// stored size becomes the pixel size too, so the two still agree and a later call changes
 /// nothing. `pixels` gives the contents' box. Every render from the contents starts here (#27064).
 pub(super) fn restate_keeping_record(sm: &mut SmartObject, pixels: impl FnOnce(&SmartObject) -> Option<[f64; 4]>) {
-    if let Some((m, pixels)) = units_fit(sm, || pixels(sm))
-        && rebase_record(sm, pixels)
-    {
+    if let Some((m, pixels)) = units_fit(sm, || pixels(sm)) {
+        // The runtime size is authoritative even when the record already has the pixel size
+        // (or cannot be rewritten): the placement still leaves the old units with it.
+        rebase_record(sm, pixels);
         restate_units(sm, &m, pixels);
     }
 }
@@ -574,14 +613,20 @@ fn restated_placement(placement: &Value, m: &Affine, pixels: [f64; 4]) -> Option
     Some(sm.placement_json())
 }
 
-/// Makes `pixels` the stored size of `sm`'s PSD record. False when the record was left as it is.
-pub(super) fn rebase_record(sm: &mut SmartObject, [x0, y0, x1, y1]: [f64; 4]) -> bool {
-    let rebased = sm.psd_raw.as_ref().and_then(|raw| photocraft_io::smart_map::rebase_sold_size(raw, (x1 - x0, y1 - y0)));
-    let changed = rebased.is_some();
-    if let Some(raw) = rebased {
+/// Makes `pixels` the size of `sm`'s runtime placement units, when they have a usable size.
+fn rebase_placed_size(sm: &mut SmartObject, pixels: [f64; 4]) {
+    if let Some(size) = runtime_placed_size(pixels) {
+        sm.placed_size = Some(size);
+    }
+}
+
+/// Makes `pixels` the stored size of `sm`'s PSD record and runtime placement.
+pub(super) fn rebase_record(sm: &mut SmartObject, pixels: [f64; 4]) {
+    rebase_placed_size(sm, pixels);
+    let [x0, y0, x1, y1] = pixels;
+    if let Some(raw) = sm.psd_raw.as_ref().and_then(|raw| photocraft_io::smart_map::rebase_sold_size(raw, (x1 - x0, y1 - y0))) {
         sm.psd_raw = Some(Arc::new(raw));
     }
-    changed
 }
 
 /// Follows a [`rebase_record`] of a layer from `old_raw` to `new_raw` in every placed block it kept
@@ -706,6 +751,7 @@ pub(crate) fn replace_placed_contents(
     sm.perspective = None;
     sm.warp = None;
     sm.stack_mode = None;
+    sm.placed_size = None;
     detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
     super::rendering::refresh_or_fail_in(doc, id, ctx)
 }
@@ -804,11 +850,11 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"document": index, "parentLayer": id.0, "warnings": warnings}))
 }
 
-/// The source box the parent currently places. A PSD's stored size already defines that
-/// box, so fit the saved child directly to it. For native contents only the manifest is
-/// needed, and a link's recorded size avoids rereading a file that may have changed.
+/// The source box the parent currently places. Its placement units already define that box,
+/// so fit the saved child directly to it. For native contents only the manifest is needed, and
+/// a link's recorded size avoids rereading a file that may have changed.
 fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::Size) -> Option<[f64; 4]> {
-    if let Some(frame) = placed_frame(sm) {
+    if let Some(frame) = placement_units_frame(sm) {
         return Some(frame);
     }
     let size = match &sm.source {

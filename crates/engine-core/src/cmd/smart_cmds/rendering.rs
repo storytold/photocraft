@@ -352,20 +352,29 @@ fn place_with_svg(
     // A vector source is rendered at the placement's scale, and the placement is divided by
     // that scale so the rendered pixels land where the source units would.
     if sm.stack_mode.is_none() && sm.warp.is_none() && is_svg {
-        let k = vector_scale(sm);
+        // The `Sz` stretch is part of the placement's scale; the source's own unit bounds are
+        // what it's measured against (same bounded read `source_box` uses).
+        let bounds = photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000).ok();
+        let k = vector_scale(sm, bounds);
         let img = svg(bytes, k)?;
+        // `placed_size` is in the transform's units; the rasterised source and the transforms
+        // here are in `k` of those, so scale the placed box to match (#10207).
+        let placed_size = sm.placed_size().map(|(w, h)| (w * k, h * k));
+        // As below, the budget check measures the same placement the render applies: the `Sz`
+        // stretch composed before the transform.
+        let s = photocraft_algo::warp::placed_stretch(img.bounds, placed_size);
         return Ok(match &sm.perspective {
             Some(p) => {
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
                 let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
-                crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
-                photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, sm.sampling())?
+                crate::transform_cmds::check_budget(img.bounds, &h.mul(&affine_homography(&s)), "smart object", fmt)?;
+                photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, placed_size, sm.sampling())?
             }
             None => {
                 let [a, b, c, d, e, f] = sm.transform.m;
                 let t = Affine { m: [a / k, b / k, c / k, d / k, e, f] };
-                crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t), "smart object", fmt)?;
-                photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, sm.sampling())?
+                crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t.mul(&s)), "smart object", fmt)?;
+                photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, placed_size, sm.sampling())?
             }
         });
     }
@@ -375,13 +384,18 @@ fn place_with_svg(
         None => raster_source(name, bytes, doc, sm, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
-    // frame) would otherwise fill memory before any allocation could fail.
-    let h = placement(sm);
+    // frame) would otherwise fill memory before any allocation could fail. The check measures
+    // the same composed placement the render applies — a source that shrinks into a smaller
+    // `Sz` frame fits when that output fits (#10207).
+    let s = photocraft_algo::warp::placed_stretch(img.bounds, sm.placed_size());
+    let raw = placement(sm);
+    let h = raw.mul(&affine_homography(&s));
     crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
     // Through the warp (source space) and the transform in one pass; whole-pixel moves are exact.
+    // The projective sampler composes the `Sz` stretch itself, like the affine sampler.
     Ok(match &sm.perspective {
-        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, sm.warp.as_ref(), sm.sampling())?,
-        None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.sampling())?,
+        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &raw, sm.warp.as_ref(), sm.placed_size(), sm.sampling())?,
+        None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.placed_size(), sm.sampling())?,
     })
 }
 
@@ -493,14 +507,19 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
         .map_or_else(|| bytes.clone(), |preview| preview.svg.clone())
 }
 
-/// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
-/// when the source can't be read.
+/// The box a smart object's warp and transform are defined over (what its warp's `us`/`vs`
+/// span), or `None` when neither a placed size nor the source can be read. With a placed size
+/// (runtime, or a legacy record's stored `Sz`) that is the placed box in the transform's units;
+/// without one, the source's own pixels.
 ///
 /// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
 /// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
 /// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    if let Some(frame) = super::contents::placement_units_frame(sm) {
+        return Some(frame);
+    }
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
     display_box(doc, sm, &name, &display_source(sm, &bytes))
 }
@@ -514,7 +533,8 @@ pub(crate) fn drawn_frame(doc: &Document, sm: &SmartObject) -> Option<(Rect, Hom
     let (name, original) = source_bytes(&doc.metadata, &sm.source)?;
     let bytes = display_source(sm, &original);
     if sm.stack_mode.is_none() && sm.warp.is_none() && is_vector_svg(sm, &name, &bytes) {
-        let k = vector_scale(sm);
+        let bounds = photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok();
+        let k = vector_scale(sm, bounds);
         let image = svg_source_image_in(&bytes, doc, k).ok()?;
         let map = match &sm.perspective {
             Some(p) => {
@@ -526,10 +546,13 @@ pub(crate) fn drawn_frame(doc: &Document, sm: &SmartObject) -> Option<(Rect, Hom
                 affine_homography(&Affine { m: [a / k, b / k, c / k, d / k, e, f] })
             }
         };
-        return Some((image.bounds, map, k));
+        let stretch = photocraft_algo::warp::placed_stretch(image.bounds, sm.placed_size().map(|(w, h)| (w * k, h * k)));
+        return Some((image.bounds, map.mul(&affine_homography(&stretch)), k));
     }
     let b = display_box(doc, sm, &name, &bytes)?;
-    Some((Rect::new(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32), placement(sm), 1.0))
+    let bounds = Rect::new(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32);
+    let stretch = photocraft_algo::warp::placed_stretch(bounds, sm.placed_size());
+    Some((bounds, placement(sm).mul(&affine_homography(&stretch)), 1.0))
 }
 
 /// [`source_box`] of the already read display source `bytes`.
@@ -545,18 +568,8 @@ fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Op
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
 
-/// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, without Stack Mode:
-/// the frame PhotoCraft writes as the placed size, which can be fractional where
-/// [`source_box`]'s display canvas is rounded to whole pixels. `None` without a valid preview.
-pub(crate) fn preview_frame_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    if sm.vector_preview.is_none() || sm.stack_mode.is_some() {
-        return None;
-    }
-    let (_, bytes) = source_bytes(&doc.metadata, &sm.source)?;
-    preview_box(sm, &bytes)
-}
-
-/// [`preview_frame_box`] of the already read source `bytes`.
+/// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, read from the
+/// already loaded source `bytes`; it can be fractional where the display canvas is whole pixels.
 fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     let preview = sm.vector_preview.as_ref().filter(|_| sm.stack_mode.is_none())?;
     if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
@@ -574,9 +587,16 @@ pub(super) fn source_frame_size(doc: &Document, sm: &SmartObject) -> Option<Size
     (x1 > x0 && y1 > y0).then(|| Size::new((x1 - x0) as u32, (y1 - y0) as u32))
 }
 
-/// The box of `sm`'s contents, already read as `original`: [`preview_frame_box`], else [`source_box`].
+/// The box of `sm`'s contents, already read as `original`: [`preview_box`], else its display
+/// source's own pixels. Unlike [`source_box`], a stored `Sz` does not stand in for them.
 pub(super) fn read_contents_box(doc: &Document, sm: &SmartObject, name: &str, original: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     preview_box(sm, original).or_else(|| display_box(doc, sm, name, &display_source(sm, original)))
+}
+
+/// [`read_contents_box`] reading `sm`'s source once.
+pub(crate) fn contents_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    let (name, original) = source_bytes(&doc.metadata, &sm.source)?;
+    read_contents_box(doc, sm, &name, &original)
 }
 
 /// `sm` with its placement in the pixels of its contents, read as `original` and drawn as `bytes`:
@@ -991,7 +1011,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     // record's stored size stands for, as on any other redraw.
     if !recenter || super::source::is_embedded(&doc.metadata, &sm.source) {
         restate_for_render(doc, &mut sm, &name, &original, &bytes);
-    } else if sm.psd_raw.is_some()
+    } else if (sm.psd_raw.is_some() || sm.placed_size.is_some())
         && let Some(pixels) = preview_box(&sm, &original).or_else(|| display_box(doc, &sm, &name, &bytes))
     {
         // An updated file keeps the layer's scale, whatever its new size: from here on the
