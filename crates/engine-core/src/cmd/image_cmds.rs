@@ -183,6 +183,17 @@ pub(crate) fn scale_feathers(l: &mut Layer, k: f32) {
 /// other than by a plain shift leaves them in a coordinate system the document no longer uses.
 pub(crate) fn clear_psd_rects(layers: &mut [Layer]) {
     for_each_layer(layers, &mut |l| l.psd_rect = None);
+    forget_footage_places(layers);
+}
+
+/// Forgets how far video layers were moved, so Replace Footage puts footage at the origin again. Where it lands in a
+/// document that was cropped, resized or turned after the move was not measured in the reference application (#31784).
+fn forget_footage_places(layers: &mut [Layer]) {
+    for_each_layer(layers, &mut |l| {
+        if let Some(v) = &mut l.video {
+            v.moved = (0, 0);
+        }
+    });
 }
 
 /// Assign new layer ids to a copied document and update every saved layer reference.
@@ -615,6 +626,7 @@ pub(crate) fn resample_doc_with_noise(
         return Ok(());
     }
     check_hidden_resample_budget(cmd, doc, sx, sy, filter)?;
+    forget_footage_places(&mut doc.layers);
     // Content that reaches the canvas edge keeps it: a Background stays opaque to the border.
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
@@ -925,6 +937,9 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
     let canvas = doc.bounds();
     for_each_layer(&mut doc.layers, &mut |l| {
         l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy));
+        if let Some(v) = &mut l.video {
+            v.moved = (v.moved.0.saturating_add(dx), v.moved.1.saturating_add(dy));
+        }
         crate::smart_cmds::mockup::offset_calibration(l, canvas, dx, dy);
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
@@ -1035,6 +1050,10 @@ fn crop_doc_with_shape_paint(doc: &mut Document, cmd: &str, r: Rect, delete_pixe
         delete_cropped_pixels(&mut doc.layers, r);
     }
     translate_doc(doc, cmd, dx, dy)?;
+    // A Trim that finds nothing to cut also comes here, and moves nothing.
+    if r != old_canvas {
+        forget_footage_places(&mut doc.layers);
+    }
     artboards_count_from_the_corner(doc, (dx, dy));
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
@@ -1257,6 +1276,7 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     s.set_canvas_step(CanvasStep::Canvas { offset: (dx, dy), size: Size::new(nw, nh), cut_background: cuts_background });
     s.edit("Canvas Size", |doc, _| {
         crate::canvas_geom::keeping_count_points(doc, |doc| translate_doc(doc, "image.canvasSize", dx, dy))?;
+        forget_footage_places(&mut doc.layers);
         artboards_count_from_the_corner(doc, (dx, dy));
         // The reference application drops the selection when the canvas size changes (#14539);
         // a Canvas Size that keeps the size is not measured and keeps it.

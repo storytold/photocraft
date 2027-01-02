@@ -227,6 +227,7 @@ impl crate::DocState {
         self.source_filename = None;
         self.saved_revision = self.revision;
         self.saved_channels = crate::doc_state::channels_by_name(&self.doc);
+        self.own_file_writes += 1;
         self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
         renamed
@@ -260,6 +261,7 @@ impl crate::DocState {
     /// [`Self::copied_to`] for a caller that knows the copy went over the document's own file, as one does whose paths
     /// are not the file system's.
     pub fn own_file_rewritten(&mut self, written: photocraft_doc::CanvasState) {
+        self.own_file_writes += 1;
         self.before.saved = written;
     }
 
@@ -578,7 +580,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"placeStep":bool=false (into a filled frame: the step is named as a place, as from the frame page of Properties, and not Replace Frame Content),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
             can_place,
             |s, p| place(s, p, false)
         ),

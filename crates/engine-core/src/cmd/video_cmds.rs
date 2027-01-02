@@ -1265,6 +1265,37 @@ fn place_beside(doc: &Document, active: Option<photocraft_doc::LayerId>) -> crat
     if on_group { crate::layer_place::Place::AboveNew } else { crate::layer_place::Place::AutoEditable }
 }
 
+/// Moves imported frames by `by`. A frame that reached into one tile can reach into four then, so the limit of the import
+/// ([`MAX_FOOTAGE_BYTES`]) counts again; and no pixel may land where a saved document could not hold it.
+fn move_footage(frames: &mut [Surface], by: (i32, i32)) -> Result<()> {
+    if by == (0, 0) {
+        return Ok(());
+    }
+    let margin = photocraft_geom::TILE_SIZE;
+    // The saved format holds tiles -8388608 ..= 8388606 on each axis: both edges of a tile's rectangle fit in i32.
+    let tile = i64::from(margin);
+    let fits = |lo: i32, hi: i32, d: i32| {
+        let (first, last) = ((i64::from(lo) + i64::from(d)).div_euclid(tile), (i64::from(hi) + i64::from(d) - 1).div_euclid(tile));
+        let range = i64::from(i32::MIN) / tile..=(i64::from(i32::MAX) + 1) / tile - 2;
+        range.contains(&first) && range.contains(&last)
+    };
+    let limit = footage_byte_limit();
+    let mut kept = 0u64;
+    for frame in frames {
+        let b = photocraft_compose::bounds::content_bounds(frame);
+        if !b.is_empty() && !(fits(b.x0, b.x1, by.0) && fits(b.y0, b.y1, by.1)) {
+            return Err(EngineError::Other("the layer is too far from the canvas for this footage".into()));
+        }
+        *frame = crate::layer_multi_cmds::shift_surface(frame, by.0, by.1);
+        let tile = u64::from(margin.unsigned_abs()).pow(2) * frame.format().bytes_per_pixel() as u64;
+        kept = kept.saturating_add(tile.saturating_mul(frame.tile_count() as u64));
+        if kept > limit {
+            return Err(EngineError::Other(format!("the footage needs more than {} MiB of frames where the layer is", limit >> 20)));
+        }
+    }
+    Ok(())
+}
+
 fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p
         .get("path")
@@ -1272,7 +1303,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, fps, fps_stated, has_alpha, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, fps, fps_stated, has_alpha, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
     let mut out = edit_video(s, "Replace Footage", move |v| {
@@ -1282,6 +1313,12 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         v.has_alpha = has_alpha;
         v.alpha = if has_alpha { photocraft_doc::video::VideoAlpha::Straight } else { photocraft_doc::video::VideoAlpha::Ignore };
         v.matte = [0, 0, 0];
+        // Footage takes the place of the footage before it (#31784). On a blank video layer it lands at the origin.
+        if matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
+            move_footage(&mut frames, v.moved)?;
+        } else {
+            v.moved = (0, 0);
+        }
         v.original_frames = Some(frames.clone());
         v.frames = frames;
         v.painted.clear();
@@ -1387,8 +1424,9 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
 /// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
 /// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
-/// its edits. Alpha in the reloaded source enables alpha interpretation and preserves the current
-/// alpha setting and matte. A file that no longer reaches the frame is an error and changes nothing.
+/// its edits. The file's frame lands where the layer was moved to. Alpha in the reloaded source enables alpha
+/// interpretation and preserves the current alpha setting and matte. A file that no longer reaches the
+/// frame, or footage that [`move_footage`] refuses there, is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let (src, fmt, tone) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -1422,6 +1460,9 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         let (alpha, matte) = (v.alpha, v.matte);
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
+        // The file's frames go where the layer was moved to, as with Replace Footage (#31784). Only those kept are moved.
+        let kept = if legacy { 0..n.min(frames.len()) } else { at..at + 1 };
+        move_footage(&mut frames[kept], v.moved)?;
         let marked = v.marked_painted(at);
         let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
         let fresh = frames.swap_remove(at);
@@ -1848,6 +1889,9 @@ mod clip_start_tests;
 
 #[cfg(test)]
 mod replace_footage_enabled_tests;
+
+#[cfg(test)]
+mod replace_footage_position_tests;
 
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]

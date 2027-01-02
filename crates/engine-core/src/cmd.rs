@@ -39,6 +39,8 @@ mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 #[cfg(test)]
 mod auto_color_enabled_tests;
+#[cfg(test)]
+mod auto_color_midtones_tests;
 pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
@@ -67,6 +69,8 @@ mod count_history_names_tests;
 mod count_record_label_tests;
 #[cfg(test)]
 mod count_resize_tests;
+#[cfg(test)]
+mod create_layer_bevel_tests;
 pub mod cutout_cmds;
 pub mod distort_cmds;
 pub mod document_preset_cmds;
@@ -118,6 +122,9 @@ mod hue_saturation_enabled_tests;
 #[cfg(test)]
 mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
+pub mod layer_cleanup;
+#[cfg(test)]
+mod layer_cleanup_delete_tests;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_artboard_canvas_tests;
@@ -189,6 +196,8 @@ mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 #[cfg(test)]
 mod picture_frame_history_tests;
+#[cfg(test)]
+mod picture_frame_ranges_tests;
 #[cfg(test)]
 mod picture_frame_small_area_tests;
 pub mod plugin_cmds;

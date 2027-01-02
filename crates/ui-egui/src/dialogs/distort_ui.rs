@@ -310,7 +310,7 @@ pub fn cancel_stale(app: &mut PhotocraftApp) {
         app.distort.puppet = None;
     }
     if app.distort.perspective.as_ref().is_some_and(|p| Some(p.document) != active) {
-        app.distort.perspective = None;
+        crate::perspective_ui::cancel(app);
     }
 }
 
@@ -440,13 +440,13 @@ pub fn keys(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
 
 /// Draws and runs Puppet Warp or Perspective Warp as canvas controls over the document at `at`, when the session
 /// belongs to the active document.
-pub(crate) fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
+pub(crate) fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, primary: bool) {
     cancel_stale(app);
     if app.distort.puppet.as_ref().is_some_and(|p| on_doc(app, p.document)) {
         crate::puppet_ui::canvas(app, ui, at);
     }
     if app.distort.perspective.as_ref().is_some_and(|p| on_doc(app, p.document)) {
-        crate::perspective_ui::canvas(app, ui, at);
+        crate::perspective_ui::canvas(app, ui, at, primary);
     }
 }
 
@@ -477,7 +477,7 @@ pub fn drop_foreign(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.distort.owner = current;
     } else if app.distort.owner != current {
         app.distort.puppet = None;
-        app.distort.perspective = None;
+        crate::perspective_ui::cancel(app);
         for key in WORKSPACES.into_iter().filter(|key| *key != RAW_DEVELOP) {
             app.framework.dialogs.cancel_by_id(ctx, dialog_id(key));
         }

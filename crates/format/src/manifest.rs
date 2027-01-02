@@ -226,6 +226,9 @@ pub struct VideoDataM {
     /// Frames Interpret Footage found painted (missing in older files = none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub painted: Vec<bool>,
+    /// How far the layer was moved since the footage came in (missing in older files = not moved).
+    #[serde(default)]
+    pub moved: (i32, i32),
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.

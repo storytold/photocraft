@@ -153,6 +153,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         matte: v.matte,
         has_alpha: Some(v.has_alpha),
         painted,
+        moved: v.moved,
     }
 }
 
@@ -480,6 +481,7 @@ impl Loader<'_> {
             matte: m.matte,
             has_alpha,
             painted: m.painted.clone(),
+            moved: m.moved,
         })
     }
 

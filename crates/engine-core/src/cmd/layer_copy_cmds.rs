@@ -989,7 +989,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             let parts = match floating.as_ref().filter(|f| f.layer == *id) {
                 Some(f) if f.parts.is_mask() => return Err(bad("a floating layer mask cannot be transferred as selected pixels")),
                 Some(f) => f.parts.clone(),
-                None => std::sync::Arc::new(crate::float_cmds::CutParts::new(&sdoc, *id, true, s.tools.background, false)?),
+                None => std::sync::Arc::new(crate::float_cmds::CutParts::for_transfer(&sdoc, *id, s.tools.background)?),
             };
             if parts.selected_pixels().content_bounds().is_empty() {
                 return Err(bad("the selected pixels are empty"));

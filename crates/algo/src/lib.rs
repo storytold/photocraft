@@ -53,6 +53,8 @@ mod distort;
 mod distort2;
 #[cfg(test)]
 mod dust_and_scratches_window_tests;
+#[cfg(test)]
+mod emboss_height_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
@@ -102,6 +104,8 @@ pub mod magnetic;
 pub mod matting;
 #[cfg(test)]
 mod median_square_window_tests;
+#[cfg(test)]
+mod motion_blur_odd_distance_tests;
 mod noise;
 pub mod nonlocal;
 #[cfg(test)]
@@ -193,16 +197,17 @@ pub enum RadialMethod {
     Zoom,
 }
 
-/// Sampling quality for radial blur. Higher quality improves large-radius detail at greater cost.
+/// Sampling quality for radial blur. Draft and Good use stratified per-pixel jitter (coarse and
+/// fine grain, respectively); Best uses dense uniform sampling for a smooth result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum RadialQuality {
-    /// Up to 64 intervals per pixel for a faster, coarser result.
+    /// Coarse stratified per-pixel sampling (4 samples per pixel), fast and visibly grainy.
     Draft,
-    /// Up to 256 intervals per pixel; the default.
+    /// Finer stratified per-pixel sampling (16 samples per pixel) with a fine grain; the default.
     #[default]
     Good,
-    /// Up to 4096 intervals per pixel.
+    /// Dense uniform sampling, up to 4096 intervals per pixel, for a smooth result.
     Best,
 }
 
@@ -310,6 +315,13 @@ pub enum FilterParams {
     },
     /// Amount %, radius px, threshold levels.
     UnsharpMask {
+        amount: f32,
+        radius: f32,
+        threshold: f32,
+    },
+    /// Unsharp Mask with the sampled Gaussian kernel at all radii, for Sharpen, Sharpen More,
+    /// Sharpen Edges, and Preserve Details resampling. `UnsharpMask` uses measured weights at small radii (#32356).
+    UnsharpMaskGaussian {
         amount: f32,
         radius: f32,
         threshold: f32,
@@ -711,7 +723,7 @@ impl FilterParams {
             // three pixels even when ceil(3 * radius) + 1 would be smaller.
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if (0.05..1.0).contains(radius) => Halo::Radius(3),
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
-            FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
+            FilterParams::UnsharpMask { radius, .. } | FilterParams::UnsharpMaskGaussian { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
@@ -830,7 +842,7 @@ impl FilterParams {
             FilterParams::MotionBlur { .. } => "Motion Blur",
             FilterParams::RadialBlur { .. } => "Radial Blur",
             FilterParams::SurfaceBlur { .. } => "Surface Blur",
-            FilterParams::UnsharpMask { .. } => "Unsharp Mask",
+            FilterParams::UnsharpMask { .. } | FilterParams::UnsharpMaskGaussian { .. } => "Unsharp Mask",
             FilterParams::SmartSharpen { .. } => "Smart Sharpen",
             FilterParams::HighPass { .. } => "High Pass",
             FilterParams::AddNoise { .. } => "Add Noise",
@@ -936,7 +948,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::ShapeBlur { radius, .. } | FilterParams::CustomShapeBlur { radius, .. } => r(shape_blur::radius(*radius)),
         FilterParams::TiltShift { blur, .. } => r(gallery::reach(*blur)),
         FilterParams::IrisBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
-        FilterParams::FieldBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
+        FilterParams::FieldBlur { pins } => r(gallery::disc_reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
         // The farthest row Interpolation reads is three away; `r` adds one.
@@ -1025,7 +1037,8 @@ pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 /// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
-/// `apply` functions correct except inside [`with_one_channel`].
+/// `apply` functions correct except inside [`with_one_channel`]. Emboss likewise assumes 32-bit float
+/// (centre `0.5`); the tile code passes the real depth.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -1037,6 +1050,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::SurfaceBlur { radius, threshold } => blur::surface(src, out, ctx, *radius, *threshold),
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
+        FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => sharpen::unsharp_gaussian(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed, false),
@@ -1047,7 +1061,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve, None),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
-        FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
+        FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount, photocraft_color::SampleType::F32),
         FilterParams::FindEdges => stylize::find_edges(src, out, ctx),
         FilterParams::Solarize => stylize::solarize(src, out, ctx),
         FilterParams::Invert => stylize::per_pixel(src, out, ctx, |v| 1.0 - v),
@@ -1284,7 +1298,8 @@ pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect,
 
 /// [`apply`] for a layer in a document: neighbourhood filters repeat the edge pixels of `extent`
 /// (the canvas plus any off-canvas pixels the layer has) instead of reading transparency beyond
-/// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge.
+/// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge. Field Blur repeats no pixel: it averages
+/// the part of its disc that lies in `extent` (#29871).
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
     apply_tiled(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent))
 }
@@ -1690,7 +1705,7 @@ fn apply_tiled_with_impl(
     if ctl.cancelled() {
         return None;
     }
-    if let FilterParams::UnsharpMask { amount, radius, threshold } = *params
+    if let FilterParams::UnsharpMask { amount, radius, threshold } | FilterParams::UnsharpMaskGaussian { amount, radius, threshold } = *params
         && (!sharpen::exact::valid_params(amount, radius, threshold)
             || !sharpen::exact::valid_area(area)
             || !sharpen::exact::valid_area(bounds)
@@ -1726,7 +1741,7 @@ fn apply_tiled_with_impl(
     }
     // The public tile override must not create a zero-step loop or an
     // unbounded scratch buffer for these checked filters. Automatic tiles are unchanged.
-    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::SmartSharpen { .. });
+    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::UnsharpMaskGaussian { .. } | FilterParams::SmartSharpen { .. });
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
@@ -1863,6 +1878,8 @@ fn apply_tiled_with_impl(
             (Some(s), _) => s,
             (None, Halo::Radius(r)) => {
                 owned = match extent {
+                    // Only the pixels inside the image count (#29871).
+                    Some(e) if matches!(params, FilterParams::FieldBlur { .. }) => Image::read(surface, t.inflate(r).intersect(&e)),
                     Some(e) => Image::read_clamped(surface, t.inflate(r), e),
                     None => Image::read(surface, t.inflate(r)),
                 };
@@ -1891,6 +1908,9 @@ fn apply_tiled_with_impl(
                     Some(noise::add(src, *t, &ctx, amount, distribution, monochromatic, seed, dither_noise))
                 }
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => {
+                    sharpen::exact::run_gaussian(src, *t, &ctx, (amount, radius, threshold), ctl)
+                }
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
                 FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
@@ -1912,6 +1932,7 @@ fn apply_tiled_with_impl(
                 )),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
+                FilterParams::Emboss { angle, height, amount } => Some(stylize::emboss(src, *t, &ctx, angle, height, amount, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 FilterParams::Minimum { radius, preserve } => Some(min_max_ink(src, *t, &ctx, radius, false, preserve, Some(fmt.sample))),
                 _ => Some(kernel(params, src, *t, &ctx)),
@@ -2199,7 +2220,7 @@ mod filter_gallery_crosshatch_lines_tests;
 #[cfg(test)]
 mod fragment_result_tests;
 
-/// The current upstream sampler through the identical source/selection/tile pipeline.
+/// The direct Radial Blur sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn apply_radial_reference(
@@ -2342,6 +2363,8 @@ mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
 #[cfg(test)]
+mod hsb_hsl_decode_tests;
+#[cfg(test)]
 mod lens_flare_prime35_tests;
 #[cfg(test)]
 mod mezzotint_lab_tests;
@@ -2365,6 +2388,8 @@ mod paint_bucket_transparent_seed_tests;
 mod pinch_profile_tests;
 #[cfg(test)]
 mod polar_non_square_tests;
+#[cfg(test)]
+mod radial_blur_good_grain_tests;
 #[cfg(test)]
 mod radial_blur_zoom_extent_tests;
 #[cfg(test)]
@@ -2398,3 +2423,5 @@ mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
+#[cfg(test)]
+mod unsharp_mask_small_radius_tests;

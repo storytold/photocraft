@@ -46,6 +46,9 @@ pub struct VideoData {
     pub show_altered: bool,
     /// Timeline frame the clip starts at; the layer shows nothing before it.
     pub start: usize,
+    /// How far the layer was moved since the footage came in: the footage's top-left corner in the document. The frames
+    /// hold the moved pixels, so this only places footage that replaces them or is reloaded.
+    pub moved: (i32, i32),
     /// How the footage's alpha channel is interpreted (Layer › Video Layers › Interpret Footage).
     pub alpha: VideoAlpha,
     /// Matte colour (sRGB 8-bit) used when [`Self::alpha`] is [`VideoAlpha::Premultiplied`].
@@ -67,6 +70,7 @@ impl VideoData {
             fps,
             show_altered: true,
             start: 0,
+            moved: (0, 0),
             alpha: VideoAlpha::Ignore,
             matte: [0, 0, 0],
             has_alpha: false,
@@ -129,6 +133,7 @@ impl PartialEq for VideoData {
             && self.matte == o.matte
             && self.has_alpha == o.has_alpha
             && (0..self.frames.len()).all(|i| self.marked_painted(i) == o.marked_painted(i))
+            && self.moved == o.moved
     }
 }
 
