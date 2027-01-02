@@ -107,3 +107,70 @@ fn paste_into_mask_needs_no_area_sized_buffer() {
     // The failpoint is still armed: the paste made exactly one request.
     assert!(crate::allocation::checkpoint("after the paste").is_err(), "the paste made no fallible request at all");
 }
+
+fn history_blend(opacity: f32, keep_alpha: bool) -> Blend {
+    Blend { mode: BlendMode::Normal, opacity, keep_alpha, restore: true, threshold: false, mask_target: false, opacity_steps: false }
+}
+
+#[test]
+fn history_restores_the_original_separation_and_out_of_gamut_lab() {
+    let area = Rect::new(-1, 2, 2, 4);
+    for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+        for depth in [8, 16] {
+            let fmt = format(mode, depth, false);
+            let mut src = noise(fmt, area, 42);
+            let samples: &[f32] = if mode == ColorMode::Cmyk { &[0.5, 0.4, 0.4, 0.3] } else { &[0.6, 1.0, 0.0] };
+            src.fill_rect(Rect::new(0, 2, 1, 3), samples);
+            let mut dst = Surface::new(fmt);
+            blend_into(&mut dst, area, &Source::Surface(&src), None, history_blend(1.0, false)).unwrap();
+            assert_eq!(dst.read_region(area), src.read_region(area), "{mode:?} {depth}");
+        }
+    }
+}
+
+#[test]
+fn history_mixes_stored_channels_at_partial_coverage_with_and_without_preserve_transparency() {
+    let area = Rect::new(3, 5, 5, 6);
+    let mut mask = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    mask.write_region(area, &[0.5, 0.0]);
+    for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+        let fmt = format(mode, 16, true);
+        let mut src = Surface::new(fmt);
+        let mut dst = Surface::new(fmt);
+        let colors = mode.color_channels();
+        src.fill_rect(area, &[0.6, 1.0, 0.0, 0.25, 0.25][..=colors]);
+        dst.fill_rect(area, &[0.1, 0.2, 0.7, 0.5, 0.5][..=colors]);
+        let (s, d) = (src.pixel(3, 5), dst.pixel(3, 5));
+        let k = 0.5 * mask.pixel(3, 5)[0];
+        let alpha = d[colors] * (1.0 - k) + s[colors] * k;
+        for keep in [false, true] {
+            let mut result = dst.clone();
+            blend_into(&mut result, area, &Source::Surface(&src), Some(&mask), history_blend(0.5, keep)).unwrap();
+            assert_eq!(result.pixel(4, 5), d);
+            let actual = result.pixel(3, 5);
+            for c in 0..colors {
+                let expected = (d[c] * d[colors] * (1.0 - k) + s[c] * s[colors] * k) / alpha;
+                assert!((actual[c] - expected).abs() < 1.0 / 65535.0, "{mode:?} {c}: {actual:?} vs {expected}");
+            }
+            assert!((actual[colors] - if keep { d[colors] } else { alpha }).abs() < 1.0 / 65535.0);
+        }
+    }
+}
+
+#[test]
+fn history_with_a_transparent_pixel_still_clears_to_black_under_kept_alpha() {
+    let area = Rect::new(0, 0, 1, 1);
+    for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+        let fmt = format(mode, 8, true);
+        let mut src = Surface::new(fmt);
+        src.fill_rect(area, &[0.4, 0.3, 0.6, 0.0, 0.0][..fmt.channels()]);
+        for keep in [false, true] {
+            let mut dst = noise(fmt, area, 5);
+            let mut expected = dst.clone();
+            let blend = history_blend(1.0, keep);
+            blend_into(&mut expected, area, &Source::Color([0.0; 4]), None, blend).unwrap();
+            blend_into(&mut dst, area, &Source::Surface(&src), None, blend).unwrap();
+            assert_eq!(dst.pixel(0, 0), expected.pixel(0, 0), "{mode:?} keep={keep}");
+        }
+    }
+}
