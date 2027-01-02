@@ -58,12 +58,12 @@ mod sidecar;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
-pub(crate) use open::document_ready;
 pub use open::{
-    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
-    without_develop_note,
+    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, queue_open_dialog_with_file,
+    wants_open_dialog, without_develop_note,
 };
 use open::{Target, non_defaults};
+pub(crate) use open::{document_ready, holds_open_raw, prepare_open_events};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
@@ -229,9 +229,9 @@ pub(crate) struct PcRawSource {
     pub(crate) full_h: usize,
     float: bool,
     gray: bool,
-    /// The open-time dialog's camera tone curve: Shadows / Highlights act on the raw data there, in linear light before
-    /// this curve, and the preview undoes it to show the same.
-    raw_curve: Mutex<Option<Arc<Vec<[f32; 2]>>>>,
+    /// The open-time dialog's camera tone curve: Exposure, white balance and Shadows / Highlights act on the raw data
+    /// there, in linear light before this curve, and the preview undoes it to show the same.
+    raw_curve: Mutex<Option<Arc<photocraft_io::raw::RawStage>>>,
     display: Arc<photocraft_engine::display_color::CanvasDisplay>,
     pub(crate) gpu: Option<CameraRawGpu>,
     /// Names [`Self::proxy`] for the GPU pass's upload cache.
@@ -362,7 +362,7 @@ impl PcRawSource {
     }
 
     /// Gives the open-time dialog's camera tone curve to the proxy develop and the refinement.
-    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<Vec<[f32; 2]>>>) {
+    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<photocraft_io::raw::RawStage>>) {
         self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).raw_curve = curve.clone();
         *self.raw_curve.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = curve;
         *self.screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -473,17 +473,9 @@ impl PcRawSource {
             let base = {
                 let mut kept = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if kept.as_ref().is_none_or(|(b, ..)| *b != block) {
-                    let centre = |n: usize, origin: i32, size: usize| origin + (n * block + block / 2).min(size - 1) as i32;
                     let selection = match base.selection {
                         Some(_) => {
-                            let mut samples = Vec::with_capacity(w * h);
-                            for row in 0..h {
-                                if stop() {
-                                    return;
-                                }
-                                let y = centre(row, area.y0, area.height() as usize);
-                                samples.extend((0..w).map(|x| coverage.at(centre(x, area.x0, area.width() as usize), y)));
-                            }
+                            let Some(samples) = convert::box_coverage_until(&coverage, area, block, stop) else { return };
                             Some(Arc::new(samples))
                         }
                         None => None,
@@ -912,15 +904,18 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
-    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
-    // still opening in the background: raws opened together share one filmstrip (#23540).
+    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for opens
+    // that may be raws to finish: raws opened together share one filmstrip (#23540), whatever their filenames.
     if app.raw.is_none()
         && !app.raw_shelf.is_empty()
-        && !raw_still_opening(app)
+        && !files_still_opening(app)
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
         // The document stays open, developed with the defaults.
-        app.raw_shelf.remove(0);
+        let held = app.raw_shelf.remove(0);
+        if held.raw.notify_open {
+            open::document_ready(app, held.raw.document);
+        }
         app.ui.status = e;
         app.ui.status_error = true;
     }
@@ -954,6 +949,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
+        filmstrip::read_thumb_stages(app, ctx);
         filmstrip::sync_pictures(app, ctx);
         save_images::sync_progress(app);
     }
@@ -974,16 +970,22 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         Some(_) => app.raw = None,
         None => {}
     }
+    // Whatever the dialog opened or closed moved the focus: a set of files picked together gets its last pick back.
+    crate::jobs_ui::settle_raw_batches(app);
     reply
 }
 
-/// Whether a background open that will queue a raw is still running: a raw path, or a pathless raw whose bytes
-/// `jobs_ui::start_open` kept.
-fn raw_still_opening(app: &PhotocraftApp) -> bool {
-    let raw_path = |path: &str| {
-        std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
-    };
-    app.jobs.opens.iter().any(|o| app.jobs.open_bytes.contains_key(&o.job) || o.path.as_deref().is_some_and(raw_path))
+/// Whether an open that can still contribute another raw to the filmstrip is pending: a background open, or one
+/// queued behind the job limit, whose contents could be a raw's (`jobs_ui::RawGuess`; the filename says nothing, and
+/// a file not yet read counts), or a raw held for an open prompt. Opens of other files don't hold the dialog back.
+/// Asking is what has a TIFF read whole to tell a raw (`RawGuess::ask`), so it is asked of every open at once, and
+/// only here, where a raw is waiting: a plain TIFF opened with nothing on the shelf is never read a second time.
+fn files_still_opening(app: &PhotocraftApp) -> bool {
+    let opens = app.jobs.opens.iter().map(|o| o.may_be_raw.ask());
+    let queued = app.jobs.pending_opens.iter().map(|p| p.may_be_raw.ask());
+    // No short circuit between the guesses: each one is asked.
+    let unsettled = opens.chain(queued).fold(false, |any, may| any | may);
+    unsettled || crate::open_prompt::raw_waiting(app)
 }
 
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.
@@ -1095,3 +1097,182 @@ mod save_images_tests;
 
 #[cfg(test)]
 mod global_default_tests;
+
+#[cfg(test)]
+mod selection_area_tests {
+    use super::*;
+
+    const W: i32 = 800;
+    const H: i32 = 600;
+    const SX: i32 = 300;
+    const SY: i32 = 260;
+    const SW: i32 = 300;
+    const SH: i32 = 140;
+
+    fn grey_app() -> (Box<PhotocraftApp>, egui::Context) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+        (app, ctx)
+    }
+
+    fn settle_preview(app: &mut PhotocraftApp, previous_revision: u64) -> u64 {
+        crate::canvas::testing::frame(app);
+        for _ in 0..2000 {
+            crate::canvas::testing::frame(app);
+            craft::ui::runtime::pending::finish_jobs(app.ctx(), Duration::from_secs(30));
+            crate::canvas::testing::frame(app);
+            let state = describe(app);
+            let revision = state["previewRevision"].as_u64().unwrap_or(0);
+            if revision > previous_revision && state["previewPending"] == false && !state["histogram"].is_null() {
+                return revision;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("RAW Develop preview did not settle past revision {previous_revision}: {}", describe(app));
+    }
+
+    #[test]
+    fn preview_on_selected_pixel_layer_centres_vignette_on_selection_and_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        let info = describe(&app);
+        assert_eq!(info["sourceSize"], json!([SW, SH]), "preview picture size is the selection rectangle");
+
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (SW as usize, SH as usize), "300×140 selection fits 1:1 in the proxy");
+
+        let preview_tl = developed.processed[0][0];
+        let preview_mid = developed.processed[(ph / 2) * pw + (pw / 2)][0];
+        let preview_br = developed.processed[(ph - 1) * pw + (pw - 1)][0];
+        assert!(preview_tl < 0.15, "preview top-left corner darkens strongly: {preview_tl}");
+        assert!(preview_br < 0.15, "preview bottom-right corner darkens strongly: {preview_br}");
+        assert!((preview_mid - 0.5).abs() < 0.02, "preview middle stays unchanged: {preview_mid}");
+
+        // Commit via OK and compare the preview pixels with the committed layer pixels.
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(dx, dy) in &[(0usize, 0usize), (pw / 2, ph / 2), (pw - 1, ph - 1), (pw / 4, ph / 4)] {
+            let preview_px = developed.processed[dy * pw + dx][0];
+            let committed_px = surf.rgba(SX + dx as i32, SY + dy as i32)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "preview vs commit mismatch at selection offset ({dx}, {dy}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_on_feathered_selection_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH, "feather": 12})).unwrap();
+        let bounds = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        assert_eq!(describe(&app)["sourceSize"], json!([bounds.width(), bounds.height()]));
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(dx, dy) in &[(0usize, 0usize), (16, 16), (pw / 2, ph / 2), (pw - 16, ph - 16)] {
+            let preview_px = developed.processed[dy * pw + dx][0];
+            let committed_px = surf.rgba(bounds.x0 + dx as i32, bounds.y0 + dy as i32)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "feathered preview vs commit mismatch at ({dx}, {dy}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_on_smart_object_with_selection_keeps_whole_picture_and_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        assert_eq!(describe(&app)["sourceSize"], json!([W, H]), "smart object preview keeps the whole picture");
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (W as usize, H as usize));
+        // Selection upper-left (300, 260) is near the canvas centre, so it stays bright on a Smart Object.
+        let preview_sel_tl = developed.processed[SY as usize * pw + SX as usize][0];
+        assert!(preview_sel_tl > 0.4, "smart object preview keeps near-centre pixel bright: {preview_sel_tl}");
+
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(x, y) in &[(0, 0), (SX, SY), (SX + SW / 2, SY + SH / 2), (SX + SW - 1, SY + SH - 1)] {
+            let preview_px = developed.processed[y as usize * pw + x as usize][0];
+            let committed_px = surf.rgba(x, y)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "smart object preview vs commit mismatch at ({x}, {y}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_preserves_thin_selected_regions_at_nonzero_origin_when_downsampled() {
+        // 1200×1200 canvas with two 1-px-wide selected lines (1000×1 + 1×1000) starting at odd
+        // origin (101, 101). The 1000×1000 bounding box exceeds PROXY_SIDE (900), giving block
+        // size k = 2. Single-point centre sampling skipped x = 101 and y = 101 completely; block-
+        // averaged coverage preserves both lines in the proxy and in screen-sized passes.
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 1200, "height": 1200, "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+        app.run("select.rect", json!({"x": 101, "y": 101, "width": 1000, "height": 1})).unwrap();
+        app.run("select.rect", json!({"x": 101, "y": 101, "width": 1, "height": 1000, "mode": "add"})).unwrap();
+
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        assert_eq!(describe(&app)["sourceSize"], json!([1000, 1000]));
+        assert_eq!(source.block, 2, "1000×1000 selection over PROXY_SIDE=900 must downsample with block size 2");
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (500, 500));
+
+        let mask = source.selection.as_ref().expect("selection coverage");
+        assert!((mask[0] - 0.75).abs() < 1e-4, "corner block (0, 0) covers 3 of 4 selected pixels: {}", mask[0]);
+        assert!((mask[pw / 2] - 0.5).abs() < 1e-4, "top horizontal 1-px line has 0.5 block coverage: {}", mask[pw / 2]);
+        assert!((mask[(ph / 2) * pw] - 0.5).abs() < 1e-4, "left vertical 1-px line has 0.5 block coverage: {}", mask[(ph / 2) * pw]);
+        assert_eq!(mask[(ph / 2) * pw + (pw / 2)], 0.0, "unselected interior block has zero coverage");
+
+        // Screen-sized coverage pass uses the exact same block-averaged footprint.
+        let (_, area, detail_cov) = source.detail.lock().unwrap().input();
+        let screen_cov = convert::box_coverage_until(&detail_cov, area, 2, &|| false).expect("screen coverage");
+        assert_eq!(screen_cov.as_slice(), mask.as_slice(), "screen-sized coverage matches proxy coverage");
+
+        // Apply exposure darkening and verify the thin selected lines visibly change in the proxy
+        // while unselected interior blocks stay at mid-grey.
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": -3.0}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let developed = source.developed().unwrap();
+        let mid_grey = source.proxy[0][0];
+        let corner = developed.processed[0][0];
+        let horiz = developed.processed[pw / 2][0];
+        let vert = developed.processed[(ph / 2) * pw][0];
+        let interior = developed.processed[(ph / 2) * pw + (pw / 2)][0];
+        assert!(corner < mid_grey - 0.2, "corner of thin selection visibly darkens: {corner} vs {mid_grey}");
+        assert!(horiz < mid_grey - 0.15, "horizontal 1-px line visibly darkens: {horiz} vs {mid_grey}");
+        assert!(vert < mid_grey - 0.15, "vertical 1-px line visibly darkens: {vert} vs {mid_grey}");
+        assert!((interior - mid_grey).abs() < 1e-4, "unselected interior stays untouched: {interior} vs {mid_grey}");
+    }
+}
