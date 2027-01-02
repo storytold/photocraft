@@ -39,6 +39,8 @@ mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 #[cfg(test)]
 mod auto_color_enabled_tests;
+#[cfg(test)]
+mod auto_color_midtones_tests;
 pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
@@ -189,6 +191,8 @@ mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 #[cfg(test)]
 mod picture_frame_history_tests;
+#[cfg(test)]
+mod picture_frame_ranges_tests;
 #[cfg(test)]
 mod picture_frame_small_area_tests;
 pub mod plugin_cmds;

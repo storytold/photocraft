@@ -85,9 +85,22 @@ const MEASURED_KERNELS: [(f32, &[f32]); 9] = [
 /// The kernel for `radius` as measured. Between two measured radii the weights change evenly, so a larger radius always
 /// blurs more. It meets [`gaussian_kernel`] at 3 and is the same from there on.
 pub(crate) fn measured_kernel(radius: f32) -> Vec<f32> {
-    let wide = gaussian_kernel(3.0);
+    measured_kernel_to_gaussian(radius, 3.0)
+}
+
+/// Unsharp Mask uses the measured weights through radius 1.5 and blends into the sampled
+/// Gaussian at radius 2, where it must match the original Gaussian sharpening (#32356).
+pub(crate) fn unsharp_kernel(radius: f32) -> Vec<f32> {
+    measured_kernel_to_gaussian(radius, 2.0)
+}
+
+fn measured_kernel_to_gaussian(radius: f32, gaussian_from: f32) -> Vec<f32> {
+    if radius >= gaussian_from {
+        return gaussian_kernel(radius);
+    }
+    let wide = gaussian_kernel(gaussian_from);
     let wide: Vec<f32> = wide[wide.len() / 2..].iter().map(|weight| weight * 256.0).collect();
-    let kernels: Vec<(f32, &[f32])> = MEASURED_KERNELS.into_iter().chain([(3.0, &wide[..])]).collect();
+    let kernels: Vec<(f32, &[f32])> = MEASURED_KERNELS.into_iter().take_while(|(at, _)| *at < gaussian_from).chain([(gaussian_from, &wide[..])]).collect();
     let pair = kernels.windows(2).find(|pair| radius < pair[1].0);
     let Some(&[(from, near), (to, far)]) = pair else { return gaussian_kernel(radius) };
     let share = ((radius - from) / (to - from)).max(0.0);

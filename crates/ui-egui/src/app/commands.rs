@@ -1374,6 +1374,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::DIFFUSE_EMPTY;
     use photocraft_engine::filters::MINIMUM_EMPTY;
+    use photocraft_engine::filters::MOTION_BLUR_EMPTY;
     use photocraft_engine::filters::OFFSET_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
@@ -1408,6 +1409,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         COLOR_BALANCE_BITMAP_ALERT,
         HIDDEN,
         SELECTED_AREA_EMPTY,
+        MOTION_BLUR_EMPTY,
         WARP_TEXT_LOCKED,
         WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
@@ -1430,6 +1432,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            MOTION_BLUR_EMPTY => tl!("Could not complete the Motion Blur command because the selected area is empty."),
             EMPTY_AREA_COPY => tl!("Copy found no pixels: the selected area is empty."),
             EMPTY_AREA_CUT => tl!("Cut found no pixels: the selected area is empty."),
             SMART_CONTENTS_OPEN => {
@@ -1475,6 +1478,20 @@ mod crystallize_empty_layer_alert_tests {
         let error = crate::i18n::with_language(language, || app.run("filter.pixelate.crystallize", json!({}))).unwrap_err();
         assert!(error.ends_with(EMPTY), "the error stays English for automation: {error}");
         assert_eq!(app.ui.status, "La zone est vide");
+    }
+
+    #[test]
+    fn motion_blur_on_an_empty_layer_shows_its_translated_message_and_adds_no_history_state() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
+        use photocraft_engine::filters::MOTION_BLUR_EMPTY;
+        let catalog: &'static str = format!("\t{MOTION_BLUR_EMPTY}\tLa zone est vide\n").leak();
+        let language = crate::i18n::fixture_lang("fr", catalog);
+        let error = crate::i18n::with_language(language, || app.run("filter.blur.motionBlur", json!({"angle": 30, "distance": 10}))).unwrap_err();
+        assert!(error.ends_with(MOTION_BLUR_EMPTY), "the error stays English for automation: {error}");
+        assert_eq!(app.ui.status, "La zone est vide");
+        assert!(app.ui.status_error);
+        assert_eq!(app.session.active().unwrap().history.past_len(), 0, "no history state was added");
     }
 }
 

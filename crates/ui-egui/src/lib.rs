@@ -795,6 +795,10 @@ pub struct PhotocraftApp {
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
     pub(crate) point_box_memo: std::cell::Cell<Option<canvas::PointBoxMemo>>,
+    /// The document point of a selection tool's plain ⌘ press that it accepted as inside the selection and handed to the
+    /// Move tool (#29255). The Move press takes it, so it keeps the active layer whatever the selection's hit test says at
+    /// the same point, and Auto-Select does not pick another layer.
+    pub(crate) selection_inside_handoff: Option<[f64; 2]>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.
@@ -1452,6 +1456,8 @@ mod deinterlace_scripted_values_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod paragraph_styles_buttons_tests;
 #[cfg(test)]
 mod paragraph_styles_modifier_click_tests;
 
@@ -2154,6 +2160,9 @@ mod view_pixel_aspect_correction_note_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_layout_tests;
+
+#[cfg(test)]
 mod lens_blur_shape_menu_tests;
 
 #[cfg(test)]
@@ -2223,6 +2232,9 @@ mod guide_layout_preview_color_tests;
 mod new_artboard_selects_tool_tests;
 #[cfg(test)]
 mod new_artboard_size_fields_tests;
+
+#[cfg(test)]
+mod perspective_warp_hints_tests;
 
 #[cfg(test)]
 mod twirl_grid_preview_tests;
