@@ -64,20 +64,31 @@ fn matting_is_available_on_a_visible_pixel_layer_at_8_and_16_bit() {
 
 #[test]
 fn matting_is_greyed_and_back_with_a_selection() {
-    let mut s = session(8);
-    select(&mut s);
-    assert_matting(&mut s, false, "selection");
-    s.execute("select.deselect", json!({})).unwrap();
-    assert_matting(&mut s, true, "after Deselect");
+    // With an enabled layer mask too, so that Color Decontaminate's own refusal shows.
+    for with_mask in [false, true] {
+        let mut s = session(8);
+        if with_mask {
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        }
+        select(&mut s);
+        assert_matting(&mut s, false, &format!("selection (mask: {with_mask})"));
+        s.execute("select.deselect", json!({})).unwrap();
+        assert_matting(&mut s, true, &format!("after Deselect (mask: {with_mask})"));
+    }
 }
 
 #[test]
 fn matting_is_greyed_and_back_on_a_hidden_layer() {
-    let mut s = session(8);
-    set_visible(&mut s, false);
-    assert_matting(&mut s, false, "hidden layer");
-    set_visible(&mut s, true);
-    assert_matting(&mut s, true, "after showing it");
+    for with_mask in [false, true] {
+        let mut s = session(8);
+        if with_mask {
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        }
+        set_visible(&mut s, false);
+        assert_matting(&mut s, false, &format!("hidden layer (mask: {with_mask})"));
+        set_visible(&mut s, true);
+        assert_matting(&mut s, true, &format!("after showing it (mask: {with_mask})"));
+    }
 }
 
 #[test]
@@ -213,8 +224,13 @@ fn a_tool_flag_left_on_a_layer_without_a_mask_is_ignored() {
 
 #[test]
 fn matting_is_greyed_at_32_bit() {
-    let mut s = session(32);
-    assert_matting(&mut s, false, "32 bit");
+    for with_mask in [false, true] {
+        let mut s = session(32);
+        if with_mask {
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        }
+        assert_matting(&mut s, false, &format!("32 bit (mask: {with_mask})"));
+    }
 }
 
 #[test]
