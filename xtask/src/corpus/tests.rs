@@ -8,6 +8,22 @@ fn corpus_rejects_unknown_arguments_before_fetching() {
 }
 
 #[test]
+fn corpus_diff_requests_unquoted_paths_and_both_sides_of_moves() {
+    let cmd = corpus_diff();
+    let has_option = |flag: &str| cmd.get_args().take_while(|arg| *arg != "--").any(|arg| arg == flag);
+    assert!(has_option("-z"), "Git must not quote non-ASCII names");
+    assert!(has_option("--no-renames"), "moving a file out of a critical directory must still count");
+}
+
+#[test]
+fn corpus_diff_preserves_whole_paths_for_critical_file_selection() {
+    let paths = diff_paths("docs/notes\ncrates/raw/example.md\0crates/io/src/caf\u{e9}.rs\0crates/raw/test data.bin\0".as_bytes());
+    let hits: Vec<_> = paths.iter().map(String::as_str).filter(|path| is_critical(path)).collect();
+    assert_eq!(hits, ["crates/io/src/caf\u{e9}.rs", "crates/raw/test data.bin"]);
+    assert!(diff_paths(b"").is_empty());
+}
+
+#[test]
 fn changed_atn_root_triggers_corpus_tests() {
     assert!(is_critical("crates/engine-core/src/cmd/atn_cmds.rs"));
 }
