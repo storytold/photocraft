@@ -292,11 +292,14 @@ pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
     let turn = (preset.rotation - drawn.rotation).rem_euclid(period);
     // A PSD path with a stored count keeps its own outline independently of that count (#25764, #35773),
     // so check that the outline's spokes still match its own even spacing rather than `preset.axes`.
-    let outline_axes = if preset.has_axes() && named.symmetry.as_ref().is_some_and(|s| s.stored_count.is_some()) {
+    // Only such a path comes from a file, whose coordinates carry PSD's fixed-point rounding, so only
+    // it gets the looser angle tolerance; a path the app drew itself keeps the exact one.
+    let stored = preset.has_axes() && named.symmetry.as_ref().is_some_and(|s| s.stored_count.is_some());
+    let (outline_axes, tolerance) = if stored {
         let Ok(axes) = u8::try_from(named.path.subpaths.len()) else { return false };
-        axes
+        (axes, STORED_ANGLE_EPSILON_DEGREES)
     } else {
-        preset.axes
+        (preset.axes, ANGLE_EPSILON_DEGREES)
     };
     let outline = PresetSymmetry { axes: outline_axes, ..*preset };
     preset.mode == drawn.mode
@@ -304,18 +307,22 @@ pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
         && close(preset.center[0], drawn.center[0])
         && close(preset.center[1], drawn.center[1])
         && (turn < 1e-6 || period - turn < 1e-6)
-        && draws_every_axis(&outline, &named.path, period)
+        && draws_every_axis(&outline, &named.path, period, tolerance)
 }
+
+/// How far, in degrees, a spoke may lie off its axis in a path the app drew itself.
+const ANGLE_EPSILON_DEGREES: f64 = 1e-6;
+/// The same for a path with a stored count, which a PSD round trip rounds to fixed-point coordinates.
+const STORED_ANGLE_EPSILON_DEGREES: f64 = 1e-2;
 
 /// Whether the subpaths of `path` run along the axes of `preset`, in any order (a reflection keeps
 /// the axes and reverses their order): a non-uniform scale moves Dual's second axis and Radial's and
 /// Mandala's further spokes off the even spacing the symmetry keeps, while the first axis and the
-/// count still match.
-fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
-    const ANGLE_EPSILON_DEGREES: f64 = 1e-2;
+/// count still match. A spoke may lie off its axis by less than `tolerance` degrees.
+fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64, tolerance: f64) -> bool {
     let along = |angle: f64, [dx, dy]: [f64; 2]| {
         let off = (angle - dy.atan2(dx).to_degrees()).rem_euclid(period);
-        off < ANGLE_EPSILON_DEGREES || period - off < ANGLE_EPSILON_DEGREES
+        off < tolerance || period - off < tolerance
     };
     let drawn: Option<Vec<f64>> = path
         .subpaths
