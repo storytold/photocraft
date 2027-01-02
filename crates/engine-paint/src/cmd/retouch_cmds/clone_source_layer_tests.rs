@@ -299,7 +299,7 @@ fn clone_cross_document_matching_color_modes_and_profiles_use_cms() {
 #[test]
 fn clone_and_heal_cross_document_mode_compatibility_matches_preview_live_and_commit() {
     // Equal modes, Grayscale on either side (the Healing Brush's exception) and other unequal modes.
-    for (from, to) in [("lab", "lab"), ("gray", "rgb"), ("gray", "cmyk"), ("rgb", "gray"), ("lab", "gray"), ("rgb", "cmyk"), ("rgb", "lab")] {
+    for (from, to) in [("lab", "lab"), ("gray", "rgb"), ("gray", "cmyk"), ("rgb", "gray"), ("lab", "gray"), ("rgb", "cmyk"), ("rgb", "lab"), ("cmyk", "lab")] {
         for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
             let (mut s, _, _) = setup(16, from);
             s.execute("file.new", json!({"width": 64, "height": 64, "mode": to, "depth": 16})).unwrap();
@@ -816,10 +816,10 @@ fn assert_opaque_reference(actual: &Surface, expected: &Surface, rect: Rect) {
     }
 }
 
-/// Depth and mode of case `i` of 12, in groups of three: every depth meets every mode, and neither
-/// follows the group or the place in it.
+/// Depth and mode of case `i` of 12, in groups of three whose third case wraps: every depth meets
+/// every mode, and with and without stored target alpha every mode has a case that does not wrap.
 fn depth_and_mode(i: usize) -> (u64, &'static str) {
-    const MODES: [&str; 12] = ["rgb", "cmyk", "lab", "gray", "rgb", "cmyk", "cmyk", "gray", "rgb", "lab", "lab", "gray"];
+    const MODES: [&str; 12] = ["rgb", "cmyk", "rgb", "gray", "lab", "cmyk", "cmyk", "gray", "lab", "lab", "rgb", "gray"];
     ([8, 16, 32][(i + i / 3) % 3], MODES[i])
 }
 
@@ -832,7 +832,7 @@ fn clone_no_alpha_sources_clip_preview_live_and_commit_at_all_canvas_corners() {
     for (target_alpha, external) in [(false, false), (false, true), (true, false), (true, true)] {
         let corners = if target_alpha == external { [[0, 0], [63, 63]] } else { [[63, 0], [0, 63]] };
         cases.extend(corners.map(|at| (target_alpha, external, false, at)));
-        cases.push((target_alpha, external, true, corners[usize::from(external)]));
+        cases.push((target_alpha, external, true, corners[usize::from(target_alpha)]));
     }
     for (i, (target_alpha, external, wrap, at)) in cases.into_iter().enumerate() {
         let (depth, mode) = depth_and_mode(i);
@@ -877,9 +877,8 @@ fn clone_no_alpha_sources_clip_preview_live_and_commit_at_all_canvas_corners() {
 #[test]
 fn clone_no_alpha_sources_match_alpha_sources_with_transforms_and_composites() {
     for (i, which) in ["current", "currentAndBelow", "all"].into_iter().enumerate() {
-        for wrap in [false, true] {
-            let mode = [["rgb", "cmyk"], ["rgb", "rgb"], ["cmyk", "cmyk"]][i][usize::from(wrap)];
-            let blend = ["normal", "multiply", "lighten"][(i + usize::from(wrap)) % 3];
+        for (j, (wrap, mode)) in [(false, "rgb"), (false, "cmyk"), (true, "rgb"), (true, "cmyk")].into_iter().enumerate() {
+            let blend = ["normal", "multiply", "lighten"][(i + j) % 3];
             let color = if blend == "normal" { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 0.25, 0.75, 1.0] };
             let (mut actual, target) = no_alpha_scene(32, mode, false, false, true, [0, 0], color);
             let (mut reference, expected) = no_alpha_scene(32, mode, true, true, true, [0, 0], color);
@@ -961,14 +960,14 @@ fn clone_healing_absent_source_preserves_nonuniform_destinations() {
     let mut cases = Vec::new();
     for (source_alpha, target_alpha) in [(false, false), (false, true), (true, false), (true, true)] {
         // Wrapped from a point next to the edge and from one more than a canvas away.
-        let wrapped = if source_alpha == target_alpha { [-100, -100] } else { [0, 0] };
+        let wrapped = if source_alpha { [0, 0] } else { [-100, -100] };
         for (wrap, source_point) in [(false, [-100, -100]), (false, [0, 0]), (true, wrapped)] {
             cases.push((source_alpha, target_alpha, wrap, source_point));
         }
     }
     for (i, (source_alpha, target_alpha, wrap, source_point)) in cases.into_iter().enumerate() {
         let (depth, mode) = depth_and_mode(i);
-        let blend = ["normal", "multiply"][(i + i / 6) % 2];
+        let blend = if matches!(i, 2 | 4 | 6 | 7 | 9 | 10) { "multiply" } else { "normal" };
         let (mut s, target) = no_alpha_scene(depth, mode, source_alpha, target_alpha, true, source_point, [0.5, 0.5, 0.5, 1.0]);
         s.edit("nonuniform destination", |doc, _| {
             let bounds = doc.bounds();

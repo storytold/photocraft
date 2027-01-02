@@ -57,7 +57,7 @@ fn successive_strokes_name_remove_tool_edits_then_1_then_2_each_above_the_active
     let source = s.active().unwrap().active_layer.unwrap();
     let before = s.active().unwrap().doc.layer(source).unwrap().surface().unwrap().rgba(46, 30);
     let mut stack = vec![source];
-    for (want, sample_all) in [("Remove tool edits", true), ("Remove tool edits 1", false), ("Remove tool edits 2", true)] {
+    for (want, sample_all) in [("Remove tool edits", false), ("Remove tool edits 1", true), ("Remove tool edits 2", false)] {
         let steps = s.active().unwrap().history.past_len();
         let r = s.execute("paint.remove", json!({"points": STROKE, "size": 12, "newLayer": true, "sampleAllLayers": sample_all})).unwrap();
         let nid = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
