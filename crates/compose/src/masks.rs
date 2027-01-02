@@ -312,15 +312,24 @@ fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {
     if area.is_empty() {
         return s;
     }
+    // A vector mask that hides everything outside its path bounds the output, but a
+    // pixel mask can feather into it from outside. Budget those samples without
+    // writing them or growing the output to include distant painted tiles.
+    let pixel_reach = photocraft_vector::feather::reach(sp);
+    let input = if v_out == 0.0 && pixel_reach > 0 && pixel.is_some_and(|m| m.surface.tile_count() != 0) {
+        area.inflate(i32::try_from(pixel_reach).unwrap_or(i32::MAX)).intersect(&canvas)
+    } else {
+        area
+    };
     // Bound the transient dense working set: building f32 planes over a whole 50 MP mask would
     // take gigabytes. Over the budget, build square blocks, each blurred with the feather's
     // reach of mask around it, so every block gets the values one dense build would (#17060).
     let samples = budget / (std::mem::size_of::<f32>() as u64 * 3);
-    let (w, h) = (u64::from(area.width()), u64::from(area.height()));
+    let (w, h) = (u64::from(input.width()), u64::from(input.height()));
     let (step_x, step_y, reach) = if w.saturating_mul(h) <= samples {
-        (w, h, 0)
+        (w, h, pixel_reach as u64)
     } else {
-        let reach = photocraft_vector::feather::reach(sv).max(photocraft_vector::feather::reach(sp)) as u64;
+        let reach = photocraft_vector::feather::reach(sv).max(pixel_reach) as u64;
         // Never below 64 px, so a tiny budget still makes progress; the real budget leaves
         // square blocks of about 690 px even at the 1000 px feather limit.
         let square = samples.isqrt().saturating_sub(reach.saturating_mul(2)).max(64);
@@ -341,7 +350,7 @@ fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {
         while x0 < area.x1 {
             let x1 = x0.saturating_add(step_x).min(area.x1);
             let block = Rect::new(x0, y0, x1, y1);
-            let context = Rect::new(x0.saturating_sub(reach), y0.saturating_sub(reach), x1.saturating_add(reach), y1.saturating_add(reach)).intersect(&area);
+            let context = block.inflate(reach).intersect(&input);
             let v = mask_values(compiled.as_ref(), pixel, context, sv, sp);
             if context == block {
                 s.write_region(block, &v);
