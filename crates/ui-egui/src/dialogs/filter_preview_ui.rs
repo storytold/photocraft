@@ -40,6 +40,7 @@ fn subject(app: &PhotocraftApp, dialog: &HostedParamDialog) -> Option<Subject> {
         return None;
     }
     let params = app.with_mask_target(key, crate::filter_dialog::command_params(key, dialog.fields()));
+    let params = crate::filter_dialog::on_opened_layer(app, crate::dialogs::params::opened_layer(app, key), key, params);
     Some(Subject { command: key.to_owned(), params, previewed: crate::smart_ui::preview_command(key, key, &captured).to_owned() })
 }
 

@@ -2399,6 +2399,26 @@ fn an_implicit_filter_keeps_its_receiver_when_only_other_selected_layers_change(
     assert_eq!(after.layer(b).unwrap().surface().unwrap().content_bounds(), before.layer(b).unwrap().surface().unwrap().content_bounds());
 }
 
+#[test]
+/// A step that names its layer keeps it when others are selected before OK, not the layer active at the pause.
+fn an_explicit_filter_keeps_its_named_layer_when_other_selected_layers_change() {
+    let mut app = gated_blur_fixture(true, false);
+    let a = app.session.active().unwrap().active_layer.unwrap();
+    let b = photocraft_doc::LayerId(app.run("layer.new.layer", json!({"name": "Other"})).unwrap()["layer"].as_u64().unwrap());
+    let mut step = app.session.actions().list.actions()[0].steps[0].clone();
+    step.params["layer"] = json!(a.0);
+    app.session.actions_mut().list.replace_step(0, 0, step).unwrap();
+    let dialog = pause_gated_blur(&mut app, None);
+    app.session.execute("layer.select", json!({"layer": a.0, "mode": "add"})).unwrap();
+    app.session.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    let before = app.session.active().unwrap().doc.clone();
+    answer_ok(&mut app, dialog).unwrap();
+    let after = &app.session.active().unwrap().doc;
+    assert!(after.layer(a).unwrap() != before.layer(a).unwrap());
+    assert!(after.layer(b).unwrap() == before.layer(b).unwrap());
+}
+
 fn deny_displace_file(id: &str, params: &Value) -> photocraft_engine::Result<()> {
     if id == "filter.distort.displace" && params.get("mapPath").is_some() {
         Err(photocraft_engine::EngineError::Other("chosen displacement map denied".into()))

@@ -621,6 +621,33 @@ fn ok_paints_the_layer_the_workspace_was_opened_on() {
     }
 }
 
+/// Another layer selected as well while the workspace is open doesn't refuse its OK (#30202).
+#[test]
+fn ok_keeps_to_the_workspaces_layer_when_another_one_is_selected_as_well() {
+    let app = app_with_layer();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [full_plane()]}));
+    set(&mut h, json!({"clone": [{"source": [60, 80], "points": [[120, 80], [126, 80]], "size": 12}]}));
+    let session = &mut h.state_mut().session;
+    session.execute("layer.new.layer", json!({"name": "other"})).unwrap();
+    session.execute("layer.select", json!({"layer": layer.0, "mode": "add"})).unwrap();
+    assert_eq!(session.active().unwrap().active_layer, Some(layer));
+    assert_eq!(session.active().unwrap().selected_layers().len(), 2);
+    let steps = session.active().unwrap().history.past_len();
+    ok(&mut h);
+    let app = h.state();
+    assert!(app.vanishing.is_none(), "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+
+    // With both selected already the workspace doesn't open.
+    let ctx = h.ctx.clone();
+    h.state_mut().session.execute("layer.select", json!({"name": "other", "mode": "add"})).unwrap();
+    let refused = begin(h.state_mut(), &ctx).unwrap_err();
+    assert!(refused.contains("several layers"), "{refused}");
+    assert!(h.state().vanishing.is_none());
+}
+
 /// Ticks the jobs (as each frame does) until `done` holds, with the passes that show a workspace given back.
 fn tick_until(h: &mut Harness<'static, Box<PhotocraftApp>>, done: impl Fn(&PhotocraftApp) -> bool) {
     let ctx = h.ctx.clone();

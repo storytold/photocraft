@@ -609,16 +609,28 @@ fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
 /// Adaptive Wide Angle is also off in 32-bit RGB (#27519). 32-bit Grayscale was not measured and keeps it.
 fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
     // First the depth: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    wide_angle_depth(s)?;
+    lens_enabled(s)
+}
+
+/// The document-depth part of [`wide_angle_enabled`], which a refusal that comes before it can give first.
+pub(crate) fn wide_angle_depth(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32) {
         return Err("not available in 32-bit documents".into());
     }
-    lens_enabled(s)
+    Ok(())
 }
 
 /// Lens Correction is also off in 32-bit RGB, CMYK, Lab and Multichannel (#30206). 32-bit Grayscale and Duotone
 /// were not measured and keep it. Adaptive Wide Angle has its own check.
 fn lens_correction_enabled(s: &Session) -> std::result::Result<(), String> {
     // First the mode: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    lens_correction_mode(s)?;
+    lens_enabled(s)
+}
+
+/// The document-mode and depth part of [`lens_correction_enabled`], which a refusal that comes before it can give first.
+pub(crate) fn lens_correction_mode(s: &Session) -> std::result::Result<(), String> {
     if let Some(d) = s.active() {
         match (d.doc.mode, d.doc.depth) {
             (ColorMode::Rgb, SampleType::F32) => return Err("not available in 32-bit documents".into()),
@@ -628,7 +640,7 @@ fn lens_correction_enabled(s: &Session) -> std::result::Result<(), String> {
             _ => {}
         }
     }
-    lens_enabled(s)
+    Ok(())
 }
 
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {

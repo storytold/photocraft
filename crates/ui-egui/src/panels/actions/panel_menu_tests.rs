@@ -274,10 +274,12 @@ fn an_auto_blend_step_played_after_a_paused_dialog_is_remembered() {
         app.run("select.rect", json!({"x": 6, "y": 0, "width": 10, "height": 12})).unwrap();
         app.run("edit.fill", json!({"color": "#1133cc"})).unwrap();
         app.run("select.deselect", json!({})).unwrap();
-        app.run("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
+        // The filter's dialog is paused with one layer selected (a filter is refused with several); the
+        // action then selects the other layer, which Auto-Blend needs, before the step under test.
         let list = &mut app.session.actions_mut().list;
         list.insert_step(0, 0, ActionStep::new(atn_cmds::MENU_ITEM, json!({"id":"filter.blur.gaussianBlur","eventKind":"name"}))).unwrap();
-        list.insert_step(0, 1, ActionStep::new("edit.autoBlendLayers", json!({"method": "stack", "seamlessTones": false}))).unwrap();
+        list.insert_step(0, 1, ActionStep::new("layer.select", json!({"layer": first.0, "mode": "add"}))).unwrap();
+        list.insert_step(0, 2, ActionStep::new("edit.autoBlendLayers", json!({"method": "stack", "seamlessTones": false}))).unwrap();
     }
     let paused = h.state_mut().run("actions.play", json!({"action":"A"})).unwrap();
     let dialog = paused_dialog(&paused);

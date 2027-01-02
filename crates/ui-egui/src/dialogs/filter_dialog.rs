@@ -3431,6 +3431,25 @@ fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: 
     params
 }
 
+/// `params` of the filter `command` for its dialog's preview and OK. Once more layers are selected than the one the
+/// dialog was opened on (`opened`, see [`crate::dialogs::params::opened_layer`]), the engine refuses a filter that names
+/// no layer (#30202): it then names that one. Otherwise no layer is named, so a recorded step stays portable.
+pub(crate) fn on_opened_layer(
+    app: &PhotocraftApp,
+    opened: Option<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
+    command: &str,
+    mut params: Value,
+) -> Value {
+    if let Some((doc, layer)) = opened
+        && app.session.active().is_some_and(|st| st.doc.id == doc && st.doc.layer(layer).is_some())
+        && photocraft_engine::cmd::filter_must_name_layer(&app.session, command, &app.with_mask_target(command, params.clone()))
+        && let Some(object) = params.as_object_mut()
+    {
+        object.insert("layer".into(), json!(layer.0));
+    }
+    params
+}
+
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, mut result: ParamResult) -> Result<Value, String> {
@@ -3458,6 +3477,7 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     let params = with_exr_parts_source(app, command, params);
     let params = crate::actions::playback_params(app, command, &result.fields, params);
     let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, command, params);
+    let params = on_opened_layer(app, crate::dialogs::params::opened_layer(app, command), command, params);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
         abandon(app, token);
@@ -3890,6 +3910,7 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     let doc = app.active_doc_id()?;
     let token = crate::actions::token_of(app, result.id);
     let captured = crate::dialogs::params::captured(app, &command);
+    let opened = crate::dialogs::params::opened_layer(app, &command);
     let request = PickRequest::open("displacementMap").title(tl!("Choose a displacement map"));
     app.ask_file(request, move |app, picked| {
         let path = match picked {
@@ -3904,6 +3925,7 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
             object.insert("mapPath".into(), json!(path));
         }
         app.refocus(doc)?;
+        let params = on_opened_layer(app, opened, &command, params);
         let ctx = app.ctx().clone();
         finish(app, &ctx, &command, params, &captured, &result, token)
     })
