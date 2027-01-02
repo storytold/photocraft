@@ -6,7 +6,7 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
 use craft::ui::display::{Picture, PictureSize, Text};
-use craft::ui::form::SliderField;
+use craft::ui::form::{FieldDecimals, SliderField};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::Row;
 use craft::ui::list::ThumbSize;
@@ -247,9 +247,19 @@ fn feather_scale(key: &str) -> SliderScale {
     }
 }
 
+/// The decimals Feather shows and keeps in the section `key`; `None` leaves the field whole numbers (#31689). Density and
+/// a vector mask's Feather stay whole: only the layer mask's was measured.
+fn typed_decimals(key: &str, field: &str) -> Option<usize> {
+    (key == "pixel-mask" && field == "feather").then_some(1)
+}
+
 #[cfg(test)]
 #[path = "mask_feather_curve_tests.rs"]
 mod mask_feather_curve_tests;
+
+#[cfg(test)]
+#[path = "mask_feather_decimal_tests.rs"]
+mod mask_feather_decimal_tests;
 
 /// Whether Apply Layer Mask would be refused by a lock on `layer`. The engine bakes into the pixels, so it refuses Lock
 /// All and Lock Image Pixels, except that the layer's own pixel lock is set aside when it is the layer's only lock; a
@@ -328,6 +338,10 @@ fn mask_section(
                 ];
                 for (field, label, tip, value, max, reset, unit, scale) in rows {
                     let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
+                    // The keys, the step buttons and the wheel still move by whole pixels.
+                    if let Some(decimals) = typed_decimals(section.key, field) {
+                        slider = slider.typed_decimals(decimals).field_decimals(FieldDecimals::Fixed(decimals)).whole_steps();
+                    }
                     if section.tooltips {
                         slider = slider.controls_tooltip(tip);
                     }
