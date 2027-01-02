@@ -171,6 +171,40 @@ fn hidden_system_picker_recovers_the_original_save_once() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
+fn hidden_system_picker_can_cancel_the_pending_save_and_release_its_waiter() {
+    for already_answered in [false, true] {
+        let (mut app, files, written) = app();
+        let ctx = app.ctx().clone();
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+        let native = app.file_dialog.as_ref().unwrap().id;
+        let cancelled = Rc::new(Cell::new(false));
+        let done = cancelled.clone();
+        assert!(app.after_file_dialog(move |_, result| {
+            assert_eq!(result.unwrap_err(), CANCELLED);
+            done.set(true);
+            Ok(Value::Null)
+        }));
+        let dialog = retry_with_system_picker_pending(&mut app);
+        app.framework.dialogs.set_json_field(&ctx, dialog, "choice", json!("alternate")).unwrap();
+        assert!(app.framework.dialogs.confirm_by_id(&ctx, dialog));
+        if already_answered {
+            answer(&files, chose("/pics/stale.pcraft"));
+        }
+        app.poll_file_dialog();
+        assert!(cancelled.get() && !app.file_dialog_open());
+        assert_eq!(files.open(), 0);
+        assert!(!files.answer_to(native, chose("/pics/late.pcraft")));
+        assert!(written.borrow().is_empty());
+
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+        answer(&files, chose("/pics/new.pcraft"));
+        app.poll_file_dialog();
+        assert_eq!(*written.borrow(), ["/pics/new.pcraft"]);
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
     let (mut app, files, written) = app();
     let ctx = app.ctx().clone();
