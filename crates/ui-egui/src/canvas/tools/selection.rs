@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use craft::behavior::geometry::{Constraint, SelectionOperation};
+use craft::behavior::geometry::{Constraint, SelectionOperation, SnapKind};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
@@ -27,11 +27,15 @@ use crate::magnetic_lasso_ui::{self, PcEdges};
 use crate::state::{MarqueeOptions, Tool};
 
 /// The snap targets of the selection tools, as in the reference application: a drawn rectangle or ellipse marquee's
-/// corners snap to guides, the grid and the document's centre, but not to other layers' edges and centres or the canvas
-/// edge (#16862), nor to the selection, which `snap_ui::options` leaves out of the targets (#28094); a dragged selection
-/// outline snaps to guides, the grid and the canvas edges but not to other layers' edges or centres (#16863). The
-/// Magnetic Lasso drags no selection.
-const SNAP: SelectSnap = SelectSnap::PHOTOSHOP;
+/// corners snap to guides and the grid, but not to other layers' edges and centres, the canvas edge (#16862) or the
+/// canvas centre (#32904), nor to the selection, which `snap_ui::options` leaves out of the targets (#28094); a dragged
+/// selection outline snaps to guides, the grid and the canvas edges and centre but not to other layers' edges or
+/// centres (#16863). The Magnetic Lasso drags no selection.
+const SNAP: SelectSnap = {
+    let mut snap = SelectSnap::PHOTOSHOP;
+    snap.draw = snap.draw.without(SnapKind::Center);
+    snap
+};
 
 /// The state of every selection tool, kept across passes in `CanvasTools`.
 pub(crate) struct SelectionTools {
@@ -68,13 +72,15 @@ impl Default for SelectionTools {
         lasso.snapping(SNAP);
         let mut polygon = PolygonLassoTool::new();
         polygon.snapping(SNAP);
+        // PLAN: assumed `PcEdges: Default` (tools-w64).
+        let mut magnetic = MagneticLassoTool::new(PcEdges::default());
+        magnetic.snapping(SNAP);
         Self {
             marquee,
             lasso,
             outline_canvas: None,
             polygon,
-            // PLAN: assumed `PcEdges: Default` (tools-w64).
-            magnetic: MagneticLassoTool::new(PcEdges::default()),
+            magnetic,
             wand: WandState::default(),
             lock_prompted: false,
             line_click_deselect: false,
@@ -173,6 +179,15 @@ impl SelectionTools {
     /// The whole-pixel offset of the selection drag in progress, from the tool that runs it.
     pub(crate) fn drag_offset(&self) -> Option<(i32, i32)> {
         [self.marquee.phase(), self.lasso.phase(), self.polygon.phase(), self.magnetic.phase(), self.wand.drag.phase()].into_iter().find_map(drag_delta)
+    }
+
+    /// [`Self::drag_offset`] of a drag of the outline. A drag of the pixels shows its floating piece's offset instead,
+    /// and nothing moves when the cut was refused.
+    fn outline_drag_offset(&self) -> Option<(i32, i32)> {
+        [self.marquee.phase(), self.lasso.phase(), self.polygon.phase(), self.magnetic.phase(), self.wand.drag.phase()]
+            .into_iter()
+            .filter(|phase| matches!(phase, SelectPhase::Dragging(SelectionDrag { kind: DragKind::Outline, .. })))
+            .find_map(drag_delta)
     }
 }
 
@@ -517,9 +532,13 @@ impl SelectionProbe for PcSelection {
     }
 
     fn uncut_layer_cursor(&self) -> Option<Cursor> {
-        // The Move tool's arrow with the four-way cross (#16819).
-        self.type_layer.then(|| Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move))))
+        self.type_layer.then(whole_layer_move_cursor)
     }
+}
+
+/// The Move tool's arrow with the four-way cross (#16819).
+fn whole_layer_move_cursor() -> Cursor {
+    Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
 }
 
 /// Which selection tool runs.
@@ -670,6 +689,25 @@ fn leave_click_slop(press: &mut Option<egui::Pos2>, pointer: &ToolPointer, cx: &
 }
 
 impl SelectionPass<'_> {
+    /// Plain Cmd inside the selection moves a lone adjustment layer when the layer itself is targeted (#29255). Returns the
+    /// document point of the press when it is handed over.
+    fn hands_adjustment_to_move(&self, pos: egui::Pos2, mods: Mods, cx: &ToolContext<'_>) -> Option<Point> {
+        let handed = mods == Mods::CMD
+            && !self.probe.floating()
+            && self.scope.with_app(|app| {
+                app.session.active().is_some_and(|st| {
+                    st.selected_layers().len() == 1 && crate::app::adjustment_layer_active(st) && crate::move_ui::layer_itself_targeted(app, st)
+                })
+            })
+            && {
+                let state = self.state.borrow();
+                // Only an outline on this canvas can take this press to close it.
+                state.outline_canvas.is_some_and(|owner| Some(owner) != self.canvas) || !state.outline_open()
+            }
+            && cx.space().is_some_and(|space| self.probe.inside_selection(space.view.to_doc(pos)));
+        handed.then(|| cx.space().map(|space| space.view.to_doc(pos))).flatten()
+    }
+
     /// Is a click of this tool one the document refuses, which leaves a floating piece as it is (#27202)?
     fn refused_wand(&self) -> bool {
         self.which == Which::Wand && self.scope.with_app(|app| photocraft_engine::selection_cmds::wand_refuses_bitmap(&app.session))
@@ -684,6 +722,27 @@ impl CanvasTool for SelectionPass<'_> {
     /// A press that does not drag the piece's pixels drops a floating piece where it is first; the probe is then
     /// taken again, so the tool sees the document without the piece. A Magic Wand click the document refuses keeps it.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        if matches!(self.which, Which::Lasso | Which::Polygon | Which::Magnetic) && pointer.button == PointerButton::Primary {
+            let mut state = self.state.borrow_mut();
+            if state.outline_canvas != self.canvas {
+                state.lasso.reset();
+                state.polygon.reset();
+                state.magnetic.reset();
+                state.outline_canvas = self.canvas;
+                // The pass before this press used an idle tool in this canvas.
+                drop(state);
+                self.with(|t| t.each_pass(cx));
+            }
+        }
+        // Any earlier handoff that no Move press took is stale.
+        self.scope.with_app(|app| app.selection_inside_handoff = None);
+        if pointer.button == PointerButton::Primary
+            && let Some(at) = self.hands_adjustment_to_move(pointer.pos, pointer.mods, cx)
+        {
+            // The Move press keeps this tool's inside decision, including the 100% zoom shift, and moves the layer.
+            self.scope.with_app(|app| app.selection_inside_handoff = Some([at.x, at.y]));
+            return ToolAction::Ignored;
+        }
         let kind = self.state.borrow().marquee.marquee_kind();
         self.state.borrow_mut().line_click_deselect = self.which == Which::Marquee
             && self.bar == SelectionOperation::New
@@ -703,18 +762,6 @@ impl CanvasTool for SelectionPass<'_> {
                 run(app, "select.drop", json!({}));
                 PcSelection::of(app)
             });
-        }
-        if matches!(self.which, Which::Lasso | Which::Polygon | Which::Magnetic) && pointer.button == PointerButton::Primary {
-            let mut state = self.state.borrow_mut();
-            if state.outline_canvas != self.canvas {
-                state.lasso.reset();
-                state.polygon.reset();
-                state.magnetic.reset();
-                state.outline_canvas = self.canvas;
-                // The pass before this press used an idle tool in this canvas.
-                drop(state);
-                self.with(|t| t.each_pass(cx));
-            }
         }
         self.with(|t| t.press(pointer, cx))
     }
@@ -760,6 +807,9 @@ impl CanvasTool for SelectionPass<'_> {
 
     /// The Magic Wand's cursor asks its marquee over the selection, which needs the state mutably.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.gesture_id().is_none() && cx.pointer.is_some_and(|pointer| self.hands_adjustment_to_move(pointer.pos, cx.mods, cx).is_some()) {
+            return whole_layer_move_cursor();
+        }
         if self.which == Which::Wand {
             let mut guard = self.state.borrow_mut();
             let refused = self.refused_wand();
@@ -982,7 +1032,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             match app.run("select.rect", params) {
                 Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
                     // Only a completed tool gesture warns. The engine keeps its one History state;
-                    // scripted select.rect and the other selection tools remain non-modal.
+                    // scripted select.rect calls remain non-modal.
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
                 }
                 Ok(reply)
@@ -991,8 +1041,9 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 {
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), pref);
                 }
-                Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
-                    // The engine checks the final combined mask once; the warning keeps both
+                Ok(reply) if reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
+                    // The engine checks the final combined mask once, for an ellipse (#18107) and a
+                    // single row or column (#33069) only; the warning keeps both
                     // that selection and its already committed History state.
                     crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
                 }
@@ -1016,6 +1067,11 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
             }
+            // The Lasso adds only what lies on the canvas (#34074). Without a feather, its Subtract and Intersect
+            // still reach a selection's part past the canvas, and the Polygonal Lasso keeps the rest too (#18117).
+            if tool == Tool::Lasso && matches!(op, SelectionOperation::New | SelectionOperation::Add) {
+                params["clipToCanvas"] = json!(true);
+            }
             let tool_step = match tool {
                 Tool::Patch => Some("Patch Tool"),
                 Tool::ContentAwareMove => Some("Content-Aware Move Tool"),
@@ -1024,9 +1080,20 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if let Some(name) = tool_step {
                 params["historyName"] = json!(name);
             }
+            // A Lasso drag that leaves nothing selected warns too (#34060). A Subtract or Intersect drag with nothing
+            // selected before it stays quiet, as with the marquees.
+            let selected = |app: &PhotocraftApp| app.session.active().is_some_and(|state| state.doc.selection.is_some());
+            let no_pixels_pref = match tool {
+                Tool::PolygonLasso if line && op == SelectionOperation::New => Some(POLYGON_LASSO_NO_PIXELS_PREF),
+                Tool::Lasso if selected(app) || !matches!(op, SelectionOperation::Subtract | SelectionOperation::Intersect) => Some(LASSO_NO_PIXELS_PREF),
+                _ => None,
+            };
             match app.run("select.lasso", params) {
-                Ok(_) if line && op == SelectionOperation::New => {
-                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+                Ok(_)
+                    if let Some(pref) = no_pixels_pref
+                        && !selected(app) =>
+                {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), pref);
                 }
                 // Only the Lasso's own drag warns of a selection too weak to show its edges (#34064); the other
                 // tools that draw with this command were not measured.
@@ -1066,6 +1133,9 @@ pub(crate) const LINE_MARQUEE_NO_PIXELS_PREF: &str = "lineMarquee.noPixelsSelect
 /// The "Don't show again" key of the Polygonal Lasso's "No pixels are selected." alert (#18113).
 pub(crate) const POLYGON_LASSO_NO_PIXELS_PREF: &str = "polygonLasso.noPixelsSelected";
 
+/// The "Don't show again" key of the Lasso's "No pixels are selected." alert (#34060).
+pub(crate) const LASSO_NO_PIXELS_PREF: &str = "lasso.noPixelsSelected";
+
 #[cfg(test)]
 #[path = "../../polygon_lasso_two_point_close_tests.rs"]
 mod polygon_lasso_two_point_close_tests;
@@ -1073,6 +1143,10 @@ mod polygon_lasso_two_point_close_tests;
 #[cfg(test)]
 #[path = "../../polygon_lasso_click_inside_selection_tests.rs"]
 mod polygon_lasso_click_inside_selection_tests;
+
+#[cfg(test)]
+#[path = "lasso_past_canvas_tests.rs"]
+mod lasso_past_canvas_tests;
 
 #[cfg(test)]
 #[path = "lasso_backspace_drag_tests.rs"]
@@ -1274,7 +1348,9 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     if copy {
         params["stepName"] = json!("Duplicate");
     }
-    run(app, "select.float", params);
+    if let Err(e) = app.run("select.float", params) {
+        crate::move_ui::report_float_error(app, e);
+    }
 }
 
 /// An outline's drag that started on a floating piece drops the piece before the outline moves: only a Magic Wand press
@@ -1333,7 +1409,7 @@ pub(crate) fn floating_outline(app: &PhotocraftApp, idx: usize) -> Option<photoc
 /// selection drag, else the offset of Move-tool layers that carry the selection along (#7538).
 pub(crate) fn shown_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
     crate::move_ui::floating_offset(app)
-        .or_else(|| app.canvas_tools.selection.drag_offset())
+        .or_else(|| app.canvas_tools.selection.outline_drag_offset())
         .or_else(|| app.canvas_tools.retouch.drag_offset())
         .or_else(|| crate::move_ui::carries_selection(app).then(|| app.canvas_tools.mover.offset()).flatten())
 }

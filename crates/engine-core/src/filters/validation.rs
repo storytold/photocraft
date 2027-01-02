@@ -20,6 +20,10 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
     ("filter.stylize.extrude", "size"),
     ("filter.stylize.extrude", "depth"),
+    // Scripted Unsharp Mask runs at the nearest dialog limit (#32368).
+    ("filter.sharpen.unsharpMask", "amount"),
+    ("filter.sharpen.unsharpMask", "radius"),
+    ("filter.sharpen.unsharpMask", "threshold"),
     ("filter.cameraRaw", "exposure"),
     // Scripted High Pass uses the closest allowed radius (#30327).
     ("filter.other.highPass", "radius"),
@@ -30,6 +34,11 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // Script Shadows/Highlights Color and clips keep values past the dialog's ranges, Midtone clamps (#26563).
+    ("image.adjustments.shadowsHighlights", "color"),
+    ("image.adjustments.shadowsHighlights", "midtone"),
+    ("image.adjustments.shadowsHighlights", "blackClip"),
+    ("image.adjustments.shadowsHighlights", "whiteClip"),
     // A scripted Color Halftone radius clamps to the dialog's range; the reply says what it used (#27337). An exact
     // half, and any radius outside the range on a smart object, keep the range.
     ("filter.pixelate.colorHalftone", "maxRadius"),
@@ -38,6 +47,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // Median scripts use the nearest radius the dialog accepts (#30816).
+    ("filter.noise.median", "radius"),
     // A scripted Wave past the dialog's range runs with the closest allowed value (#32483).
     ("filter.distort.wave", "generators"),
     ("filter.distort.wave", "wavelengthMin"),
@@ -51,6 +62,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.other.minimum", "radius"),
     // A scripted Maximum past the dialog's range runs with the closest allowed value (#30774).
     ("filter.other.maximum", "radius"),
+    // A recorded Picture Frame step with margin 0 still plays, clamped to 1 (#31599).
+    ("filter.render.pictureFrame", "margin"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -93,16 +106,27 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
                 let valid = value.as_f64().is_some_and(|hue| (f64::from(min)..=f64::from(max)).contains(&hue));
                 (valid, format!("a number in {min}..{max}"))
             }
+            // Lens Correction returns the Scale Auto Scale resolved past 150 with its `_resolvedScale`
+            // record: sent back, that Scale is valid up to the record, as the parser clamps it.
+            (Some(_), "scale") if id == crate::lens_cmds::LENS && map.contains_key(crate::lens_cmds::RESOLVED_SCALE) => {
+                let max = crate::lens_cmds::scale_limit(map.get(crate::lens_cmds::RESOLVED_SCALE));
+                (value.as_f64().is_some_and(|scale| (50.0..=max).contains(&scale)), format!("a number in 50..{max}"))
+            }
             (Some(_), "shapeId" | "shapeName") if id == "filter.blur.shapeBlur" => (value.as_str().is_some_and(|s| !s.is_empty()), "a nonempty string".into()),
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())
             }
+            // Recorded Flame steps before #30294 named the fifth type `multipleFlamesVariousLength`.
+            (Some(p), "flameType") if id == "filter.render.flame" => (p.accepts(value) || value.as_str() == Some("multipleFlamesVariousLength"), p.expected()),
             (Some(p), _) => (p.accepts(value), p.expected()),
             // The same selectors `commands::explicit_layer` already reads: an id, a name, or a
             // recorded Action object (`{"name":"Layer 1"}`, `{"background":true}`, index/ordinal).
             (None, "layer") => (
                 value.as_u64().is_some()
                     || value.is_string()
+                    // Equalize can target a document channel with no layer. As in
+                    // explicit_layer, a null selector means no layer was named.
+                    || (id == "image.adjustments.equalize" && value.is_null())
                     || value.as_object().is_some_and(|o| {
                         (o.len() == 1 && (o.get("name").and_then(Value::as_str).is_some() || o.get("background") == Some(&Value::Bool(true))))
                             || o.contains_key("index")

@@ -217,7 +217,7 @@ impl Checkpoint {
             anchor: st.layer_anchor,
             channel_view: st.channel_view.clone(),
             coalesce: st.coalesce.clone(),
-            was_clean: !st.is_dirty(),
+            was_clean: st.at_saved_revision(),
             journal: s.journal.len(),
             // Color Sampler points are view state a step may move (crop, rotation): roll them back
             // too, so a failed second step can't leave them pinned to pixels the restored document
@@ -526,9 +526,32 @@ fn gray_histogram_bin(gray: f64, hdr_gray: bool) -> usize {
     (gray.clamp(0.0, 1.0) * 255.0).round() as usize
 }
 
-/// A 16-bit gray sample (`range` 32768) rounded to Photoshop's integer levels, as a 0..1 fraction.
-fn quantise_gray(raw: f64, range: f64) -> f64 {
-    if range == 32768.0 { (raw.clamp(0.0, 1.0) * 32768.0).round() / 32768.0 } else { raw }
+/// A 16-bit sample (`range` 32768) or an 8-bit Grayscale one rounded to its stored integer level,
+/// as a 0..1 fraction; other samples come back unchanged.
+fn quantise_gray(raw: f64, mode: ColorMode, range: f64) -> f64 {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => level / range,
+        None => raw,
+    }
+}
+
+/// A gray sample as a 0..1 fraction, with its term for the sum: the whole level for a rounded sample, else the fraction.
+fn gray_sample(raw: f64, mode: ColorMode, range: f64) -> (f64, f64) {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => (level / range, level),
+        None => (raw, raw),
+    }
+}
+
+/// What the mean of the sum terms of `gray_sample` is multiplied by: 1 for whole levels, else the gray range.
+fn gray_mean_scale(mode: ColorMode, range: f64) -> f64 {
+    if whole_gray_level(0.0, mode, range).is_some() { 1.0 } else { range }
+}
+
+/// The whole stored level of a sample that `quantise_gray` rounds; `None` for samples it leaves unchanged.
+fn whole_gray_level(raw: f64, mode: ColorMode, range: f64) -> Option<f64> {
+    let whole_levels = range == gray_range(SampleType::U16) || (mode == ColorMode::Grayscale && range == gray_range(SampleType::U8));
+    whole_levels.then(|| (raw.clamp(0.0, 1.0) * range).round())
 }
 
 /// How the median of a document's gray values is taken.
@@ -743,6 +766,7 @@ fn measure_features_impl(
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
     let hdr_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::F32);
+    let mean_scale = gray_mean_scale(mode, range);
     for y in 0..h {
         for x in 0..w {
             let l = label[y * w + x];
@@ -757,10 +781,13 @@ fn measure_features_impl(
             if let Some(gray) = gray {
                 let raw = f64::from(gray[y * w + x]);
                 // Photoshop stores 16-bit channels as integer levels in 0..=32768 (#16518).
-                let g = quantise_gray(raw, range);
+                // Composited 8-bit grayscale can fall between levels, so it is rounded too.
+                let (g, summand) = gray_sample(raw, mode, range);
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
-                sums[l as usize] += g;
+                // Sum whole levels in level units, so a flat 8-bit patch totals a whole number; samples left
+                // unrounded keep the normalized sum, scaled once at the end.
+                sums[l as usize] += summand;
                 // The histogram bins the raw sample, not the quantised level.
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
@@ -782,7 +809,7 @@ fn measure_features_impl(
     }
     for (i, f) in feats.iter_mut().enumerate() {
         f.perimeter = per[i];
-        f.gray_mean = sums[i] / f.area.max(1.0) * range;
+        f.gray_mean = sums[i] / f.area.max(1.0) * mean_scale;
         f.gray_min *= range;
         f.gray_max *= range;
         f.gray_median = match median_of {
@@ -1025,7 +1052,8 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram:
         MedianOf::Nothing => None,
         MedianOf::Samples => Some(median_f32(&mut selected().collect::<Vec<f32>>())),
         MedianOf::Levels(scale) => {
-            Some(median(&mut selected().map(|g| (f64::from(g.clamp(0.0, 1.0)) * scale).round() as u16).collect::<Vec<u16>>(), scale, range))
+            let level = |g: f32| (quantise_gray(f64::from(g), d.mode, range).clamp(0.0, 1.0) * scale).round() as u16;
+            Some(median(&mut selected().map(level).collect::<Vec<u16>>(), scale, range))
         }
     };
     Ok(Some((summary(&feats, med), feats)))
@@ -1651,23 +1679,33 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         "count" => s.analysis.next_count += 1,
         _ => s.analysis.next_measurement += 1,
     }
-    let mut ids = Vec::new();
+    // The new rows are the appended suffix: a fragmented selection makes many rows, and
+    // matching each against the whole log by id was quadratic.
+    let first_new = s.analysis.log.len();
+    if first_new == 0 {
+        s.analysis.last_number = 0;
+    }
     for m in rows {
         s.analysis.next_row += 1;
-        ids.push(s.analysis.next_row);
-        s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
+        s.analysis.last_number += 1;
+        s.analysis.log.push(LogRow { id: s.analysis.next_row, number: s.analysis.last_number, values: m });
     }
-    let new: Vec<&LogRow> = s.analysis.log.iter().filter(|r| ids.contains(&r.id)).collect();
+    let new = &s.analysis.log[first_new..];
     Ok(json!({"source": source, "rows": new}))
 }
 
 fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
-    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log)}))
+    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log, &s.analysis.data_points)}))
 }
 
-/// Columns any row has, in Photoshop's order.
-pub fn log_columns(rows: &[LogRow]) -> Vec<&'static str> {
-    COLUMNS.iter().map(|c| c.0).filter(|k| rows.iter().any(|r| r.values.contains_key(*k))).collect()
+/// The log's columns in Photoshop's order: one per data point enabled in Select Data Points, so a log with one
+/// selection row also has Length and Angle (their cells empty), plus any column a row has a value for (a data point
+/// switched off after recording keeps its column). A log with no rows has no columns.
+pub fn log_columns(rows: &[LogRow], points: &DataPoints) -> Vec<&'static str> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    COLUMNS.iter().map(|c| c.0).filter(|k| points.contains(k) || rows.iter().any(|r| r.values.contains_key(*k))).collect()
 }
 
 fn ids_param(p: &Value) -> Option<Vec<u64>> {
@@ -1712,9 +1750,9 @@ fn csv_field(v: &Value) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
-/// The log (or the given rows) as CSV with Photoshop's column headers.
-pub fn log_csv(rows: &[LogRow]) -> String {
-    let cols = log_columns(rows);
+/// The log (or the given rows) as CSV with Photoshop's column headers, the columns [`log_columns`] gives.
+pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
+    let cols = log_columns(rows, points);
     let mut out = String::new();
     out.push_str(&cols.iter().map(|k| COLUMNS.iter().find(|c| c.0 == *k).map_or(*k, |c| c.1)).collect::<Vec<_>>().join(","));
     out.push('\n');
@@ -1732,7 +1770,7 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
         Some(ids) => s.analysis.log.iter().filter(|r| ids.contains(&r.id)).cloned().collect(),
         None => s.analysis.log.clone(),
     };
-    let csv = log_csv(&rows);
+    let csv = log_csv(&rows, &s.analysis.data_points);
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             crate::file_cmds::write_file(path, csv.as_bytes())?;
@@ -1744,9 +1782,9 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ------------------------------------------------------------------ scale marker
 
-/// A "nice" bar length (1, 2 or 5 × 10ⁿ) near a fifth of the image width, in logical units.
+/// Keep the headless default near a fifth of the image width, expressed in scale steps.
 fn nice_length(d: &Document) -> f64 {
-    let target = f64::from(d.size.width) / 5.0 * d.measurement.scale.factor();
+    let target = f64::from(d.size.width) / 5.0 / d.measurement.scale.pixel_length;
     let e = 10f64.powf(target.log10().floor());
     [5.0, 2.0, 1.0].into_iter().map(|m| m * e).find(|v| *v <= target).unwrap_or(e)
 }
@@ -1780,15 +1818,16 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
         Some(o) => return Err(bad(CMD, format!("existing `{o}` (keep|remove)"))),
     };
     let sc = d.measurement.scale.clone();
-    let length = p.get("length").and_then(Value::as_f64).unwrap_or_else(|| nice_length(&d));
-    if !(length > 0.0 && length.is_finite()) {
-        return Err(bad(CMD, "length must be positive"));
+    let length = match p.get("length") {
+        None | Some(Value::Null) => nice_length(&d),
+        Some(value) => value.as_f64().ok_or_else(|| bad(CMD, "length must be a number"))?,
+    };
+    let px = length * sc.pixel_length;
+    let logical = length * sc.logical_length;
+    if !(length > 0.0 && px > 0.0 && px.is_finite() && logical > 0.0 && logical.is_finite()) {
+        return Err(bad(CMD, "length must give positive, finite pixel and logical lengths"));
     }
-    let px = length / sc.factor();
     let (w, h) = (f64::from(d.size.width), f64::from(d.size.height));
-    if px < 1.0 || px > w {
-        return Err(bad(CMD, format!("a {length} {} bar is {px:.1} px; it must fit the {w} px wide image", sc.units)));
-    }
     // The bar is at most a quarter of the image, so an image under `MIN_SCALE_MARKER_HEIGHT` has no
     // room for even a 2 px bar (and would invert the height clamp below, which panics) (#932).
     if h < MIN_SCALE_MARKER_HEIGHT {
@@ -1821,10 +1860,17 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let text_h = if show_text { font_px * 2.25 } else { 0.0 };
     // Keep the bar on the canvas when the text under it doesn't fit; the label is clipped instead (#932).
     let bar_y = if text_top { h - margin_y - bar_h } else { h - margin_y - bar_h - text_h }.max(0.0);
-    // Likewise pull a bar nearly as wide as the image in from the right edge (#932).
-    let bar_x = margin_x.min(w - px);
-    let bar = Rect::new(bar_x.round() as i32, bar_y.round() as i32, (bar_x + px).round() as i32, (bar_y + bar_h).round() as i32);
-    let label = format!("{} {}", trim_num(length), sc.units);
+    // Keep the left margin unless it would put the entire marker outside a narrow canvas.
+    // Clip the graphic to the canvas and give it at least one opaque pixel of width.
+    let bar_x = if margin_x < w { margin_x } else { 0.0 };
+    let visible = px.max(1.0).min(w - bar_x);
+    // Avoid a spurious partial column when multiplication lands just off an integer pixel.
+    let nearest = visible.round();
+    let visible = if (visible - nearest).abs() <= 1e-9 { nearest } else { visible };
+    let bar = Rect::new(bar_x as i32, bar_y.round() as i32, (bar_x + visible.ceil()) as i32, (bar_y + bar_h).round() as i32);
+    // Round the requested measurement to 15 significant digits to suppress multiplication noise.
+    let caption_length = format!("{logical:.14e}").parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(logical);
+    let label = format!("{caption_length} {}", sc.units);
     compound(s, "Place Measurement Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
         let (bar_id, group_id, removed) = s.edit("Place Measurement Scale Marker", |doc, active| {
@@ -1843,7 +1889,12 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let mut l = Layer::raster("Marker Graphic", fmt);
             if let Some(surf) = l.surface_mut() {
-                surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
+                let color = |alpha| photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], alpha]);
+                surf.fill_rect(bar, &color(1.0));
+                if visible.fract() > 0.0 {
+                    let end = Rect::new(bar.x1 - 1, bar.y0, bar.x1, bar.y1);
+                    surf.fill_rect(end, &color(visible.fract() as f32));
+                }
             }
             let id = l.id;
             let group = Layer::group(SCALE_MARKER_GROUP, vec![l]);
@@ -1877,10 +1928,6 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label, "removed": removed}),
         )
     })
-}
-
-fn trim_num(v: f64) -> String {
-    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
 // ------------------------------------------------------------------ info
@@ -1954,7 +2001,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.placeScaleMarker",
             "Place Scale Marker…",
             ["Image", "Analysis"],
-            r##"{"length":logical units=nice ≈ width/5,"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
+            r##"{"length":multiple of the measurement scale (default: a bar near one fifth of the canvas width),"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (requested pixels = length × pixelLength; the graphic is at least 1 px wide and clips to the canvas; the caption uses length × logicalLength rounded for display; existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
             has_scale_marker_mode,
             place_scale_marker,
             true
@@ -2050,10 +2097,15 @@ mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
 #[cfg(test)]
+mod scale_marker_length_tests;
+#[cfg(test)]
 mod scale_marker_names_tests;
 #[cfg(test)]
 mod scale_marker_selection_tests;
 
+#[cfg(test)]
+#[path = "analysis_cmds/grayscale_density_tests.rs"]
+mod grayscale_density_tests;
 #[cfg(test)]
 mod scale_marker_modes_tests;
 #[cfg(test)]

@@ -263,8 +263,7 @@ impl SamplerTool<'_> {
         let to = shift_target(press, self.shift.anchor, raw);
         let mut moved = *pointer;
         // An equal-distance diagonal stays free, where the pointer is. A row or column goes to the centre of the pixel
-        // it falls in: the stored point is a pixel's top-left corner (a whole number), which the screen round trip can
-        // bring out just under itself, into the pixel before.
+        // it falls in: on the pixel's edge the screen round trip could bring it out in the pixel before.
         if to != raw {
             let [x, y] = pixel_centre(to);
             moved.pos = space.view.to_screen(Point::new(x, y));
@@ -529,9 +528,16 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 status_on_err(app, result);
             }
             NoteEvent::Select { index } => {
-                app.ui.analysis.note_selected = Some(index);
+                super::select_note(app, Some(index));
+                app.ui.analysis.restored_note = None;
                 let _ = crate::panel_docking::show_panel(app, "notes", Some(true));
                 show_note_options(app, index);
+            }
+            NoteEvent::Deselect { index } => {
+                if super::selected_note(app) == Some(index) {
+                    super::select_note(app, None);
+                    app.ui.analysis.restore_note_defaults();
+                }
             }
             NoteEvent::Move { index, to } => {
                 let result = app.run("notes.set", json!({"index": index, "x": to[0], "y": to[1]}));
@@ -646,7 +652,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host:
     } else {
         Vec::new()
     };
-    let selected = app.ui.analysis.note_selected;
+    let selected = super::selected_note(app);
     let tools = &mut app.canvas_tools.analysis;
     if scale {
         let scale = &mut tools.scale;
@@ -814,6 +820,7 @@ impl CanvasTool for CountPass<'_> {
 /// What the Note tool asks of the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum NoteEvent {
+    Deselect { index: usize },
     Create { at: [f64; 2] },
     Select { index: usize },
     Move { index: usize, to: [f64; 2] },
@@ -823,8 +830,13 @@ enum NoteEvent {
 /// The Note tool's state: the note a drag holds and the events not yet drained.
 #[derive(Debug, Default)]
 pub(crate) struct NoteTool {
-    /// The note being dragged and the grab offset from its position.
-    moving: Option<(usize, [f64; 2])>,
+    /// The pressed note, grab offset and whether a click can deselect it.
+    moving: Option<(usize, [f64; 2], bool)>,
+    /// Where the held press went down, on screen.
+    origin: egui::Pos2,
+    /// The held press went past the click distance at some sample. The host calls `drag` for moves inside that distance
+    /// too, so the distance is checked here, whatever the duration.
+    dragged: bool,
     events: Vec<NoteEvent>,
 }
 
@@ -845,12 +857,17 @@ impl CanvasTool for NotePass<'_> {
         let hit = self.scope.with_app(|app| {
             let notes = &app.session.active()?.doc.notes;
             let i = note_at(notes.iter().map(|n| view.to_screen(Point::new(n.position[0], n.position[1]))), pointer.pos)?;
-            Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]]))
+            let toggle = pointer.mods == Mods::NONE && super::selected_note(app) == Some(i) && crate::panel_docking::is_front(app, "notes");
+            Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]], toggle))
         });
         match hit {
-            Some((index, offset)) => {
-                self.state.events.push(NoteEvent::Select { index });
-                self.state.moving = Some((index, offset));
+            Some((index, offset, toggle)) => {
+                if !toggle {
+                    self.state.events.push(NoteEvent::Select { index });
+                }
+                self.state.moving = Some((index, offset, toggle));
+                self.state.origin = pointer.pos;
+                self.state.dragged = false;
                 ToolAction::Claimed
             }
             None => {
@@ -860,21 +877,31 @@ impl CanvasTool for NotePass<'_> {
         }
     }
 
-    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if pointer.pos.distance(self.state.origin) > cx.slop {
+            self.state.dragged = true;
+        }
+    }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((index, offset)) = self.state.moving.take() else { return };
+        let Some((index, offset, toggle)) = self.state.moving.take() else { return };
+        let dragged = std::mem::take(&mut self.state.dragged);
         let Some(at) = doc_at(cx, pointer.pos) else { return };
         let to = [(at[0] - offset[0]).round(), (at[1] - offset[1]).round()];
         // A press and release on one spot moves nothing.
         let from = self.scope.with_app(|app| app.session.active().and_then(|d| d.doc.notes.get(index)).map(|n| n.position));
         if from.is_some_and(|from| dist(from, to) >= 1.0) {
             self.state.events.push(NoteEvent::Move { index, to });
+        } else if toggle && from.is_some() && pointer.mods == Mods::NONE && !dragged {
+            // A drag that returns to its starting point is a release here, but never a click; a press held still
+            // for any length of time is one.
+            self.state.events.push(NoteEvent::Deselect { index });
         }
     }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
         self.state.moving = None;
+        self.state.dragged = false;
     }
 
     fn claims(&self) -> ToolClaims {
@@ -904,6 +931,12 @@ impl CanvasTool for NotePass<'_> {
 
     fn autoscrolls(&self) -> bool {
         false
+    }
+
+    /// While a press may still deselect as a click, every move counts: a drag past the click distance and back within
+    /// one pass must not read as a click.
+    fn takes_every_move(&self) -> bool {
+        self.state.moving.is_some_and(|(_, _, toggle)| toggle)
     }
 
     fn command_form(&self) -> ToolPath {
@@ -1126,6 +1159,10 @@ impl Component for NoteCards {
 #[cfg(test)]
 #[path = "note_icon_cursor_tests.rs"]
 mod note_icon_cursor_tests;
+
+#[cfg(test)]
+#[path = "../note_click_deselect_tests.rs"]
+mod note_click_deselect_tests;
 #[cfg(test)]
 #[path = "scale_ruler_while_open_tests.rs"]
 mod scale_ruler_while_open_tests;

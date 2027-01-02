@@ -21,6 +21,8 @@ mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
+mod contract_off_canvas_tests;
+#[cfg(test)]
 mod wand_bitmap_refusal_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
@@ -707,7 +709,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
             // warning shows them: judged on the composite, in the space the canvas shows it in
             // (#14224), so the selection marks the same pixels the warning marks.
             let d = s.active().ok_or(EngineError::NoDocument)?;
-            let pv = s.color().proof(d.doc.id);
+            let pv = crate::color_cmds::session_proof(s, d.doc.id);
             let (m, _) = s.color().gamut_mask(&d.doc, &pv.setup, pv.gamut_threshold)?;
             (d.doc.bounds(), m.iter().map(|v| f32::from(*v) / 255.0).collect())
         }
@@ -754,24 +756,35 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     }
     // Feather's reach comes from its kernel. The other operations reach at most ceil(r).
     let reach = if op == "feather" { sel::feather_reach(r) } else { r.ceil() as usize };
-    // Keep both mask conversion and tiled replacement within the affected region. The
-    // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
-    // so the existing Apply effect at canvas bounds padding still has the same meaning.
+    // A crossing outline can extend far beyond the canvas. Check the window itself
+    // before allocating its mask, as well as the padded size below.
     // Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
     // (#26980): its window follows the selection's own extent instead of clipping at the canvas.
     let clipped = modify_window::area(doc, reach as f32);
-    // A window over the expand budget (a piece of the selection far off the canvas) keeps the
-    // canvas-clipped Expand, which is never larger than the canvas, instead of refusing.
-    let area = if op == "expand" && at_bounds {
-        modify_window::expand_area(doc, r).filter(|a| expand_window_fits(a, &canvas, reach)).unwrap_or(clipped)
-    } else {
-        clipped
+    let area = match (op, at_bounds) {
+        // A window over the expand budget (a piece of the selection far off the canvas) keeps the
+        // canvas-clipped Expand, which is never larger than the canvas, instead of refusing.
+        ("expand", true) => modify_window::expand_area(doc, r).filter(|a| expand_window_fits(a, &canvas, reach)).unwrap_or(clipped),
+        ("feather", true) => modify_window::feather_area(doc, reach),
+        ("contract", true) => modify_window::contract_area(doc, reach as f32),
+        _ => clipped,
     };
-    // The size limit is checked before the mask is read, as a guard before any dense allocation.
-    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
-        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
-    }
     let too_large = || EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() };
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(too_large());
+    }
+    // An enlarged window can be many canvases. Before reading it, budget the input,
+    // the padded copy and two more padded-size buffers for morphology or cropping (#10024).
+    if area.intersect(&canvas) != area {
+        let margin = (reach as u64).saturating_add(2).saturating_mul(2);
+        let side = |n: u32| u64::from(n).saturating_add(margin);
+        let padded_pixels = side(area.width()).saturating_mul(side(area.height()));
+        // Packing a multichannel input down to coverage retains the original allocation.
+        let channels = doc.selection.as_ref().map_or(1, Surface::channels) as u64;
+        let input_samples = area.size().area().saturating_mul(channels);
+        let peak_bytes = padded_pixels.saturating_mul(3).saturating_add(input_samples).saturating_mul(size_of::<f32>() as u64);
+        crate::memory_gate::ensure(&format!("{op} the selection"), peak_bytes)?;
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut out = modified_mask(m, w, h, reach, r, at_bounds, op).ok_or_else(too_large)?;
@@ -793,9 +806,12 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             out[dst..dst + len].copy_from_slice(&old[src..src + len]);
         }
     }
+    if op == "feather" && at_bounds {
+        modify_window::preserve_short_kernel(doc, area, reach, r, &mut out);
+    }
     let label = match op {
         "expand" => "Expand Selection",
-        "contract" => "Contract Selection",
+        "contract" => "Contract",
         // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
         "border" => "Border",
         "smooth" => "Smooth",
@@ -931,6 +947,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
     let matcher =
         sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
+    // Similar at the highest tolerance was not measured.
+    let matcher = if contiguous { matcher.apart_from_transparent() } else { matcher };
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
@@ -1033,8 +1051,8 @@ fn history_name(n: &str) -> Option<&str> {
     photocraft_plugins::manifest::printable_name(t).then_some(t)
 }
 
-/// Selects the polygon `pts` with the lasso tools' `mode`, `antiAlias` and `feather` params, as
-/// one history step called `label`.
+/// Selects the polygon `pts` with the lasso tools' `mode`, `antiAlias`, `feather` and
+/// `clipToCanvas` params, as one history step called `label`.
 pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[(f32, f32)], p: &Value) -> Result<Value> {
     let feather = f(p, "feather", 0.0);
     // Select › Modify › Feather's range.
@@ -1065,13 +1083,15 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         })?;
         return Ok(json!({ "selected": selected }));
     }
+    // The Lasso tool adds nothing past the canvas edge (#34074).
+    let clip = b(p, "clipToCanvas", false);
     // Only the rows the polygon spans (#4532): rows outside it are empty, and full-width rows
     // keep `lasso_window`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
-    // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
-    // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
+    // pasteboard widen the area, so the part past the canvas edge stays selected (#18117),
+    // unless `clip` is set. And only the columns it spans: a narrow outline on a wide canvas must not allocate every
     // row at the canvas's width. `lasso_window` keeps the whole-area arithmetic.
-    let wide = lasso_area(pts, area);
+    let wide = if clip { area } else { lasso_area(pts, area) };
     let band = polygon_window_rect(pts, wide);
     check_edge_samples(cmd, pts, band, p)?;
     let anti_alias = b(p, "antiAlias", true);
@@ -1123,7 +1143,7 @@ pub(crate) fn selection_limit(canvas: Rect) -> Rect {
     Rect::new(canvas.x0.saturating_sub(rx), canvas.y0.saturating_sub(ry), canvas.x1.saturating_add(rx), canvas.y1.saturating_add(ry))
 }
 
-/// The area a lasso polygon `pts` is rasterised over (#18117): `canvas` widened to the polygon's
+/// The area a lasso polygon `pts` is rasterised over (#18117) unless `clipToCanvas` is set: `canvas` widened to the polygon's
 /// points, up to [`selection_limit`]. A polygon inside the canvas gets the canvas itself,
 /// and one past its right or bottom edge keeps the canvas's left and top edges, so their coverage
 /// stays bit-identical.
@@ -1250,7 +1270,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.lasso",
             "Lasso",
             [],
-            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
+            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
             has_doc,
             lasso
         ),
@@ -1276,7 +1296,11 @@ mod polygon_lasso_off_canvas_selection_tests;
 #[cfg(test)]
 mod border_history_name_tests;
 #[cfg(test)]
+mod contract_history_name_tests;
+#[cfg(test)]
 mod feather_history_name_tests;
+#[cfg(test)]
+mod feather_off_canvas_tests;
 
 #[cfg(test)]
 #[path = "select_modes_tests.rs"]

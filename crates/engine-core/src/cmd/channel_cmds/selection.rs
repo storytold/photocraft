@@ -9,7 +9,13 @@ use crate::color_cmds::{ColorExt, cms_err, document_profile};
 use craft_cms::TransformOptions;
 
 /// The most characters of a name typed in Save Selection that the channel keeps.
-const MAX_CHANNEL_NAME: usize = 255;
+pub(crate) const MAX_CHANNEL_NAME: usize = 255;
+
+/// Whether a typed name is exactly an automatic one, "Alpha <number>", which a new channel does not
+/// keep (#31819). A number with leading zeros stays as typed.
+fn is_automatic_name(name: &str) -> bool {
+    name.strip_prefix("Alpha ").is_some_and(|n| n == "0" || (!n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())))
+}
 
 pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.saveSelection";
@@ -47,7 +53,7 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
         match (existing, op.as_str()) {
             (None, _) | (_, "new") => {
                 super::limit::admit_channel(doc)?;
-                let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
+                let name = name.clone().filter(|n| !is_automatic_name(n)).unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
                 let mut ch = AlphaChannel::new(name, Surface::new(fmt));
                 if let Some(v) = indicates {
                     ch.indicates = v;
@@ -416,6 +422,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     if want {
         let mut before = super::view_before_step(s);
         let mask = mask_targeted_before_quick_mask(s);
+        // Entering takes the target off any mask, also of a layer that is not a pixel layer.
+        let off_mask = s.active().is_some_and(|st| matches!(st.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask));
         if mask && let Some((_, view)) = before.as_mut() {
             view.target = ChannelTarget::LayerMask;
         }
@@ -444,6 +452,12 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // (#19872). Neither adds a history state.
         if multichannel || mask {
             super::keep_view_for_undo_and_redo(s, before, super::RedoView::EnterQuickMask);
+        } else if off_mask
+            && let Some((from, _)) = before
+            && let Some(st) = s.active_mut()
+        {
+            // Redoing the step targets the Quick Mask again; undoing it leaves the view alone, as before.
+            super::keep_step_view(st, from, None, Some(super::RedoView::EnterQuickMask));
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels

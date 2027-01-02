@@ -10,6 +10,7 @@
 - **Style:** `cargo fmt`, and `cargo clippy -- -D warnings`. Match surrounding code. Comments explain *why*.
 - **UI:** use `theme::Tokens` and the framework components (`Button`, `NumberField`, `Select`, `Slider`). Verify visually (offscreen `snapshot` example or the control channel) before submitting, and attach before/after screenshots to PRs.
 - **Commits:** small, focused, with a clear subject line.
+- **Review before you hand over:** run the review in [`scripts/review`](../scripts/review/SKILL.md) on your own change, and end with the table from *Finishing a pull request* in `AGENTS.md`.
 - **Claim before you work (#3561):** before writing code for a GitHub issue, say so in a one-line comment on it (for example "I'm working on this") and search open PRs for `#N` (`gh pr list --repo storytold/photocraft --state open --search "\"#N\""`). If an open PR already addresses it, pick a different one. A claim without a commit after 24 hours is up for grabs again, so a maintainer can un-claim stale ones. Several open PRs can "fix" the same issue when the comment went unseen, which costs reviewer time — the check takes seconds.
 
 ## Adding a command
@@ -53,7 +54,7 @@
 ```text
 crates/
   geom color raster          L0 foundation (geometry, pixel formats + blend math, COW tiles); ICC colour management is craft-cms (craft-libs)
-  ipp raw                    L0 standalone crates (no workspace deps): CUPS printing client, camera-raw develop
+  raw                        L0 standalone crate (no workspace deps): camera-raw develop
   tablet                     L0 standalone pen tablet input (macOS AppKit, X11 XInput2, Wayland tablet-v2, Windows barrel button); the one isolated unsafe crate
   doc                        L1 document model (layers, masks, adjustments, effects, smart objects: pure data)
   ops paint algo text vector L2 history, brush engine, imaging algorithms, type engine, paths/shapes

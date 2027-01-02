@@ -557,7 +557,7 @@ fn preserve_details(mut out: Surface, src: Option<(&Surface, Option<Rect>)>, fil
 // the existing source-less callers on their original amount and radius.
 fn preserve_details_filter(sx: f64, sy: f64, has_dering_source: bool) -> crate::FilterParams {
     let (amount, radius) = if has_dering_source { (PD_AMOUNT, (PD_RADIUS * sx.max(sy)) as f32) } else { (30.0, 0.6 * sx.max(sy) as f32) };
-    crate::FilterParams::UnsharpMask { amount, radius, threshold: 0.0 }
+    crate::FilterParams::UnsharpMaskGaussian { amount, radius, threshold: 0.0 }
 }
 
 /// Preserve Details' Unsharp Mask amount (%) in the measured case and radius (per unit of

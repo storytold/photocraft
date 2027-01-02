@@ -207,7 +207,13 @@ fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result
 }
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
-choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
+choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default SessionsOnly);
+choice!(
+    /// History & Content Credentials › Content Credentials (Beta): Document Settings: which documents carry Content
+    /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
+    /// Today only File › New reads it, for `all`; `none` and `saved` don't differ yet (#16838).
+    CredentialsDocuments { None = "none", Saved = "saved", All = "all" } default None
+);
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);
 choice!(QuickExportFormat { Png = "png", Jpg = "jpg", Gif = "gif", Webp = "webp", Exr = "exr" } default Png);
 choice!(ExportLocation { Ask = "ask", SameFolder = "sameFolder" } default Ask);
@@ -297,7 +303,7 @@ impl PathOptionsColor {
     }
 }
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
-choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
+choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Large);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
@@ -307,6 +313,10 @@ choice!(
     /// (Hirakawa–Parks) keeps edges cleanest, Malvar–He–Cutler is sharp and fast, bilinear is the
     /// fastest and softest. Photoshop's Camera Raw has no such choice.
     RawDemosaic { Ahd = "ahd", Mhc = "mhc", Bilinear = "bilinear" } default Ahd
+);
+choice!(
+    /// RAW Defaults › Intent: the rendering intent a raw is converted to a CMYK space with (#17772).
+    RawIntent { Perceptual = "perceptual", Relative = "relative" } default Relative
 );
 
 impl Unit {
@@ -1029,11 +1039,35 @@ pub struct HistoryLog {
     /// Text file the log is appended to (destination textFile/both).
     pub file_path: String,
     pub detail: LogDetail,
+    /// The page's Content Credentials (Beta): Document Settings group (#16838).
+    pub content_credentials: ContentCredentials,
 }
 
 impl Default for HistoryLog {
     fn default() -> Self {
-        Self { enabled: false, destination: LogDestination::Metadata, file_path: String::new(), detail: LogDetail::Concise }
+        Self {
+            enabled: false,
+            destination: LogDestination::Metadata,
+            file_path: String::new(),
+            detail: LogDetail::SessionsOnly,
+            content_credentials: ContentCredentials::default(),
+        }
+    }
+}
+
+/// Content Credentials (Beta): Document Settings, on the History & Content Credentials page (#16838).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContentCredentials {
+    /// Which documents carry Content Credentials: with `all`, a new document starts with them on.
+    pub document: CredentialsDocuments,
+    /// "Enable collecting attribution and history data: Ask when opening", offered with `none` only.
+    pub ask_when_opening: bool,
+}
+
+impl Default for ContentCredentials {
+    fn default() -> Self {
+        Self { document: CredentialsDocuments::None, ask_when_opening: true }
     }
 }
 
@@ -1074,6 +1108,8 @@ pub struct FileHandling {
     pub exr_aces_cg: bool,
     pub ask_before_saving_layered_tiff: bool,
     pub maximize_psd_compatibility: Ask,
+    /// Write PSD/PSB channels uncompressed: a bigger file, a faster save.
+    pub disable_psd_compression: bool,
     /// A `.pcraft` save also writes the flattened document at its canvas size as
     /// `composite/full.png`. Off by default.
     pub pcraft_full_composite: bool,
@@ -1133,6 +1169,7 @@ impl Default for FileHandling {
             exr_aces_cg: false,
             ask_before_saving_layered_tiff: true,
             maximize_psd_compatibility: Ask::Ask,
+            disable_psd_compression: false,
             pcraft_full_composite: false,
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
@@ -1793,7 +1830,7 @@ impl Default for TypePrefs {
             show_font_names_in_english: false,
             use_esc_to_commit: true,
             text_engine: TextEngine::WorldReady,
-            font_preview: FontPreview::Medium,
+            font_preview: FontPreview::Large,
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
@@ -1849,6 +1886,12 @@ pub struct RawDefaults {
     pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
+    /// The rendering intent of the conversion to a CMYK [`Self::color_space`]; the other spaces
+    /// convert Relative Colorimetric whatever it holds (#17772).
+    pub intent: RawIntent,
+    /// Simulate Paper & Ink for a CMYK [`Self::color_space`]. It is stored only: the conversion
+    /// is the same with it on or off (#17772).
+    pub simulate_paper_ink: bool,
     /// The resolution a developed raw opens at, in the selected unit: a whole number within [`Self::RESOLUTION`].
     /// A saved value outside it loads as the nearest one, a saved fraction rounded (#17773).
     #[serde(deserialize_with = "raw_resolution")]
@@ -1859,25 +1902,97 @@ pub struct RawDefaults {
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
+    /// The starting adjustments for a raw without its own settings.
+    #[serde(default)]
+    pub opening_default: RawOpeningDefault,
+    #[serde(default)]
+    pub override_opening_by_camera: bool,
+    #[serde(default)]
+    pub camera_opening_defaults: Vec<RawCameraDefault>,
+    #[serde(default)]
+    pub develop_presets: Vec<RawDevelopPreset>,
     /// Opening a raw file interactively shows the Camera Raw dialog first (Open / Cancel), as
     /// Photoshop does; off develops it with the defaults straight away. Automation opens never
     /// show the dialog.
     pub open_in_camera_raw: bool,
     /// The demosaic method raws are developed with; the open-time Camera Raw dialog starts from it.
     pub demosaic: RawDemosaic,
-    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`),
-    /// as Camera Raw's "Save image settings in: Sidecar .xmp files"; the sidecar is read again
-    /// when the file is next opened. Off disables automatic writes.
+    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`).
+    /// The older preference name remains readable and writable alongside `ignore_xmp_sidecars`.
     pub write_xmp_sidecars: bool,
-    /// Ignore adjacent XMP sidecars when opening raws. Kept separate from
-    /// `write_xmp_sidecars` so older clients can continue to use that preference: setting it
-    /// selects the historical sidecar/read-only behavior and clears this flag.
+    /// Ignore adjacent XMP sidecars when opening raws and leave them alone on Open or Done.
     pub ignore_xmp_sidecars: bool,
 }
 
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Rows are kept when temporarily disabled. An absent model always uses the global choice.
+    pub fn opening_default(&self, camera: Option<&photocraft_io::raw::CameraModel>) -> &RawOpeningDefault {
+        if self.override_opening_by_camera
+            && let Some(camera) = camera
+            && let Some(row) = self.camera_opening_defaults.iter().find(|row| &row.camera == camera)
+        {
+            return &row.default;
+        }
+        &self.opening_default
+    }
+
+    /// A preset supplies the adjustments as saved. Auto applies to the baseline when there is no usable preset.
+    pub fn opening_adjustments(&self, exif: Option<&[u8]>) -> (photocraft_algo::camera_raw::CameraRaw, bool) {
+        self.opening_preset(exif).map_or_else(|| (Default::default(), self.apply_auto_tone), |preset| (preset.clone(), false))
+    }
+
+    /// Whether an open might need the RAW source again to apply a selected preset at the sensor stage.
+    pub fn may_apply_opening_preset(&self) -> bool {
+        !self.develop_presets.is_empty() && self.has_preset_choice()
+    }
+
+    fn has_preset_choice(&self) -> bool {
+        matches!(self.opening_default, RawOpeningDefault::Preset(_))
+            || self.override_opening_by_camera && self.camera_opening_defaults.iter().any(|row| matches!(row.default, RawOpeningDefault::Preset(_)))
+    }
+
+    /// Resolve the usable named preset for this RAW, if it has one.
+    pub fn opening_preset(&self, exif: Option<&[u8]>) -> Option<&photocraft_algo::camera_raw::CameraRaw> {
+        let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
+        let RawOpeningDefault::Preset(name) = self.opening_default(camera.as_ref()) else { return None };
+        let preset = self.develop_presets.iter().find(|preset| &preset.name == name)?;
+        preset.settings.validate_changes(&Default::default()).ok()?;
+        // Sensor redevelopment rejects exposure outside this range. Fall back before starting it.
+        if !(-10.0..=10.0).contains(&preset.settings.exposure) {
+            return None;
+        }
+        Some(&preset.settings)
+    }
+
+    /// Report a stale preference separately from a deliberate Factory or Camera choice.
+    pub fn opening_preset_warning(&self, exif: Option<&[u8]>) -> Option<&'static str> {
+        if !self.has_preset_choice() {
+            return None;
+        }
+        let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
+        (matches!(self.opening_default(camera.as_ref()), RawOpeningDefault::Preset(_)) && self.opening_preset(exif).is_none())
+            .then_some("The selected RAW Develop preset is missing or invalid and could not be applied.")
+    }
+
+    /// Pass just the camera-matching policy to the decoder, which also applies it to path-based opens.
+    pub fn camera_matching(&self) -> Option<std::sync::Arc<photocraft_io::raw::CameraMatching>> {
+        let global = self.opening_default == RawOpeningDefault::Camera;
+        let cameras = if self.override_opening_by_camera {
+            self.camera_opening_defaults.iter().map(|row| (row.camera.clone(), row.default == RawOpeningDefault::Camera)).collect()
+        } else {
+            Vec::new()
+        };
+        (global || cameras.iter().any(|(_, enabled)| *enabled)).then(|| std::sync::Arc::new(photocraft_io::raw::CameraMatching { global, cameras }))
+    }
+
+    /// Apply one sidecar policy through both the current and legacy preference keys.
+    pub(super) fn set_ignore_sidecars(&mut self, ignore: bool) {
+        self.ignore_xmp_sidecars = ignore;
+        self.write_xmp_sidecars = !ignore;
+    }
 
     /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
     pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {
@@ -1920,11 +2035,13 @@ pub enum RawColorSpace {
     DisplayP3,
     Rec2020,
     Lab,
+    /// The built-in Coated CMYK profile (`coated-cmyk`).
+    CoatedCmyk,
     Installed(String),
 }
 
 impl RawColorSpace {
-    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab"];
+    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab", "coatedCmyk"];
 
     const INSTALLED_PREFIX: &str = "installed:";
 
@@ -1936,6 +2053,7 @@ impl RawColorSpace {
             "displayP3" => Self::DisplayP3,
             "rec2020" => Self::Rec2020,
             "lab" => Self::Lab,
+            "coatedCmyk" => Self::CoatedCmyk,
             path => Self::Installed(path.strip_prefix(Self::INSTALLED_PREFIX).filter(|p| !p.is_empty())?.to_owned()),
         })
     }
@@ -1948,6 +2066,7 @@ impl RawColorSpace {
             Self::DisplayP3 => "displayP3".into(),
             Self::Rec2020 => "rec2020".into(),
             Self::Lab => "lab".into(),
+            Self::CoatedCmyk => "coatedCmyk".into(),
             Self::Installed(path) => format!("{}{path}", Self::INSTALLED_PREFIX).into(),
         }
     }
@@ -1961,13 +2080,34 @@ impl RawColorSpace {
             Self::DisplayP3 => "display-p3",
             Self::Rec2020 => "rec2020",
             Self::Lab => "lab-d50",
+            Self::CoatedCmyk => "coated-cmyk",
             Self::Installed(path) => path,
         }
     }
 
     /// The same eligible installed RGB destinations as Convert to Profile.
     pub fn installed_rgb() -> Vec<crate::installed_profiles::InstalledProfile> {
-        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == craft_cms::ColorSpace::Rgb && p.is_destination()).collect()
+        Self::installed_of(craft_cms::ColorSpace::Rgb)
+    }
+
+    /// The same eligible installed CMYK destinations as Convert to Profile (#17772).
+    pub fn installed_cmyk() -> Vec<crate::installed_profiles::InstalledProfile> {
+        Self::installed_of(craft_cms::ColorSpace::Cmyk)
+    }
+
+    fn installed_of(space: craft_cms::ColorSpace) -> Vec<crate::installed_profiles::InstalledProfile> {
+        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == space && p.is_destination()).collect()
+    }
+
+    /// Whether a raw opens as a CMYK document in this space, so Intent and Simulate Paper & Ink
+    /// apply (#17772). A saved installed profile that is no longer installed is not CMYK: the
+    /// raw opens in the factory RGB space then.
+    pub fn is_cmyk(&self) -> bool {
+        match self {
+            Self::CoatedCmyk => true,
+            Self::Installed(path) => Self::installed_cmyk().iter().any(|profile| &profile.path == path),
+            _ => false,
+        }
     }
 }
 
@@ -1995,6 +2135,41 @@ impl RawSharpen {
             RawSharpen::Glossy => Some((40.0, 1.0)),
         }
     }
+
+    /// Unsharp-mask `(amount, radius)` for output sharpening of this medium at `level` and
+    /// `resolution_ppi` (pixels per inch), or `None` when sharpening is off (#28746).
+    ///
+    /// Screen sharpening uses a fixed radius (~2 px reach to each side of an edge) independent of
+    /// resolution. Glossy and Matte paper sharpening use a wider radius (~5 px reach at 300 ppi)
+    /// that scales with resolution.
+    pub fn output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32) -> Option<(f32, f32)> {
+        let ppi = if resolution_ppi.is_finite() && resolution_ppi > 0.0 { resolution_ppi } else { 300.0 };
+        let paper_radius = (1.9 * (ppi / 300.0).powf(0.75)).clamp(0.1, 1000.0);
+        let (amount, radius) = match (self, level) {
+            (RawSharpen::None, _) => return None,
+            (RawSharpen::Screen, RawSharpenAmount::Low) => (25.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::Standard) => (45.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::High) => (86.0, 0.85),
+            (RawSharpen::Glossy, RawSharpenAmount::Low) => (42.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::Standard) => (80.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::High) => (155.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Low) => (48.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Standard) => (92.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::High) => (178.0, paper_radius),
+        };
+        Some((amount, radius))
+    }
+
+    /// Applies output sharpening to the active document in `session` after development and any
+    /// resize (#28746). Returns `Ok(true)` if sharpening ran, or `Ok(false)` when `self` is
+    /// `RawSharpen::None`.
+    pub fn apply_output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32, session: &mut Session) -> Result<bool> {
+        let Some((amount, radius)) = self.output_sharpening(level, resolution_ppi) else {
+            return Ok(false);
+        };
+        session.execute("filter.sharpen.unsharpMask", json!({"amount": amount, "radius": radius, "threshold": 0.0}))?;
+        Ok(true)
+    }
 }
 
 impl RawDemosaic {
@@ -2013,12 +2188,18 @@ impl Default for RawDefaults {
         Self {
             color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
+            intent: RawIntent::Relative,
+            simulate_paper_ink: false,
             resolution: 300,
             resolution_unit: RawResolutionUnit::default(),
             sharpen_for: RawSharpen::None,
             sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
             apply_auto_tone: false,
+            opening_default: RawOpeningDefault::default(),
+            override_opening_by_camera: false,
+            camera_opening_defaults: Vec::new(),
+            develop_presets: Vec::new(),
             open_in_camera_raw: true,
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
@@ -2027,6 +2208,52 @@ impl Default for RawDefaults {
             workflow_presets: Vec::new(),
         }
     }
+}
+
+/// The global choice or one camera model's override. Preset names are local to the user's library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RawOpeningDefault {
+    #[default]
+    Factory,
+    Camera,
+    Preset(String),
+}
+
+impl Serialize for RawOpeningDefault {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Factory => serializer.serialize_str("factory"),
+            Self::Camera => serializer.serialize_str("camera"),
+            Self::Preset(name) => serializer.collect_str(&format_args!("preset:{name}")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RawOpeningDefault {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "factory" => Ok(Self::Factory),
+            "camera" => Ok(Self::Camera),
+            other => other
+                .strip_prefix("preset:")
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| Self::Preset(name.to_owned()))
+                .ok_or_else(|| serde::de::Error::custom("unknown RAW opening default")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCameraDefault {
+    pub camera: photocraft_io::raw::CameraModel,
+    pub default: RawOpeningDefault,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawDevelopPreset {
+    pub name: String,
+    pub settings: photocraft_algo::camera_raw::CameraRaw,
 }
 
 /// A named RAW Defaults workflow preset: the space, depth, resolution, sharpening and Smart Object settings a raw
@@ -2598,6 +2825,10 @@ pub struct Preferences {
     /// The framework's workspace set (the saved workspaces, the one in use, the lock). JSON owned
     /// by the shell.
     pub workspace_set: Value,
+    /// The built-in workspaces the user deleted, by id: `true` until Restore Default Workspaces. One key per workspace
+    /// so saves of two running instances merge workspace by workspace.
+    #[serde(default)]
+    pub deleted_workspaces: BTreeMap<String, bool>,
     /// PhotoCraft's own state kept with each saved workspace, by workspace name. JSON owned by the
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
@@ -2608,6 +2839,9 @@ pub struct Preferences {
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,
+    /// View › Compare with Original: how it shows the opened image and whether its Zoom tool or its Hand was in use,
+    /// kept for the next use. JSON owned by the shell; null before the first change.
+    pub compare_view: Value,
     /// The Actions panel's set folders by name: `true` collapsed, `false` opened. Kept across restarts,
     /// one key per set so saves of two running instances merge set by set.
     pub collapsed_action_sets: BTreeMap<String, bool>,
@@ -2833,6 +3067,7 @@ impl Preferences {
             *self = Self {
                 workspaces: std::mem::take(&mut self.workspaces),
                 workspace_set: std::mem::take(&mut self.workspace_set),
+                deleted_workspaces: std::mem::take(&mut self.deleted_workspaces),
                 workspace_extras: std::mem::take(&mut self.workspace_extras),
                 ..Self::default()
             };
@@ -3041,6 +3276,10 @@ impl Session {
 }
 
 #[cfg(test)]
+#[path = "prefs/history_log_default_tests.rs"]
+mod history_log_default_tests;
+
+#[cfg(test)]
 #[path = "prefs/artboard_guides_prefs_tests.rs"]
 mod artboard_guides_prefs_tests;
 
@@ -3064,6 +3303,9 @@ mod raw_defaults_resolution_tests;
 #[path = "prefs/raw_defaults_space_default_tests.rs"]
 mod raw_defaults_space_default_tests;
 
+#[cfg(test)]
+#[path = "prefs/content_credentials_document_tests.rs"]
+mod content_credentials_document_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;

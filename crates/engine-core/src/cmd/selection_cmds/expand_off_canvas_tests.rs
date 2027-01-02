@@ -232,6 +232,7 @@ fn a_separate_off_canvas_component_does_not_grow_into_the_canvas() {
 
 /// The reference bounds for a selection that already reaches past the canvas: a 10 px Expand only
 /// changes the outside part when the option is on; option off keeps the canvas-clipped result.
+/// Contract and Feather follow an outline crossing the canvas past it instead (#26970).
 #[test]
 fn border_smooth_contract_and_feather_keep_their_canvas_results() {
     let points = json!([[-50, 100], [200, 100], [200, 200], [-50, 200]]);
@@ -240,7 +241,11 @@ fn border_smooth_contract_and_feather_keep_their_canvas_results() {
         run(&mut s, "select.lasso", json!({"points": points, "polygonal": true}));
         run(&mut s, &format!("select.modify.{op}"), json!({"radius": 4, "applyAtCanvasBounds": true}));
         let b = bounds(&s);
-        assert!(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= WIDTH as i32 && b.y1 <= HEIGHT as i32, "{op}: stays canvas-clipped: {b:?}");
+        if matches!(op, "contract" | "feather") {
+            assert!(b.x0 < 0, "{op}: keeps the part past the canvas: {b:?}");
+        } else {
+            assert!(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= WIDTH as i32 && b.y1 <= HEIGHT as i32, "{op}: stays canvas-clipped: {b:?}");
+        }
     }
 }
 

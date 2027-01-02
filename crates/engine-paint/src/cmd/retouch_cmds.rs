@@ -17,7 +17,7 @@ use photocraft_algo::retouch::{ToneRange, dodge_burn, local_sharpen, sponge};
 use photocraft_color::{BlendMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
-use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke, restore_coverage};
+use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke_at_press, restore_coverage};
 use photocraft_paint::{BrushSettings, Stroke, StrokePoint};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use rayon::prelude::*;
@@ -112,6 +112,11 @@ pub(crate) fn reject_huge_stroke(cmd: &str, stroke: &Stroke) -> Result<()> {
 /// working copy is read. [`reject_huge_stroke`] only sees the input points.
 pub(crate) fn reject_huge_extent(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
     reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area(stroke, halo), max)
+}
+
+/// [`reject_huge_extent`] for the dabs `apply_dab_stroke_at_press` lays.
+pub(crate) fn reject_huge_extent_at_press(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
+    reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area_at_press(stroke, halo), max)
 }
 
 /// Refuse a rendered extent of `area` pixels above `max`.
@@ -555,7 +560,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true,"altSwap":bool=false (a stroke the Burn tool swapped to with Alt held; with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
+                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true (no effect in 32-bit RGB documents),"altSwap":bool=false (a stroke the Burn tool swapped to with Alt held; with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
             ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.dodge"),

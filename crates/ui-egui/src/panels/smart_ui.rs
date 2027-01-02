@@ -98,8 +98,8 @@ pub(crate) fn deselect(picks: &mut FilterPicks, doc: photocraft_doc::DocId) {
     picks.remove(&doc);
 }
 
-/// The command for dropping the smart filters of `from` on the smart object `target`: they move
-/// there, or with ⌥ held on release are copied (Photoshop).
+/// The command for dropping the smart filters of `from` on `target`, a smart object or a layer the
+/// command converts to one: they move there, or with ⌥ held on release are copied (Photoshop).
 pub(crate) fn drop_action(from: u64, filter: Option<usize>, target: LayerId, copy: bool) -> (String, Value) {
     let mut payload = json!({"from": from, "to": target.0, "copy": copy});
     if let (Some(i), Some(o)) = (filter, payload.as_object_mut()) {
@@ -142,10 +142,24 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Why a smart filter on `layer` can't be edited: the layer or a group around it has Lock All, which refuses
+/// `layer.smartFilter.setParams` (#31333). Every opener of a filter's editor asks it first.
+pub(crate) fn locked_refusal(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<String> {
+    app.session
+        .active()
+        .is_some_and(|st| st.doc.effective_locks(layer).all)
+        .then(|| tl!("The smart filter can't be edited because the layer or its group is locked.").into())
+}
+
 /// Re-opens a smart filter's dialog with its recorded parameters; OK runs
 /// `layer.smartFilter.setParams` instead of adding another filter (see [`confirm_command`]).
 pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm: &SmartObject, index: usize) {
     let Some(f) = sm.smart_filters.get(index) else { return };
+    // The edit would be refused on OK: say so before the user sets anything (#31333).
+    if let Some(why) = locked_refusal(app, photocraft_doc::LayerId(layer)) {
+        crate::notices::error(app, why);
+        return;
+    }
     // Camera Raw has its own full-window dialog rather than a generic parameter form.
     if f.command == photocraft_engine::lens_cmds::RAW {
         if let Err(e) = crate::camera_raw_ui::open_smart_filter(app, ctx, photocraft_doc::LayerId(layer), index) {
@@ -284,7 +298,7 @@ mod tests {
         let (l, _) = smart(&app);
         let actions = super::filter_mask_click(&l, egui::Modifiers::NONE);
         assert_eq!(actions.last().unwrap().0, "ui.filterMaskTarget");
-        assert!(super::filter_mask_click(&l, egui::Modifiers::ALT).is_empty(), "nothing to view yet");
+        assert_eq!(super::filter_mask_click(&l, egui::Modifiers::ALT)[0].1["mask"], "filter", "the first filter already brought a mask to view");
         app.ui.filter_mask_target = Some(l.id.0);
         app.sync_views();
         assert!(app.filter_mask_targeted());

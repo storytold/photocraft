@@ -13,7 +13,7 @@ use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, Wor
 use craft::keymap::{CommandRef, Mods};
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
 use craft::ui::contract::{Bind, CommandSet as _, EnterConfirms, Entry};
-use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, HoldsOk as _, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
@@ -22,7 +22,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::shell::OptionsBarPlace;
 use craft::ui::value_drag::SliderScale;
 use photocraft_engine::color_cmds::ColorExt;
-use photocraft_engine::prefs::Preferences;
+use photocraft_engine::prefs::{DEFAULT_TOOLBAR, Preferences, ToolbarCustomization};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -71,10 +71,43 @@ pub struct Workspaces {
     /// Each workspace keeps its own in `Preferences::workspace_extras` under [`OPTIONS_BAR`].
     #[plain_data(assume = "craft-ui shell data: two flags and an optional point")]
     pub options_place: OptionsBarPlace,
+    /// The ids of the built-in workspaces the user deleted, here or in another running instance. `set` still holds them,
+    /// so their names and ids stay taken; no list offers them and they cannot be chosen until Restore Default
+    /// Workspaces. Another instance can delete the current one, which stays listed until it is left.
+    pub deleted_builtin: Vec<String>,
+}
+
+impl Workspaces {
+    /// Whether workspace `id` is deleted and not in use, so no list offers it and it cannot be chosen.
+    pub(crate) fn is_hidden(&self, id: &str) -> bool {
+        id != self.set.current && self.deleted_builtin.iter().any(|deleted| deleted == id)
+    }
+
+    /// The built-in workspaces the lists offer, in menu order: those not deleted, and the current one.
+    pub(crate) fn listed_builtin(&self) -> impl Iterator<Item = &NamedWorkspace<String>> {
+        self.set.builtin.iter().filter(|w| !self.is_hidden(&w.id))
+    }
+
+    /// The listed built-in workspaces sorted by name, as the switcher and Delete Workspace… show them.
+    fn sorted_builtin(&self) -> Vec<&NamedWorkspace<String>> {
+        let mut builtin: Vec<&NamedWorkspace<String>> = self.listed_builtin().collect();
+        builtin.sort_by_cached_key(|w| w.name.to_lowercase());
+        builtin
+    }
+
+    /// The set Delete Workspace… lists: the saved workspaces, then the built-in ones. The framework's dialog offers a
+    /// set's saved workspaces, so this copy holds both there; it is never stored.
+    fn deletable(&self) -> WorkspaceSet<String> {
+        let mut set = self.set.clone();
+        set.saved.extend(self.sorted_builtin().into_iter().cloned());
+        set.builtin.clear();
+        set
+    }
 }
 
 /// The built-in workspaces as (id, English name), in menu order (the catalog's Window › Workspace rows).
-const BUILTIN: [(&str, &str); 6] = [
+const BUILTIN: [(&str, &str); 7] = [
+    ("coreTools", "Core Tools"),
     ("essentials", "Essentials"),
     ("photography", "Photography"),
     ("painting", "Painting"),
@@ -83,8 +116,39 @@ const BUILTIN: [(&str, &str); 6] = [
     ("motion", "Motion"),
 ];
 
+/// The id of the default workspace.
+const ESSENTIALS: &str = "essentials";
+
+/// The toolbar slots of Core Tools, each a group of tools in flyout order.
+const CORE_TOOLS_TOOLBAR: &[&[&str]] = &[
+    &["Move"],
+    &["RectMarquee"],
+    &["SelectionBrush", "Lasso"],
+    &["Crop"],
+    &["ObjectSelection", "QuickSelection"],
+    &["Eyedropper"],
+    &["Remove", "SpotHealing", "Healing"],
+    &["Brush", "AdjustmentBrush"],
+    &["CloneStamp"],
+    &["Gradient"],
+    &["Dodge", "Burn"],
+    &["Pen"],
+    &["Type"],
+    &["Rectangle", "EllipseShape", "Triangle", "Polygon", "Star", "Line", "CustomShape"],
+    &["Hand"],
+    &["Zoom"],
+];
+
+/// The entry of `Preferences::workspace_extras` that holds the toolbar all workspaces without one of their own share,
+/// while a workspace with its own toolbar is in use. Saved workspaces have lowercase ids, so none has this one.
+const SHARED_TOOLBAR: &str = "sharedToolbar";
+
+/// The key of a workspace's extras that holds its toolbar: the captured one of a saved workspace, or the one a
+/// built-in workspace with its own toolbar was left with.
+const TOOLBAR_KEY: &str = "toolbar";
+
 /// The preference keys a workspace can capture beside its layout.
-const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
+const EXTRAS: [&str; 3] = ["shortcuts", "menus", TOOLBAR_KEY];
 
 /// The key of a workspace's extras that holds its options bar's place. Every workspace keeps it, whatever it captures.
 const OPTIONS_BAR: &str = "optionsBar";
@@ -97,6 +161,9 @@ const OPTIONS_BAR_SHOWN: &str = "optionsBarShown";
 const FLOAT_OPTIONS_BAR: &str = "window.optionsBar.float";
 const DOCK_OPTIONS_BAR: &str = "window.optionsBar.dock";
 
+/// Preferences › Workspace › Restore Default Workspaces: lists every deleted built-in workspace again.
+pub(crate) const RESTORE_DEFAULTS: &str = "workspace.restoreDefaults";
+
 /// The dialog keys of the shell's parameter dialogs: the ids of the commands they answer.
 const CUSTOM_PAR: &str = "view.pixelAspectRatio.custom";
 const DELETE_PAR: &str = "view.pixelAspectRatio.delete";
@@ -105,8 +172,18 @@ const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
 /// View › Pixel Aspect Ratio › Reset Pixel Aspect Ratios…: a prompt, not a parameter dialog.
 const RESET_PAR: &str = "view.pixelAspectRatio.reset";
 
-const IDS: [&str; 9] =
-    ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, RESET_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
+const IDS: [&str; 10] = [
+    "window.panel.modifierKeys",
+    "window.workspace.select",
+    CUSTOM_PAR,
+    DELETE_PAR,
+    RESET_PAR,
+    EXTRAS_OPTIONS,
+    PREVIEW32,
+    FLOAT_OPTIONS_BAR,
+    DOCK_OPTIONS_BAR,
+    RESTORE_DEFAULTS,
+];
 
 /// View › Pixel Aspect Ratio items of saved custom ratios: `view.pixelAspectRatio.saved.<name>`.
 /// An entry whose name another saved ratio had when it was saved has `<name>:<ratio>` there ([`CustomPar::id`]).
@@ -123,17 +200,35 @@ fn saved_par_name(id: &str) -> Option<&str> {
     id.strip_prefix(SAVED_PAR)
 }
 
+/// The listed factory entry that has the submenu's check: the one chosen, else the one for the factor in use.
+pub(crate) fn factory_par_in_use(app: &PhotocraftApp) -> Option<&'static str> {
+    let active = &app.ui.view.pixel_aspect;
+    let mut listed = crate::view_cmds::FACTORY_PIXEL_ASPECTS.to_vec();
+    listed.retain(|(id, _)| !app.ui.shell.deleted_pars.iter().any(|d| d == id));
+    let chosen = listed.iter().find(|(id, _)| id == active).map(|&(id, _)| id);
+    chosen.or_else(|| par_for_factor(&listed, crate::view_cmds::pixel_aspect_ratio(active)))
+}
+
+/// The first of `listed`, as (id, factor), whose label shows exactly `factor`, else the first that has it. So 0.91 is
+/// D1/DV NTSC (0.91), also when that entry's own factor has more decimals.
+pub(crate) fn par_for_factor<'a>(listed: &[(&'a str, f32)], factor: f32) -> Option<&'a str> {
+    let shown = listed.iter().find(|&&(_, own)| short_factor(own).parse() == Ok(factor));
+    shown.or_else(|| listed.iter().find(|&&(_, own)| own == factor)).map(|&(id, _)| id)
+}
+
 /// The check mark of a menu id of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
         "window.panel.modifierKeys" => Some(panel_docking::window_menu_checked(app, "modifierKeys")),
-        // Custom… takes the check while the ratio in use is none of the listed entries: a ratio not saved, or one
-        // deleted while in use.
+        // Custom… takes the check while the ratio in use is none of the listed entries, a ratio not saved or one deleted
+        // while in use, and no listed factory entry is for its factor.
         CUSTOM_PAR => {
             let active = &app.ui.view.pixel_aspect;
-            Some(!pixel_aspect_entries(app).iter().any(|entry| entry.view_id == *active))
+            Some(factory_par_in_use(app).is_none() && !pixel_aspect_entries(app).iter().any(|entry| entry.view_id == *active))
         }
+        // One entry has the check, and a factory entry comes before the saved ones (#32409).
+        i if saved_par_name(i).is_some() && factory_par_in_use(app).is_some() => Some(false),
         _ => saved_par_name(id).map(|name| {
             let active = &app.ui.view.pixel_aspect;
             app.ui.shell.custom_pars.iter().any(|c| c.key() == name && custom_view_id(c) == *active)
@@ -155,8 +250,13 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     })
 }
 
-fn refused(error: WorkspaceError) -> String {
-    format!("{error:?}")
+/// Why the workspace set refused. The refusals of a new workspace's `name` are in the interface language.
+fn refused(error: WorkspaceError, name: &str) -> String {
+    match error {
+        WorkspaceError::EmptyName => tl!("Enter a name for the workspace.").to_owned(),
+        WorkspaceError::NameTaken => crate::i18n::fmt(tl!("The name \"{name}\" belongs to a built-in workspace. Choose another name."), &[("name", name)]),
+        error => format!("{error:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -175,16 +275,84 @@ fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
 
 pub fn load(app: &mut PhotocraftApp) {
     restore_pars(app);
+    let moved = load_set(app);
+    read_deleted(app);
+    // Only now: `store` writes the deleted list too, so it has to hold the one just read.
+    if moved {
+        store(app);
+    }
+}
+
+/// Takes the deleted built-in workspaces from the preferences into the live list; ids of no built-in are left out.
+fn read_deleted(app: &mut PhotocraftApp) {
+    let set = &app.workspaces.set;
+    let stored = &app.session.prefs().deleted_workspaces;
+    let deleted: Vec<String> = set.builtin.iter().filter(|w| stored.get(&w.id) == Some(&true)).map(|w| w.id.clone()).collect();
+    if app.workspaces.deleted_builtin != deleted {
+        app.workspaces.deleted_builtin = deleted;
+    }
+    forget_deleted(app);
+}
+
+/// After the settings store merged another instance's save, makes what that instance deleted the live list, so the menus
+/// stop offering it and the next `store` does not write the old list over the merged one. The current workspace can be
+/// among them: it stays in use until it is left. The other instance dropped what was kept of its options bar, so the
+/// live one is written again: a restart or a restore before it is left finds it as it is.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn adopt_deleted(app: &mut PhotocraftApp) {
+    read_deleted(app);
+    let current = app.workspaces.set.current.clone();
+    if app.workspaces.deleted_builtin.contains(&current) {
+        let place = serde_json::to_value(app.workspaces.options_place).unwrap_or_default();
+        set_extra(app, current.clone(), OPTIONS_BAR, place);
+        keep_options_shown(app, current);
+    }
+}
+
+/// Drops the changed layout of each deleted built-in workspace and what is kept for it, so that it comes back as it
+/// was built. The current one keeps them until it is left: the [`store`] after that drops them. The stored set can hold
+/// what another instance saved, so only these layouts are taken out of it.
+fn forget_deleted(app: &mut PhotocraftApp) {
+    let workspaces = &app.workspaces;
+    let hidden: Vec<String> = workspaces.deleted_builtin.iter().filter(|id| workspaces.is_hidden(id)).cloned().collect();
+    for id in &hidden {
+        let set = &app.workspaces.set;
+        if set.edited.contains_key(id) || set.overrides.contains_key(id) {
+            app.workspaces.set.edited.remove(id);
+            app.workspaces.set.overrides.remove(id);
+        }
+    }
+    if hidden.iter().any(|id| app.session.prefs().workspace_extras.contains_key(id)) {
+        app.session.prefs.edit(|p| p.workspace_extras.retain(|id, _| !hidden.contains(id)));
+    }
+    let layouts = ["edited", "overrides"];
+    let stored = &app.session.prefs().workspace_set;
+    if hidden.iter().any(|id| layouts.iter().any(|key| stored.get(key).and_then(|kept| kept.get(id)).is_some())) {
+        app.session.prefs.edit(|p| {
+            for key in layouts {
+                if let Some(kept) = p.workspace_set.get_mut(key).and_then(Value::as_object_mut) {
+                    kept.retain(|id, _| !hidden.contains(id));
+                }
+            }
+        });
+    }
+}
+
+/// Builds `app.workspaces` without its deleted list. True when saves of the earlier format moved into the set or a saved
+/// workspace was renamed, which [`load`] then stores.
+fn load_set(app: &mut PhotocraftApp) -> bool {
     let prefs = app.session.prefs();
     let mut set = WorkspaceSet::new(builtin_workspaces());
+    // A new set starts on its first workspace, which is not the default one.
+    ESSENTIALS.clone_into(&mut set.current);
     if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
         let options_place = options_place_of(prefs, &set.current);
-        *app.workspaces = Workspaces { set, options_place };
-        return;
+        *app.workspaces = Workspaces { set, options_place, ..Default::default() };
+        return false;
     }
     let prefs = prefs.clone();
     let stored = (!prefs.workspace_set.is_null()).then(|| serde_json::from_value::<WorkspaceSet<String>>(prefs.workspace_set.clone()).ok()).flatten();
-    match stored {
+    let moved = match stored {
         Some(stored) => {
             set.saved = stored.saved;
             set.locked = stored.locked;
@@ -192,18 +360,135 @@ pub fn load(app: &mut PhotocraftApp) {
             if set.find(&stored.current).is_some() {
                 set.current = stored.current;
             }
+            // A workspace saved before a built-in took its name keeps its id, captures and place as current.
+            let renamed = rename_taken_saved(&mut set);
             let options_place = options_place_of(&prefs, &set.current);
-            *app.workspaces = Workspaces { set, options_place };
+            *app.workspaces = Workspaces { set, options_place, ..Default::default() };
+            renamed
         }
         None => {
             let moved = migrate(app, &prefs, &mut set);
             let options_place = options_place_of(app.session.prefs(), &set.current);
-            *app.workspaces = Workspaces { set, options_place };
-            if moved {
-                store(app);
-            }
+            *app.workspaces = Workspaces { set, options_place, ..Default::default() };
+            moved
         }
+    };
+    let shared = app.session.prefs().toolbar != ToolbarCustomization::default();
+    restore_own_toolbar(app, shared);
+    moved
+}
+
+/// Whether a built-in workspace has `name` as its name, title or id, in any case; the names the framework refuses to save.
+fn builtin_name(set: &WorkspaceSet<String>, name: &str) -> bool {
+    let same = |other: &str| other.to_lowercase() == name.trim().to_lowercase();
+    set.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id))
+}
+
+/// Whether `name` is a built-in's, a saved workspace other than `except` has it, or it is one of `reserved`, the names
+/// of workspaces not yet in the set.
+fn name_taken(set: &WorkspaceSet<String>, name: &str, except: &str, reserved: &[&str]) -> bool {
+    let same = |other: &str| other.trim().to_lowercase() == name.trim().to_lowercase();
+    builtin_name(set, name) || set.saved.iter().any(|w| w.id != except && same(&w.name)) || reserved.iter().any(|other| same(other))
+}
+
+/// `name` when it is free for a workspace saved under `except`, else `name (2)`, `name (3)`, and so on. `reserved`
+/// holds the names of workspaces still to be added to the set, which a new name must not take either.
+fn free_saved_name(set: &WorkspaceSet<String>, name: &str, except: &str, reserved: &[&str]) -> String {
+    let mut candidate = name.to_owned();
+    let mut n = 2_u32;
+    while name_taken(set, &candidate, except, reserved) {
+        candidate = format!("{name} ({n})");
+        n += 1;
     }
+    candidate
+}
+
+/// Gives each saved workspace whose name a built-in has taken a free one; true when one was renamed. The framework
+/// refuses to save over or select by a built-in's name, so the saved one would be out of reach by name.
+fn rename_taken_saved(set: &mut WorkspaceSet<String>) -> bool {
+    let mut renamed = false;
+    for i in 0..set.saved.len() {
+        let (id, name) = (set.saved[i].id.clone(), set.saved[i].name.clone());
+        if !builtin_name(set, &name) {
+            continue;
+        }
+        let free = free_saved_name(set, name.trim(), &id, &[]);
+        set.saved[i].name = free;
+        renamed = true;
+    }
+    renamed
+}
+
+/// The toolbar kept for workspace `id`; `None` when nothing is kept or it does not read.
+fn kept_toolbar(prefs: &Preferences, id: &str) -> Option<ToolbarCustomization> {
+    let kept = prefs.workspace_extras.get(id)?.get(TOOLBAR_KEY)?;
+    serde_json::from_value(kept.clone()).ok()
+}
+
+/// Shows the toolbar of the current workspace when it has one of its own and the live one is not it. Every save keeps
+/// the two in step ([`sync_own_toolbar`]), so another live toolbar came from elsewhere: the default one from Reset
+/// Preferences On Quit, any other from another window or an earlier build in a workspace that uses the shared toolbar.
+/// `shared` says that the live one is such a shared toolbar; it then waits under [`SHARED_TOOLBAR`]. A workspace with
+/// nothing kept (saved by a build that did not keep it) gets its own toolbar in place of the default one.
+fn restore_own_toolbar(app: &mut PhotocraftApp, shared: bool) {
+    let id = app.workspaces.set.current.clone();
+    let Some(own) = own_toolbar(&id) else { return };
+    let prefs = app.session.prefs();
+    match kept_toolbar(prefs, &id) {
+        Some(kept) if kept != prefs.toolbar => app.session.prefs.edit(|p| {
+            let live = std::mem::replace(&mut p.toolbar, kept);
+            if shared || !p.workspace_extras.contains_key(SHARED_TOOLBAR) {
+                p.workspace_extras.insert(SHARED_TOOLBAR.to_owned(), serde_json::to_value(live).unwrap_or_default());
+            }
+        }),
+        None if prefs.toolbar == ToolbarCustomization::default() => app.session.prefs.edit(|p| p.toolbar = own),
+        _ => {}
+    }
+}
+
+/// Puts the toolbars right after a save merged another window's preferences, which can be in another workspace: this
+/// window stays in its own, so the merged live toolbar may belong to a workspace that is not current here. `before` is
+/// the live toolbar before the merge.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn settle_merged_toolbar(app: &mut PhotocraftApp, before: ToolbarCustomization) {
+    let current = &app.workspaces.set.current;
+    let prefs = app.session.prefs();
+    let changed = prefs.toolbar != before;
+    if own_toolbar(current).is_some() {
+        // Another window deleted this workspace and what was kept for it: it keeps its toolbar until it is left.
+        if kept_toolbar(prefs, current).is_none() {
+            let current = current.clone();
+            set_extra(app, current, TOOLBAR_KEY, serde_json::to_value(&before).unwrap_or_default());
+        }
+        restore_own_toolbar(app, changed);
+        return;
+    }
+    let foreign = changed && BUILTIN.iter().any(|(id, _)| own_toolbar(id).is_some() && kept_toolbar(prefs, id).as_ref() == Some(&prefs.toolbar));
+    // A workspace that captured its toolbar leaves the shared one waiting; any other shows it.
+    let shows_shared = !app.workspaces.set.find(current).is_some_and(|w| w.keeps.toolbar);
+    let waiting = shows_shared && prefs.workspace_extras.contains_key(SHARED_TOOLBAR);
+    if !foreign && !waiting {
+        return;
+    }
+    app.session.prefs.edit(|p| {
+        let shared = if waiting { p.workspace_extras.remove(SHARED_TOOLBAR) } else { None };
+        if foreign {
+            p.toolbar = shared.and_then(|value| serde_json::from_value(value).ok()).unwrap_or(before);
+        }
+    });
+}
+
+/// Keeps the toolbar of the current workspace in step with the live one while the workspace has a toolbar of its own,
+/// so that [`restore_own_toolbar`] can tell a toolbar from elsewhere from one the user chose. Runs every frame
+/// before the preferences are saved, and in each immediate save, the one at exit included, which comes before Reset
+/// Preferences On Quit takes the toolbar away.
+pub(crate) fn sync_own_toolbar(app: &mut PhotocraftApp) {
+    let current = app.workspaces.set.current.clone();
+    if own_toolbar(&current).is_none() {
+        return;
+    }
+    let toolbar = serde_json::to_value(&app.session.prefs().toolbar).unwrap_or_default();
+    set_extra(app, current, TOOLBAR_KEY, toolbar);
 }
 
 /// The options bar's place workspace `id` keeps; docked at the top when it keeps none or one that does not read.
@@ -301,6 +586,7 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         return false;
     }
     let mut extras = std::collections::BTreeMap::new();
+    let mut renamed: Vec<(String, String)> = Vec::new();
     for (name, entry) in &prefs.workspaces {
         // The old entry's layout loads through the dock's own one-time move, into the live workspace and out again.
         let live = app.ui.docking.clone();
@@ -308,15 +594,31 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         let layout = std::mem::replace(&mut app.ui.docking, live);
         let has = |key: &str| entry.get(key).is_some();
         let keeps = WorkspaceKeeps::new(has("shortcuts"), has("menus"), has("toolbar"));
-        let Ok(id) = set.save(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
+        // A name a built-in has taken since is saved under a free one; the current workspace's name still finds it.
+        // The names of the entries not yet moved, and of those already moved, are kept out of reach of the new name.
+        let saved_name = if builtin_name(set, name) {
+            let others: Vec<&str> = prefs.workspaces.keys().filter(|other| *other != name).map(String::as_str).collect();
+            free_saved_name(set, name.trim(), "", &others)
+        } else {
+            name.clone()
+        };
+        let Ok(id) = set.save(&saved_name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
+        if saved_name != *name {
+            renamed.push((name.clone(), id.clone()));
+        }
         let captured: Map<String, Value> = EXTRAS.iter().filter_map(|key| entry.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
         if !captured.is_empty() {
             extras.insert(id, Value::Object(captured));
         }
     }
     set.locked = prefs.workspace_locked;
-    set.current =
-        current.and_then(|name| set.builtin.iter().chain(&set.saved).find(|w| w.name == name).map(|w| w.id.clone())).unwrap_or_else(|| BUILTIN[0].0.to_owned());
+    // A name an entry was renamed from can only have been that entry's: no built-in had it when it was saved.
+    set.current = current
+        .and_then(|name| {
+            let moved = renamed.iter().find(|(old, _)| *old == name).map(|(_, id)| id.clone());
+            moved.or_else(|| set.builtin.iter().chain(&set.saved).find(|w| w.name == name).map(|w| w.id.clone()))
+        })
+        .unwrap_or_else(|| ESSENTIALS.to_owned());
     app.session.prefs.edit(|p| {
         p.workspace_extras.extend(extras);
         p.workspaces.clear();
@@ -325,12 +627,18 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
     true
 }
 
-/// Writes the set to the preferences. The one writer of `Preferences::workspace_set`: every change of the set ends
-/// here.
+/// Writes the set and the deleted built-in workspaces to the preferences: every change of either ends here. Besides it,
+/// only [`forget_deleted`] takes layouts out of the stored set, and [`restore_defaults`] clears the stored deletions.
 fn store(app: &mut PhotocraftApp) {
+    forget_deleted(app);
     let value = serde_json::to_value(&app.workspaces.set).unwrap_or_default();
+    let ids: Vec<String> = app.workspaces.set.builtin.iter().map(|w| w.id.clone()).collect();
+    let deleted = app.workspaces.deleted_builtin.clone();
     app.session.prefs.edit(|p| {
         p.workspace_set = value;
+        // Ids of no built-in stay: a newer version sharing these settings can have more of them.
+        p.deleted_workspaces.retain(|id, _| !ids.contains(id));
+        p.deleted_workspaces.extend(deleted.into_iter().map(|id| (id, true)));
     });
 }
 
@@ -374,20 +682,71 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     });
 }
 
+/// The toolbar the built-in workspace `id` brings along: its slots, and every other tool in Extra Tools, grouped as in
+/// the default toolbar. `None` for a workspace that uses the shared toolbar or captured one.
+fn own_toolbar(id: &str) -> Option<ToolbarCustomization> {
+    let slots = match id {
+        "coreTools" => CORE_TOOLS_TOOLBAR,
+        _ => return None,
+    };
+    let names = |tools: &[&str]| -> Vec<String> { tools.iter().map(|tool| (*tool).to_owned()).collect() };
+    let extras = DEFAULT_TOOLBAR.iter().map(|group| group.iter().copied().filter(|tool| !slots.iter().any(|slot| slot.contains(tool))).collect::<Vec<_>>());
+    Some(ToolbarCustomization {
+        toolbar: Some(slots.iter().map(|slot| names(slot)).collect()),
+        extras: Some(extras.filter(|group| !group.is_empty()).map(|group| names(&group)).collect()),
+        ..ToolbarCustomization::default()
+    })
+}
+
+/// Switches the toolbar from workspace `left` to workspace `id`, which is current now. A built-in workspace with its
+/// own toolbar shows it as it was left; the shared toolbar waits under [`SHARED_TOOLBAR`] and comes back with the next
+/// workspace that neither has nor captured a toolbar. A captured one is [`restore_extras`]' part.
+fn switch_toolbar(app: &mut PhotocraftApp, left: &str, id: &str) {
+    if left == id {
+        return;
+    }
+    let leaves_own = own_toolbar(left).is_some();
+    if leaves_own {
+        let toolbar = serde_json::to_value(&app.session.prefs().toolbar).unwrap_or_default();
+        set_extra(app, left.to_owned(), TOOLBAR_KEY, toolbar);
+    }
+    let read = |value: &Value| serde_json::from_value::<ToolbarCustomization>(value.clone()).ok();
+    if let Some(own) = own_toolbar(id) {
+        let stored = app.session.prefs().workspace_extras.get(id).and_then(|extras| extras.get(TOOLBAR_KEY)).and_then(read);
+        app.session.prefs.edit(|p| {
+            let shared = std::mem::replace(&mut p.toolbar, stored.unwrap_or(own));
+            // A toolbar waiting already is the shared one: the live one came from a captured workspace.
+            if !leaves_own && !p.workspace_extras.contains_key(SHARED_TOOLBAR) {
+                p.workspace_extras.insert(SHARED_TOOLBAR.to_owned(), serde_json::to_value(shared).unwrap_or_default());
+            }
+        });
+    } else if !app.workspaces.set.find(id).is_some_and(|w| w.keeps.toolbar) && app.session.prefs().workspace_extras.contains_key(SHARED_TOOLBAR) {
+        app.session.prefs.edit(|p| {
+            if let Some(shared) = p.workspace_extras.remove(SHARED_TOOLBAR) {
+                p.toolbar = read(&shared).unwrap_or_default();
+            }
+        });
+    }
+}
+
 /// Makes workspace `id` current: its layout replaces the live one, its captured extras are restored, the dock's
 /// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
 /// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
+    if app.workspaces.is_hidden(id) {
+        return Err(tl!("This workspace was deleted. Restore Default Workspaces in Preferences › Workspace brings it back.").to_owned());
+    }
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
     let left = app.workspaces.set.current.clone();
     let before = app.ui.docking.clone();
-    app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+    app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(|error| refused(error, id))?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
+    switch_toolbar(app, &left, id);
     panel_docking::keep_layers_name(app, before);
     restore_extras(app, id);
     // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
@@ -413,11 +772,19 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
     save_keeping(app, name, WorkspaceKeeps::new(false, false, false))
 }
 
+/// Reserves the names no new workspace may take although no list shows them (#29131): the Select and Mask task
+/// workspace's, in English and in the interface language. Set before each name check, since the language can change; a
+/// workspace an earlier version saved under the name still loads.
+fn reserve_names(app: &mut PhotocraftApp) {
+    app.workspaces.set.reserved = vec!["Select and Mask".to_owned(), tl!("Select and Mask").to_owned()];
+}
+
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
+    reserve_names(app);
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let left = app.workspaces.set.current.clone();
-    let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
-    keep_options_shown(app, left);
+    let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(|error| refused(error, name))?;
+    keep_options_shown(app, left.clone());
     let mut extras = captured(app.session.prefs(), keeps);
     // The new workspace takes the live options bar, its place and whether it shows, with the live layout.
     let options_place = app.workspaces.options_place;
@@ -434,31 +801,247 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
             p.workspace_extras.insert(id.clone(), Value::Object(extras));
         }
     });
+    // A workspace saved from Core Tools without its toolbar uses the shared one.
+    switch_toolbar(app, &left, &id);
     store(app);
     Ok(id)
 }
 
-/// Deletes the saved workspace named `name` (any case).
+/// Deletes the workspace named `name` (any case): a saved one, else a built-in one, which also answers to its id.
 pub fn delete(app: &mut PhotocraftApp, name: &str) -> Result<(), String> {
     let wanted = name.trim().to_lowercase();
-    let id = app
-        .workspaces
-        .set
-        .saved
-        .iter()
-        .find(|w| w.name.to_lowercase() == wanted)
-        .map(|w| w.id.clone())
-        .ok_or_else(|| format!("no saved workspace \"{name}\""))?;
+    let named = |w: &&NamedWorkspace<String>| w.name.to_lowercase() == wanted;
+    let saved = app.workspaces.set.saved.iter().find(named);
+    let found = saved.or_else(|| app.workspaces.listed_builtin().find(|w| named(w) || w.id.to_lowercase() == wanted));
+    let id = found.map(|w| w.id.clone()).ok_or_else(|| format!("no workspace \"{name}\""))?;
     delete_id(app, &id)
 }
 
+/// Deletes workspace `id` with what it captured and its changed layout. A built-in one is only taken off the lists; it
+/// comes back with its original layout.
 fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
-    app.workspaces.set.delete(id).map_err(refused)?;
+    if app.workspaces.listed_builtin().any(|w| w.id == id) {
+        if app.workspaces.set.current == id {
+            return Err(refused(WorkspaceError::CurrentCannotBeDeleted, id));
+        }
+        // `store` drops its changed layout.
+        app.workspaces.deleted_builtin.push(id.to_owned());
+    } else {
+        app.workspaces.set.delete(id).map_err(|error| refused(error, id))?;
+    }
     app.session.prefs.edit(|p| {
         p.workspace_extras.remove(id);
     });
     store(app);
     Ok(())
+}
+
+/// `workspace.restoreDefaults`: lists every deleted built-in workspace again and replies with their ids. The saved
+/// workspaces, the current one and changed layouts stay as they are, also what another instance saved that this one has
+/// not adopted.
+fn restore_defaults(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if !(params.is_null() || params.as_object().is_some_and(Map::is_empty)) {
+        return Err(format!("`{RESTORE_DEFAULTS}` takes no parameters"));
+    }
+    if app.session.prefs().deleted_workspaces.is_empty() && app.workspaces.deleted_builtin.is_empty() {
+        return Ok(json!({"restored": []}));
+    }
+    app.session.prefs.edit(|p| p.deleted_workspaces.clear());
+    let restored = std::mem::take(&mut app.workspaces.deleted_builtin);
+    // No `store`: the stored set can hold saved workspaces that another instance's save merged in and this one's live
+    // set lacks, which writing the live set would drop. Nothing of the set changes here.
+    Ok(json!({"restored": restored}))
+}
+
+/// The Restore Default Workspaces button: runs the command and says that it is done, over the Preferences window
+/// `window` while that is open.
+pub(crate) fn restore_defaults_clicked(app: &mut PhotocraftApp, ctx: &egui::Context, window: Option<DialogId>) {
+    let message = match crate::menus::invoke(app, ctx, RESTORE_DEFAULTS, json!({})) {
+        Ok(_) => tl!("Every built-in workspace is available again.").to_owned(),
+        Err(error) => error,
+    };
+    crate::dialogs::alerts::show_under(app, Alert::new(tl!("Preferences"), message), window);
+}
+
+/// The question Delete Workspace… asks before it deletes a workspace.
+pub(crate) struct DeleteAsk {
+    id: String,
+}
+
+/// Opens Delete Workspace… with `chosen` picked, else on the first workspace it can delete; a message when there is
+/// none.
+fn open_delete(app: &mut PhotocraftApp, chosen: Option<&str>) -> DialogId {
+    let set = app.workspaces.deletable();
+    if set.saved.iter().all(|w| w.id == set.current) {
+        return crate::dialogs::alerts::alert(app, tl!("There are no workspaces to delete. The current workspace cannot be deleted."));
+    }
+    let mut dialog = HostedDeleteWorkspace::new(&set);
+    if let Some(chosen) = chosen {
+        // Refused when it is gone meanwhile; the dialog then starts as it always does.
+        let _ = dialog.set_json_field(app.ctx(), "name", json!(chosen));
+    }
+    app.framework.dialogs.open(dialog)
+}
+
+/// Asks before workspace `id` is deleted.
+fn ask_delete(app: &mut PhotocraftApp, id: String) {
+    let name = app.workspaces.set.find(&id).map(|w| w.name.clone()).unwrap_or_default();
+    let question = if app.workspaces.listed_builtin().any(|w| w.id == id) {
+        tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back.")
+    } else {
+        tl!("Delete the workspace “{name}”? This cannot be undone.")
+    };
+    let prompt = StandardPrompt::custom(crate::i18n::fmt(question, &[("name", &name)]))
+        .title(tl!("Delete Workspace").to_owned())
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Cancel, tl!("No").to_owned())
+        .tag(DeleteAsk { id: id.clone() });
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        open_delete(app, Some(&id));
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first."));
+    }
+}
+
+/// The name New Workspace opens with: "Untitled-1", or the first numbered one no workspace has.
+fn untitled(set: &WorkspaceSet<String>) -> String {
+    let base = tl!("Untitled");
+    (1..).map(|n| format!("{base}-{n}")).find(|name| matches!(set.check_name(name), Ok((_, None)))).unwrap_or_default()
+}
+
+/// The question New Workspace… asks before it replaces the saved workspace that has the name. Holds the dialog's answer.
+pub(crate) struct ReplaceAsk(NewWorkspace);
+
+/// Opens New Workspace… with `value` filled in.
+fn open_new(app: &mut PhotocraftApp, value: NewWorkspace) -> DialogId {
+    // The dialog copies the set, so the reserved names must be in it first: its hint then matches `judge_new_name`.
+    reserve_names(app);
+    let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true)).value(value).held_ok();
+    app.framework.dialogs.open(dialog)
+}
+
+/// Whether saving under `name` would replace a saved workspace.
+pub(crate) fn replaces_saved(app: &PhotocraftApp, name: &str) -> bool {
+    matches!(app.workspaces.set.check_name(name), Ok((_, Some(_))))
+}
+
+/// Asks before `workspace` replaces the saved workspace of that name. With another question open the dialog comes back.
+fn ask_replace(app: &mut PhotocraftApp, workspace: NewWorkspace) {
+    let question = crate::i18n::fmt(tl!("Replace the saved workspace “{name}”? This cannot be undone."), &[("name", workspace.name.trim())]);
+    let prompt = StandardPrompt::custom(question)
+        .title(tl!("New Workspace").to_owned())
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Cancel, tl!("No").to_owned())
+        .tag(ReplaceAsk(workspace.clone()));
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        open_new(app, workspace);
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first."));
+    }
+}
+
+/// The id of the workspace the open question `id` asks about, which may be deleted by now; `None` for another dialog.
+fn asked_about(app: &PhotocraftApp, id: DialogId) -> Option<&str> {
+    let ask = crate::dialogs::alerts::prompt_tag::<DeleteAsk>(app)?;
+    (crate::dialogs::alerts::prompt_tagged::<DeleteAsk>(app) == Some(id)).then_some(ask.id.as_str())
+}
+
+/// The command and params Yes on the open question `id` is judged as by the automation policy; `None` for another
+/// dialog.
+pub(crate) fn delete_question_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    let asked = app.workspaces.set.find(asked_about(app, id)?);
+    asked.map(|w| ("window.workspace.deleteWorkspace".to_owned(), json!({"name": w.name})))
+}
+
+/// Why Yes on the open question `id` cannot delete its workspace now. The control channel refuses the answer with it.
+/// `None` for another dialog.
+pub(crate) fn delete_question_refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    not_deletable(app, asked_about(app, id)?)
+}
+
+/// Why the workspace named `name`, chosen in an open Delete Workspace…, cannot be deleted now. The control channel
+/// refuses its OK with it.
+pub(crate) fn delete_choice_refusal(app: &PhotocraftApp, name: &str) -> Option<String> {
+    let set = &app.workspaces.set;
+    let id = set.saved.iter().chain(&set.builtin).find(|w| w.name == name).map_or("", |w| w.id.as_str());
+    not_deletable(app, id)
+}
+
+/// Why workspace `id`, picked in a dialog, cannot be deleted any more: it became the current one, or it is deleted.
+fn not_deletable(app: &PhotocraftApp, id: &str) -> Option<String> {
+    if app.workspaces.set.current == id {
+        Some(tl!("The current workspace cannot be deleted.").to_owned())
+    } else if app.workspaces.is_hidden(id) || app.workspaces.set.find(id).is_none() {
+        Some(tl!("This workspace was already deleted.").to_owned())
+    } else {
+        None
+    }
+}
+
+/// Deletes the workspace a dialog picked; a refusal shows in the status.
+fn delete_picked(app: &mut PhotocraftApp, id: &str) {
+    if let Err(error) = not_deletable(app, id).map_or(Ok(()), Err).and_then(|()| delete_id(app, id)) {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+}
+
+/// The `PROMPTS` row of the question: Yes deletes the workspace, No returns to Delete Workspace… with it still chosen.
+/// `false` for another family's answer.
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteAsk { id }) = answer.take_tag::<DeleteAsk>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        open_delete(app, Some(&id));
+        return true;
+    }
+    // A Yes that automation gives with a synthetic key or click is judged as the deletion; a control request is judged
+    // before it gets here. Refused, the question is asked again.
+    let name = app.workspaces.set.find(&id).map(|w| w.name.clone()).unwrap_or_default();
+    if app.automation_input
+        && not_deletable(app, &id).is_none()
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize("window.workspace.deleteWorkspace", &json!({"name": name}))
+    {
+        crate::dialogs::alerts::report_error(app, error.to_string());
+        ask_delete(app, id);
+        return true;
+    }
+    delete_picked(app, &id);
+    true
+}
+
+/// The command and params Yes on the open replace question is judged as by the automation policy; `None` while another
+/// question or none is open.
+pub(crate) fn replace_question_command(app: &PhotocraftApp) -> Option<(String, Value)> {
+    crate::dialogs::alerts::prompt_tag::<ReplaceAsk>(app).map(|ask| replace_command(&ask.0))
+}
+
+fn replace_command(workspace: &NewWorkspace) -> (String, Value) {
+    let keeps = workspace.keeps;
+    let params = json!({"name": workspace.name, "keyboardShortcuts": keeps.shortcuts, "menus": keeps.menus, "toolbar": keeps.toolbar});
+    ("window.workspace.newWorkspace".to_owned(), params)
+}
+
+/// The `PROMPTS` row of the replace question: Yes saves over the workspace, No returns to New Workspace… with its name
+/// and boxes. `false` for another family's answer.
+pub(crate) fn answer_replace(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(ReplaceAsk(workspace)) = answer.take_tag::<ReplaceAsk>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        open_new(app, workspace);
+        return true;
+    }
+    // A Yes that automation gives with a synthetic key or click is judged here; a control request already was, and
+    // answers without `automation_input` set, so it is not judged twice.
+    let (command, params) = replace_command(&workspace);
+    if app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize(&command, &params)
+    {
+        crate::dialogs::alerts::report_error(app, error.to_string());
+        open_new(app, workspace);
+        return true;
+    }
+    if let Err(error) = save_keeping(app, &workspace.name, workspace.keeps) {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+    true
 }
 
 /// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
@@ -469,18 +1052,13 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
-            let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
-            let id = app.framework.dialogs.open(dialog);
+            let mut value = NewWorkspace::default();
+            value.name = untitled(&app.workspaces.set);
+            let id = open_new(app, value);
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
-            let set = &app.workspaces.set;
-            let id = if set.saved.iter().any(|w| w.id != set.current) {
-                app.framework.dialogs.open(HostedDeleteWorkspace::new(set))
-            } else {
-                let message = tl!("There are no workspaces to delete. The current workspace and the built-in workspaces cannot be deleted.");
-                crate::dialogs::alerts::alert(app, message)
-            };
+            let id = open_delete(app, None);
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(_) | None => {}
@@ -488,6 +1066,9 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     if command == WorkspaceCommands::Reset {
         let current = app.workspaces.set.current.clone();
         restore_extras(app, &current);
+        if let Some(own) = own_toolbar(&current) {
+            app.session.prefs.edit(|p| p.toolbar = own);
+        }
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
         // restore it with the saved docking layout.
         app.ui.panels.options_bar = true;
@@ -562,17 +1143,40 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     true
 }
 
+/// Judges the name New Workspace's OK filed. A refused one shows an alert over the dialog, which keeps the name and
+/// selects it once the alert closes (#29131).
+fn judge_new_name(app: &mut PhotocraftApp) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedNewWorkspace<String>>() else { return };
+    let parent = dialog.id();
+    let Some(NewWorkspace { name, .. }) = dialog.take_ok() else { return };
+    reserve_names(app);
+    let answer = app.workspaces.set.check_name(&name).map(|_| ()).map_err(|error| refused(error, &name));
+    if let Err(message) = &answer {
+        crate::dialogs::alerts::show_under(app, Alert::new(tl!("New Workspace"), message.clone()), Some(parent));
+    }
+    if let Some(dialog) = app.framework.dialogs.get_mut::<HostedNewWorkspace<String>>() {
+        dialog.answer_ok(answer.map_err(Label::from));
+    }
+}
+
 /// A `TAKERS` row: the answers of the hosted New and Delete Workspace dialogs.
 pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    judge_new_name(app);
     while let Some(result) = app.framework.dialogs.take::<HostedNewWorkspace<String>>() {
-        if let DialogResult::Ok(NewWorkspace { name, keeps, .. }) = result {
-            // `confirm` refused what `check_name` refuses, so a refusal here has nothing to reopen.
-            let _ = save_keeping(app, &name, keeps);
+        let DialogResult::Ok(workspace) = result else { continue };
+        if replaces_saved(app, &workspace.name) {
+            ask_replace(app, workspace);
+        } else {
+            // `judge_new_name` refused what `check_name` refuses, so a refusal here has nothing to reopen.
+            let _ = save_keeping(app, &workspace.name, workspace.keeps);
         }
     }
     while let Some(result) = app.framework.dialogs.take::<HostedDeleteWorkspace<String>>() {
         if let DialogResult::Ok(id) = result {
-            let _ = delete_id(app, &id);
+            match not_deletable(app, &id) {
+                Some(refusal) => crate::dialogs::alerts::report_error(app, refusal),
+                None => ask_delete(app, id),
+            }
         }
     }
 }
@@ -612,12 +1216,12 @@ pub(crate) fn saved_by_name(set: &WorkspaceSet<String>) -> Vec<&NamedWorkspace<S
 /// The rows of the options bar's workspace switcher: the saved workspaces and a separator, as Window › Workspace lists
 /// them, the built-in workspaces sorted by name, then Reset with the current workspace's name, New Workspace… and
 /// Delete Workspace…. The current workspace is checked. Lock Workspace and Keyboard Shortcuts stay in the Window menu.
-pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
+pub(crate) fn switcher_entries(workspaces: &Workspaces) -> Vec<Entry<SwitcherPick>> {
+    let set = &workspaces.set;
     let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
-    let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
-    builtin.sort_by_cached_key(|w| w.name.to_lowercase());
+    let builtin = workspaces.sorted_builtin();
     let mut rows: Vec<Entry<SwitcherPick>> = saved_by_name(set).into_iter().map(row).collect();
-    if !rows.is_empty() {
+    if !rows.is_empty() && !builtin.is_empty() {
         rows.push(Entry::separator());
     }
     rows.extend(builtin.into_iter().map(row));
@@ -719,8 +1323,10 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let name = tl!("Untitled").to_string();
     let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
+    // No factor holds OK back: one past the range is its nearest end, and text that is no number is the lowest.
     let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
-    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), Param::new("ratio", tl!("Factor:"), factor)];
+    let factor = Param::new("ratio", tl!("Factor:"), factor).refuse_letters().clamp_quietly().unreadable_as(0.1);
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), factor];
     let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
     // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
     let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
@@ -796,6 +1402,7 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         FLOAT_OPTIONS_BAR => float_options_bar(app, params),
         DOCK_OPTIONS_BAR => dock_options_bar(app),
+        RESTORE_DEFAULTS => restore_defaults(app, params),
         CUSTOM_PAR if no_params(params) => open_custom_par(app),
         CUSTOM_PAR => custom_par(app, params),
         // Greyed with no document, as the rest of the submenu; the list it edits is every document's.
@@ -893,27 +1500,32 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
         let entry = named(app, n)?;
         return Ok(select_par(app, entry));
     }
-    let c = parse_custom_par(p)?;
+    let mut c = parse_custom_par(p)?;
+    let entered_ratio = c.ratio;
+    if let Some(ratio) = p.get("ratio").and_then(Value::as_f64) {
+        c.ratio = ((ratio * 1000.0).round() / 1000.0) as f32;
+    }
     let name = c.name.clone();
-    let view_id = save_par(&mut app.ui.shell, c);
+    let view_id = save_par(&mut app.ui.shell, c, entered_ratio);
     store_pars(app);
     let ratio = crate::view_cmds::pixel_aspect_ratio(&view_id);
-    app.ui.view.pixel_aspect = view_id;
+    crate::view_cmds::choose_pixel_aspect(app, view_id);
     Ok(json!({"pixelAspectRatio": ratio, "name": name}))
 }
 
 /// Gives the view the ratio of `entry`, one the user named.
 fn select_par(app: &mut PhotocraftApp, entry: ParEntry) -> Value {
     let ratio = crate::view_cmds::pixel_aspect_ratio(&entry.view_id);
-    app.ui.view.pixel_aspect = entry.view_id;
+    crate::view_cmds::choose_pixel_aspect(app, entry.view_id);
     json!({"pixelAspectRatio": ratio, "name": entry.saved.unwrap_or_default()})
 }
 
 /// Puts `c` on the list, which is keyed by factor, and returns the `ViewOptions::pixel_aspect` that selects it. A factor
 /// already listed gives that entry, factory ones included, the new name in its place; a new one goes at the end. Square
 /// keeps its name and the check: its factor adds an entry of its own (#27908).
-fn save_par(shell: &mut ShellUi, mut c: CustomPar) -> String {
-    let same = |ratio: f32| (ratio - c.ratio).abs() < SAME_RATIO;
+fn save_par(shell: &mut ShellUi, mut c: CustomPar, entered_ratio: f32) -> String {
+    // Match existing entries at their saved precision and reuse an exact match for the rounded value.
+    let same = |ratio: f32| (ratio - entered_ratio).abs() < SAME_RATIO || ratio == c.ratio;
     let square = same(1.0);
     // A list of an earlier version can hold a factor twice: the entry that has the name already is the one meant,
     // else the first one listed.
@@ -1246,7 +1858,8 @@ fn deletable_par(app: &PhotocraftApp, p: &Value) -> Result<ParEntry, String> {
 }
 
 /// Delete Pixel Aspect Ratio with `{preset}`: removes the entry from the list at once. The documents and the view
-/// keep their ratio, so no history state is added; a view that used the entry shows Custom… checked.
+/// keep their ratio, so no history state is added; a view that used the entry shows Custom… checked,
+/// unless a listed factory entry is for the same factor.
 fn delete_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let entry = deletable_par(app, p)?;
     remove_par(app, &entry);
@@ -1384,12 +1997,28 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 mod workspace_reset_captured_toolbar_tests;
 
 #[cfg(test)]
+#[path = "workspace_refused_name_tests.rs"]
+mod workspace_refused_name_tests;
+
+#[cfg(test)]
 #[path = "workspace_automation_params_tests.rs"]
 mod workspace_automation_params_tests;
 
 #[cfg(test)]
+#[path = "workspace_core_tools_tests.rs"]
+mod workspace_core_tools_tests;
+
+#[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
 mod workspace_id_clash_tests;
+
+#[cfg(test)]
+#[path = "workspace_default_name_tests.rs"]
+mod workspace_default_name_tests;
+
+#[cfg(test)]
+#[path = "workspace_replace_question_tests.rs"]
+mod workspace_replace_question_tests;
 
 #[cfg(test)]
 #[path = "show_extras_options_click_focus_tests.rs"]
@@ -1398,6 +2027,18 @@ mod show_extras_options_click_focus_tests;
 #[cfg(test)]
 #[path = "delete_workspace_nothing_left_tests.rs"]
 mod delete_workspace_nothing_left_tests;
+
+#[cfg(test)]
+#[path = "delete_workspace_confirm_tests.rs"]
+mod delete_workspace_confirm_tests;
+
+#[cfg(test)]
+#[path = "restore_default_workspaces_tests.rs"]
+mod restore_default_workspaces_tests;
+
+#[cfg(test)]
+#[path = "workspace_command_replies_tests.rs"]
+mod workspace_command_replies_tests;
 
 #[cfg(test)]
 mod tests {

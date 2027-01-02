@@ -222,7 +222,7 @@ pub(crate) fn restore_unrendered<E>(
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content)
             && sm.cache.is_none()
         {
-            sm.cache = Some(fallback(&cache, sm.sampling())?);
+            sm.cache = Some(fallback(&cache, photocraft_algo::warp::placement_interp(sm.sampling(), cache.format()))?);
         }
     }
     Ok(())
@@ -287,7 +287,8 @@ impl RasterConversion {
 
     fn convert(&self, surface: &Surface) -> Surface {
         let converted = crate::color_cmds::convert_surface(surface, self.input.mode, self.output, &self.transform);
-        if converted.format() == self.output { converted } else { converted.convert(self.output) }
+        let converted = if converted.format() == self.output { converted } else { converted.convert(self.output) };
+        zero_transparent_pixels(converted)
     }
 
     pub(super) fn stack(&self, buf: &photocraft_compose::Buffer) -> Surface {
@@ -361,6 +362,83 @@ fn composite_in_blocks(src: &Document, fmt: PixelFormat, conversion: Option<&Ras
     }
     out.prune();
     out
+}
+
+/// Keep the compositor convention where clear pixels (alpha 0) are all zeros and an alpha
+/// surface's clear default pixel is all zeros. ICC conversion turns transparent RGB black into
+/// non-zero CMYK/Lab channels with alpha 0, which inflates tile bounds and breaks smart filters.
+fn zero_transparent_pixels(surface: Surface) -> Surface {
+    let fmt = surface.format();
+    if !fmt.alpha {
+        return surface;
+    }
+    let bpp = fmt.bytes_per_pixel();
+    if bpp < fmt.sample.bytes() {
+        return surface;
+    }
+    let dp = surface.default_pixel();
+    let default_clear = dp.last().copied().is_some_and(|a| a <= 0.0 || a.is_nan());
+    let mut out = if default_clear { Surface::new(fmt) } else { Surface::with_default(fmt, &dp) };
+    let mut seen: std::collections::HashMap<*const photocraft_raster::Tile, Arc<photocraft_raster::Tile>> = std::collections::HashMap::new();
+    let zero_coord = photocraft_geom::TileCoord::new(0, 0);
+    // A tile whose scratch copy cannot be read stays as it is (its failure state with it), and
+    // pruning would read it as zeros and could drop it.
+    let mut unreadable = false;
+    for (&coord, tile) in surface.tiles() {
+        let cleaned = seen
+            .entry(Arc::as_ptr(tile))
+            .or_insert_with(|| {
+                let Ok(src) = tile.try_bytes() else {
+                    unreadable = true;
+                    return Arc::clone(tile);
+                };
+                if !src.chunks_exact(bpp).any(|px| !is_clear_zeroed(px, fmt.sample, bpp)) {
+                    return Arc::clone(tile);
+                }
+                let mut scratch = Surface::new(fmt);
+                {
+                    let mut dst = scratch.tile_mut(zero_coord).bytes_mut();
+                    if dst.len() != src.len() {
+                        return Arc::clone(tile);
+                    }
+                    dst.copy_from_slice(&src);
+                    zero_clear_bytes(&mut dst, fmt.sample, bpp);
+                }
+                scratch.tile(zero_coord).cloned().unwrap_or_else(|| Arc::clone(tile))
+            })
+            .clone();
+        out.put_tiles([(coord, cleaned)]);
+    }
+    if !unreadable {
+        out.prune();
+    }
+    out
+}
+
+/// Whether the pixel `px` has zero alpha: the pixels [`zero_clear_bytes`] zeroes.
+fn is_clear(px: &[u8], sample: SampleType, bpp: usize) -> bool {
+    match sample {
+        SampleType::U8 => px[bpp - 1] == 0,
+        SampleType::U16 => px[bpp - 2] == 0 && px[bpp - 1] == 0,
+        SampleType::F32 => {
+            let a = bpp - 4;
+            let alpha = f32::from_ne_bytes([px[a], px[a + 1], px[a + 2], px[a + 3]]);
+            alpha <= 0.0 || alpha.is_nan()
+        }
+    }
+}
+
+/// Whether `px` needs no zeroing: it is not clear, or all of its bytes are already zero.
+fn is_clear_zeroed(px: &[u8], sample: SampleType, bpp: usize) -> bool {
+    !is_clear(px, sample, bpp) || px.iter().all(|&b| b == 0)
+}
+
+fn zero_clear_bytes(bytes: &mut [u8], sample: SampleType, bpp: usize) {
+    for px in bytes.chunks_exact_mut(bpp) {
+        if is_clear(px, sample, bpp) {
+            px.fill(0);
+        }
+    }
 }
 
 /// Width and height of a block of [`composite_in_blocks`] for a `width`-pixel source: whole tiles,

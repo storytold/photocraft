@@ -4,8 +4,8 @@
 //! Indexed, Bitmap and Duotone documents keep expanded pixels (RGB 8-bit / Gray 8-bit / Gray, see
 //! `Document::pixel_format`): Indexed and Bitmap quantise the flattened image in place and record
 //! the palette (`Document::color_table`) or the 1-bit look; Duotone keeps the gray pixels and the
-//! inks (`Document::duotone`), which display and flat export render through. Like Photoshop the
-//! conversions flatten (Indexed, Bitmap) and require a grayscale source (Bitmap, Duotone).
+//! inks (`Document::duotone`), which display and flat export render through. Indexed and Bitmap
+//! flatten the image. Bitmap can also use the gray plane of an 8-bit Duotone document.
 
 use crate::before_image_cmds::CanvasStep;
 use crate::color_cmds::ColorExt;
@@ -680,31 +680,36 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
-        let transparent = if has_clear && pal.len() < 256 {
-            pal.push([255, 255, 255]);
-            Some(pal.len() - 1)
-        } else {
-            None
-        };
+        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
-        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        // The transparent entry joins the table after mapping, so no opaque pixel can take it.
+        let cube_step = quantize::measured_dither_step(kind, colors, pal.len());
+        let mut indices = quantize::quantize_with_step(&mut px, w, &pal, dither, amount, transparent, cube_step);
+        quantize::order_forced(&mut pal, &mut indices, kind, forced);
         // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
         if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
             // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
             // before the match would change pixels (#27172).
-            let opaque = transparent.unwrap_or(pal.len());
-            white_first(&mut pal[..opaque], &mut indices);
+            white_first(&mut pal, &mut indices);
         }
-        let index_background = transparent.is_some() && kind == PaletteKind::Exact;
-        single_layer(
-            doc,
-            active,
-            ColorMode::Indexed,
-            &px,
-            if transparent.is_some() { "Index" } else { "Background" },
-            transparent.is_none() || index_background,
-        );
-        if index_background && let Some(layer) = doc.layers.first_mut() {
+        if transparent.is_some() {
+            // A clear pixel is stored as [0, 0, 0, 0], which can equal a black matte entry's colour.
+            // Record index 0 for it, never the transparent entry, so Color Table can tell it from a
+            // pixel it cleared itself (those are recorded on the transparent entry). The appended
+            // entry is never index 0: the opaque palette is not empty.
+            for (index, q) in indices.iter_mut().zip(&px) {
+                if q[3] <= 0.0 {
+                    *index = 0;
+                }
+            }
+            // It holds the matte colour, which shows wherever transparency is ignored.
+            pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
+        }
+        // With or without a transparent entry, the one layer has the Background traits.
+        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
+        if transparent.is_some()
+            && let Some(layer) = doc.layers.first_mut()
+        {
             layer.locks.artboard = true;
         }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
@@ -811,8 +816,8 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Color Table", |doc, _| {
         let old = cur.clone();
         // A pixel keeps its index where it is known, so entries of one colour keep their own
-        // pixels; elsewhere it takes the nearest entry (#14342). The indices written here are
-        // known afterwards, for the recorded layer (Indexed documents have one).
+        // pixels; elsewhere an opaque pixel takes the nearest opaque entry (#14342). The indices
+        // written here are known afterwards, for the recorded layer (Indexed documents have one).
         let known = doc.color_indices.take();
         let has_pixels = |id: LayerId| doc.layers.iter().any(|l| l.id == id && l.surface().is_some());
         let record = known.as_ref().map(|k| k.layer).filter(|&id| has_pixels(id)).or_else(|| doc.layers.iter().find(|l| l.surface().is_some()).map(|l| l.id));
@@ -836,11 +841,25 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
                     if i >= old.colors.len() || old.rgb(i) != rgb {
                         continue;
                     }
+                    // Where the index is known, only a pixel recorded on the transparent entry was
+                    // cleared by Color Table; one recorded elsewhere was clear before (Indexed Color
+                    // stores a clear pixel as black, which a black matte entry equals). Where
+                    // indices were never recorded (an opened file), colour alone decides.
+                    if indices.get(k).is_some_and(|&known| usize::from(known) != i) {
+                        continue;
+                    }
+                    // Once a paint stroke has made recorded indices unknown, a black entry cannot
+                    // tell a pixel Color Table cleared from one that was clear before (stored as
+                    // black): leave it clear.
+                    if known.is_some() && indices.get(k).is_none() && rgb == [0.0; 3] {
+                        continue;
+                    }
                     i
                 } else {
                     // A known index past the table stays: its pixel shows black until the table
-                    // grows back over it.
-                    indices.get(k).map_or_else(|| old.nearest(rgb), |&i| usize::from(i))
+                    // grows back over it. Without one, an opaque pixel never takes the transparent
+                    // entry.
+                    indices.get(k).map_or_else(|| old.nearest_paint(rgb), |&i| usize::from(i))
                 };
                 if let Some(w) = written.get_mut(k) {
                     *w = i as u8;
@@ -907,12 +926,74 @@ fn custom_pattern_map(s: &Session, cmd: &str, p: &Value) -> Result<(Vec<f32>, us
     Ok((map, pat.width as usize, pat.height as usize))
 }
 
-fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
-    bitmap_in_bands(s, p, 0)
+/// The grain seed the Bitmap dialog draws when it opens, so that OK applies the dots its preview shows. It belongs to
+/// that one conversion: a recorded step drops it ([`forget_bitmap_dialog_seed`]), while a caller's own `seed` stays.
+pub const BITMAP_DIALOG_SEED: &str = "_dialogSeed";
+
+/// Drops the dialog's grain seed from a step's `params`, so each replay draws a new grain, as each conversion does.
+pub(crate) fn forget_bitmap_dialog_seed(id: &str, params: &mut Value) {
+    if id == "image.mode.bitmap"
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove(BITMAP_DIALOG_SEED);
+    }
 }
 
-/// Convert with the requested compositor band height (zero chooses its normal budget).
-fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> {
+/// The grain seed a Bitmap call names (its `seed`, else the dialog's): `None` when it names none. Only Diffusion
+/// Dither has grain, so the other methods ignore the key and a bad value there is no error.
+fn bitmap_given_seed(p: &Value) -> Result<Option<u32>> {
+    if str_or(p, "method", "diffusion") != "diffusion" {
+        return Ok(None);
+    }
+    let given = |key: &str| p.get(key).filter(|value| !value.is_null());
+    given("seed")
+        .or_else(|| given(BITMAP_DIALOG_SEED))
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
+                .map(|n| n as u32)
+                .ok_or_else(|| bad("image.mode.bitmap", "seed must be an unsigned 32-bit integer"))
+        })
+        .transpose()
+}
+
+/// Refuses a Bitmap call the conversion would refuse (seed, Output resolution and the pixels it asks for, the working
+/// budget, method, Halftone Screen, Custom Pattern and the budget for resampling pixels outside the canvas) before
+/// dispatch drops a floating selection, so a refused call leaves it floating. It runs the conversion's own checks,
+/// without changing the document.
+pub(crate) fn bitmap_refusal(s: &Session, p: &Value) -> Result<()> {
+    let seed = bitmap_given_seed(p)?.unwrap_or(0);
+    let Some(st) = s.active() else { return Ok(()) };
+    let Size { width: nw, height: nh } = bitmap_plan(s, p, seed)?.size;
+    let (ow, oh) = (st.doc.size.width, st.doc.size.height);
+    if (nw, nh) == (ow, oh) {
+        return Ok(());
+    }
+    // The drop can move pixels far outside the canvas, so budget the document as it leaves it. A drop that can't be
+    // made fails by itself and leaves the piece floating.
+    let Some(mut doc) = crate::float_cmds::displayed(st, (0, 0)) else { return Ok(()) };
+    // As in the conversion, only Quick Mask keeps the selection to be resampled.
+    doc.selection = crate::float_cmds::selection_after_drop(st).filter(|_| doc.quick_mask.is_some()).map(std::borrow::Cow::into_owned);
+    let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
+    crate::image_cmds::check_hidden_resample_budget("image.mode.bitmap", &mut doc, sx, sy, Resample::Nearest)
+}
+
+fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
+    let seed = if str_or(p, "method", "diffusion") == "diffusion" { bitmap_given_seed(p)?.unwrap_or_else(crate::filters_ext::fresh_seed) } else { 0 };
+    bitmap_in_bands(s, p, 0, seed)
+}
+
+/// What a valid Bitmap call converts to: the output size and resolution, the method and a Custom Pattern's threshold map.
+struct BitmapPlan {
+    size: Size,
+    dpi: f32,
+    method: BitmapMethod,
+    custom: Option<(Vec<f32>, usize, usize)>,
+}
+
+/// Validates a Bitmap call against the active document without changing anything.
+fn bitmap_plan(s: &Session, p: &Value, grain_seed: u32) -> Result<BitmapPlan> {
     const CMD: &str = "image.mode.bitmap";
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let input = f64::from(d.doc.resolution_dpi.max(1.0));
@@ -946,7 +1027,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
     let method = match str_or(p, "method", "diffusion") {
         "threshold" | "threshold50" => BitmapMethod::Threshold,
         "pattern" => BitmapMethod::Pattern,
-        "diffusion" => BitmapMethod::GrainDiffusion,
+        "diffusion" => BitmapMethod::SeededGrainDiffusion(grain_seed),
         "halftone" => {
             // Photoshop's Halftone Screen: frequency 1..999 lines/inch, angle -180..180 degrees.
             let freq = finite_num(p, CMD, "frequency", 53.0)?.clamp(1.0, 999.0) as f32;
@@ -966,6 +1047,16 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
             return Err(bad(CMD, format!("method `{m}` (threshold|pattern|diffusion|halftone|customPattern)")));
         }
     };
+    Ok(BitmapPlan { size: Size::new(nw, nh), dpi, method, custom })
+}
+
+/// Convert with the requested compositor band height (zero chooses its normal budget).
+fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) -> Result<Value> {
+    const CMD: &str = "image.mode.bitmap";
+    let BitmapPlan { size, dpi, method, custom } = bitmap_plan(s, p, grain_seed)?;
+    let (nw, nh) = (size.width, size.height);
+    let doc_size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
+    let (ow, oh) = (doc_size.width, doc_size.height);
     if (nw, nh) != (ow, oh) {
         // Color Sampler points scale with the pixels, as in Image Size.
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
@@ -1165,8 +1256,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bitmap",
             "Bitmap…",
             ["Image", "Mode"],
-            r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
-            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
+            r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","seed":u32?,"frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; seed: Diffusion Dither, fresh when omitted; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
+            |s| {
+                if s.active().is_some_and(|d| d.doc.mode == ColorMode::Duotone && d.doc.depth == SampleType::U8) {
+                    return Ok(());
+                }
+                mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale or 8-bit Duotone image (Image › Mode › Grayscale first)")
+            },
             bitmap
         ),
         spec!(
@@ -1238,8 +1334,16 @@ mod mode_indexed_web_uniform_order_tests;
 mod indexed_index_layer_tests;
 
 #[cfg(test)]
+#[path = "mode_indexed_transparent_entry_tests.rs"]
+mod mode_indexed_transparent_entry_tests;
+
+#[cfg(test)]
 #[path = "duotone_history_name_tests.rs"]
 mod duotone_history_name_tests;
+
+#[cfg(test)]
+#[path = "image_mode_from_duotone_tests.rs"]
+mod image_mode_from_duotone_tests;
 
 #[cfg(test)]
 #[path = "mode_indexed_matte_none_tests.rs"]
@@ -1252,3 +1356,7 @@ mod duotone_ink_count_tests;
 #[cfg(test)]
 #[path = "gray_to_indexed_brightness_tests.rs"]
 mod gray_to_indexed_brightness_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_index_layer_palettes_tests.rs"]
+mod mode_indexed_index_layer_palettes_tests;

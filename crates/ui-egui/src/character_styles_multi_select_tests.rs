@@ -13,13 +13,18 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-const TRASH: &str = "Delete style";
+/// The Character Styles panel's bottom buttons (#27591).
+pub(crate) const TRASH: &str = "Delete the character style";
+const NEW: &str = "Create a character style";
+const REDEFINE: &str = "Update the character style with the text's overrides";
+/// The Paragraph Styles panel's bin.
+pub(crate) const PARAGRAPH_TRASH: &str = "Delete the paragraph style";
 
 /// The selected type layer "Hello World", the styles "Loud", "Quiet" and "Plain" of `panel`, and `panel` in a window of
 /// its own.
-fn harness(panel: &str) -> (AppHarness, u64) {
+pub(crate) fn harness(panel: &str) -> (AppHarness, u64) {
     let files = Arc::new(MemoryFiles::new());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
@@ -42,7 +47,7 @@ fn names(h: &AppHarness) -> Vec<String> {
     h.state().session.active().unwrap().doc.text_styles.character.iter().map(|d| d.name.clone()).collect()
 }
 
-fn text(h: &AppHarness, layer: u64) -> TextLayer {
+pub(crate) fn text(h: &AppHarness, layer: u64) -> TextLayer {
     match &h.state().session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
         LayerContent::Text(t) => t.clone(),
         other => panic!("not type: {other:?}"),
@@ -55,12 +60,12 @@ fn in_use(h: &AppHarness, layer: u64) -> Option<u32> {
 }
 
 /// The styles panel the harness opened.
-fn panel(h: &AppHarness) -> Node<'_> {
+pub(crate) fn panel(h: &AppHarness) -> Node<'_> {
     h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
 }
 
 /// Clicks the row `name` with `mods` held, too late to be the second click of a double click.
-fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
+pub(crate) fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
     h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
     h.step();
     h.input_mut().time = None;
@@ -74,7 +79,7 @@ fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
 }
 
 /// The names of the selected rows, in list order.
-fn picked(h: &AppHarness) -> Vec<String> {
+pub(crate) fn picked(h: &AppHarness) -> Vec<String> {
     panel(h)
         .get_all_by_role(Role::ListItem)
         .filter(|row| row.accesskit_node().is_selected() == Some(true))
@@ -82,18 +87,34 @@ fn picked(h: &AppHarness) -> Vec<String> {
         .collect()
 }
 
-fn enabled(h: &AppHarness, role: Role, name: &str) -> bool {
+pub(crate) fn enabled(h: &AppHarness, role: Role, name: &str) -> bool {
     !h.get_by_role_and_label(role, name).accesskit_node().is_disabled()
 }
 
+/// Whether the panel menu offers `name`; Duplicate is in the menus alone (#27591).
+fn menu_enabled(h: &mut AppHarness, name: &str) -> bool {
+    panel(h).get_by_role_and_label(Role::Button, "Panel Menu").click();
+    h.run_steps(12);
+    let enabled = enabled(h, Role::MenuItem, name);
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    enabled
+}
+
 /// Deletes with the footer button, or the Delete key, and agrees where the panel asks first (#27579).
-fn delete(h: &mut AppHarness, by_key: bool) {
+pub(crate) fn delete(h: &mut AppHarness, by_key: bool) {
     if by_key {
         h.key_press(Key::Delete);
     } else {
-        h.get_by_role_and_label(Role::Button, TRASH).click();
+        let paragraph = h.query_by_role_and_label(Role::TabPanel, "Paragraph Styles").is_some();
+        h.get_by_role_and_label(Role::Button, if paragraph { PARAGRAPH_TRASH } else { TRASH }).click();
     }
     h.run_steps(6);
+    agree(h);
+}
+
+/// Answers the question before a delete, where the panel asks one.
+pub(crate) fn agree(h: &mut AppHarness) {
     if h.state().dialog_open() {
         h.key_press(Key::Enter);
         h.run_steps(6);
@@ -131,7 +152,7 @@ fn several_rows_leave_only_delete_in_the_footer_and_the_panel_menu() {
         if several {
             click_row(&mut h, "Plain", Modifiers::COMMAND);
         }
-        for name in ["Create new style (from the selected type)", "Redefine style by current selection", "Duplicate style", "Style Options…"] {
+        for name in [NEW, REDEFINE] {
             assert_eq!(enabled(&h, Role::Button, name), !several, "{name}, several {several}");
         }
         assert!(enabled(&h, Role::Button, TRASH));
@@ -161,7 +182,7 @@ fn delete_removes_every_selected_style_but_none_and_the_text_keeps_its_look() {
         assert_eq!(after, photocraft_doc::text::CharStyle { style_sheet: None, ..before });
         // The deleted rows no longer count: the panel is back to at most one row.
         assert!(h.state().ui.type_panels.style_selection[0].items.len() < 2);
-        assert!(enabled(&h, Role::Button, "Create new style (from the selected type)"), "by key {by_key}");
+        assert!(enabled(&h, Role::Button, NEW), "by key {by_key}");
     }
 }
 
@@ -170,10 +191,10 @@ fn a_deleted_style_is_no_longer_the_selected_row() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, _) = harness("characterStyles");
     click_row(&mut h, "Loud", Modifiers::NONE);
-    assert!(enabled(&h, Role::Button, "Duplicate style"));
+    assert!(menu_enabled(&mut h, "Duplicate Style"));
     delete(&mut h, false);
     assert_eq!(names(&h), ["Quiet", "Plain"]);
-    assert!(!enabled(&h, Role::Button, "Duplicate style"), "the deleted style is not the footer's target");
+    assert!(!menu_enabled(&mut h, "Duplicate Style"), "the deleted style is not the menu's target");
 }
 
 #[test]
@@ -193,8 +214,7 @@ fn a_selection_does_not_carry_over_to_another_document() {
     h.run_steps(8);
     assert_eq!(ids(&h), first, "both documents use the same style ids");
     assert!(picked(&h).is_empty(), "{:?}", picked(&h));
-    delete(&mut h, true);
-    assert_eq!(names(&h), ["One", "Two", "Three"], "nothing was selected here");
+    assert!(!enabled(&h, Role::Button, TRASH), "nothing is selected here");
 }
 
 #[test]
@@ -221,14 +241,4 @@ fn shift_click_selects_no_range() {
     click_row(&mut h, "Loud", Modifiers::NONE);
     click_row(&mut h, "Plain", Modifiers::SHIFT);
     assert_eq!(picked(&h), ["Plain"]);
-}
-
-#[test]
-fn the_paragraph_styles_panel_still_selects_one_row() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, _) = harness("paragraphStyles");
-    click_row(&mut h, "Loud", Modifiers::NONE);
-    click_row(&mut h, "Plain", Modifiers::COMMAND);
-    assert_eq!(picked(&h), ["Plain"]);
-    assert!(enabled(&h, Role::Button, "Duplicate style"));
 }

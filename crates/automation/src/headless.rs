@@ -237,23 +237,33 @@ impl Headless {
                 "alreadyOpen": true,
             }));
         }
-        let (mut o, save_path, document_fonts) = match &self.filesystem {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
+        let raw_defaults = &self.session.prefs().raw_defaults;
+        let keep_raw_source = raw_defaults.may_apply_opening_preset();
+        let mut opts = opts.clone();
+        if opts.camera_matching.is_none() {
+            opts.camera_matching = raw_defaults.camera_matching();
+        }
+        let (mut o, save_path, raw_source, document_fonts) = match &self.filesystem {
             Filesystem::Denied => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
             }
             Filesystem::TrustedLocal => {
                 let fonts = photocraft_engine::document_fonts::activate(path);
-                (files::open_with_options(path, opts)?, Some(requested.to_string()), fonts)
+                let (opened, source) = files::open_with_raw_source(path, &opts, keep_raw_source)?;
+                (opened, Some(requested.to_string()), source, fonts)
             }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
                 let fonts = workspace.activate_document_fonts(requested);
-                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
-                (files::open_bytes_with_options(name, &bytes, opts)?, save_path, fonts)
+                (files::open_bytes_with_options(name, &bytes, &opts)?, save_path, keep_raw_source.then_some(bytes), fonts)
             }
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
+        // A missing preset still needs a diagnostic when there was no reason to retain the source.
+        let bytes = raw_source.as_deref().unwrap_or_default();
+        file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut o.document, &mut o.warnings)?;
         let path = match file_cmds::template_name(&self.session, requested) {
             Some(untitled) => {
                 o.document.name = untitled;
@@ -602,7 +612,7 @@ impl Headless {
                     // Keep the export diagnostics for the caller, as the local save path does:
                     // they are reported with the write error and by the next drain, even when the
                     // renderer's `push_diagnostic` is the default no-op.
-                    self.pending_diagnostics.extend(warnings);
+                    self.pending_diagnostics.extend(files::kept_after_failed_write(warnings));
                     return Err(error);
                 }
                 warnings

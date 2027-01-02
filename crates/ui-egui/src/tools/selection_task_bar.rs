@@ -86,7 +86,7 @@ fn wanted(app: &PhotocraftApp) -> bool {
 /// Create mask from selection's command.
 const MASK: &str = "layer.layerMask.revealSelection";
 
-/// Whether Create mask from selection is live although the Layer menu greys its row: the Background is the one selected
+/// Whether Create mask from selection is live on the Background, as the Layer menu's row is (#30511): it is the one selected
 /// layer. The command turns it into Layer 0 with the mask (#29027), as the Layers panel's mask button does. Not in the
 /// modes that have no layers to mask, nor with Lock All on it: the command refuses a locked layer before it converts it.
 fn masks_background(app: &PhotocraftApp) -> bool {
@@ -101,7 +101,7 @@ fn masks_background(app: &PhotocraftApp) -> bool {
 }
 
 /// The cache key of document `doc`'s selection bounds, the one the selection outline uses.
-fn bounds_key(doc: u64) -> u64 {
+pub(crate) fn bounds_key(doc: u64) -> u64 {
     u64::MAX - doc
 }
 
