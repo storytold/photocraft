@@ -1057,12 +1057,16 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
         // The Line tool's end and side handles (#33235, #33981).
         Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
-        Some(_) => {
-            return Err(bad(
+        // The Curvature Pen's clicks on the shape layer it is drawing (#12752).
+        Some(v) => super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
+            bad(
                 CMD,
-                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, or \"Freeform Pen\" with `path`",
-            ));
-        }
+                format!(
+                    "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, \"Freeform Pen\" with `path`, or a Pen step name: \"{}\"",
+                    super::paths::PEN_STEP_NAMES.join("\", \"")
+                ),
+            )
+        })?,
     };
     let position_locked = s.active().is_some_and(|st| st.doc.effective_locks(id).position);
     let mask_sampling = crate::transform_cmds::mask_sampling(s);
@@ -1264,7 +1268,7 @@ pub fn bake_path(path: &Path, tol: f64) -> Result<Path> {
         return Err(EngineError::Other("shape too large to merge".into()));
     }
     let cov = r.render(b);
-    let traced = vector::trace::trace_mask(&cov, b, 0.0, tol * K);
+    let traced = vector::trace::trace_contours(&cov, b, 0.0, tol * K);
     Ok(Path { inverted: path.inverted, ..traced.transform(&Affine::scale(1.0 / K)) })
 }
 
@@ -1495,6 +1499,22 @@ mod combine_shapes_locked_layers_tests;
 #[cfg(test)]
 #[path = "polygon_fills_box_edit_tests.rs"]
 mod polygon_fills_box_edit_tests;
+
+#[cfg(test)]
+#[test]
+fn baking_two_components_does_not_give_them_selection_handles_at_half_a_pixel() {
+    let rect = |x: f64| photocraft_doc::Subpath::polygon(&[(x, 0.0), (x + 8.0, 0.0), (x + 8.0, 8.0), (x, 8.0)]);
+    let path = Path::new(vec![rect(0.0), rect(16.0)]);
+    let merged = bake_path(&path, 0.5).unwrap();
+    assert_eq!(merged.subpaths.len(), 2);
+    for sub in &merged.subpaths {
+        assert!(sub.closed && !sub.knots.is_empty());
+        assert!(!sub.segments().into_iter().all(|[a, h1, h2, b]| {
+            let third = |a: f64, h: f64, b: f64| (3.0 * (h - a) - (b - a)).abs() < 1e-8;
+            third(a.x, h1.x, b.x) && third(a.y, h1.y, b.y) && third(b.x, h2.x, a.x) && third(b.y, h2.y, a.y)
+        }));
+    }
+}
 
 #[cfg(test)]
 mod arrow_affine_regression_tests {

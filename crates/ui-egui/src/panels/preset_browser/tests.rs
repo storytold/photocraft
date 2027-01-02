@@ -114,11 +114,12 @@ fn after_a_move_the_selection_follows_the_preset() {
         "the selection follows a reorder into Pastels"
     );
 
-    // A top-level move keeps the bare name.
+    // A top-level move rebuilds the key from the destination group, as a top-level preset is keyed by its group.
     let mut app3 = app();
-    app3.ui.presets_ui.selected.insert(panel.id.into(), "a1".into());
-    after(&mut app3, &ctx, panel, &PresetEvent::move_to(item("a1"), group("B")), &json!({}), &rows);
-    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("a1"));
+    let a1 = format!("A{SUBGROUP_SEP}a1");
+    app3.ui.presets_ui.selected.insert(panel.id.into(), a1.clone());
+    after(&mut app3, &ctx, panel, &PresetEvent::move_to(item(&a1), group("B")), &json!({}), &rows);
+    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some(format!("B{SUBGROUP_SEP}a1").as_str()));
 }
 
 /// After a subgroup is renamed, a selected preset inside it keeps a key that still resolves: the
@@ -225,7 +226,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     let drop = canvas_drop_rect(&app).center();
     let c = craft::behavior::kurbo::Point::new(32.0, 24.0);
     let side = (48.0_f64 * 0.3).max(8.0);
-    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side], "at": [32, 24], "historyName": "Make Shape from Path"});
+    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "stroke": crate::tools::vector_ui::shapes::stroke_param(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side], "at": [32, 24], "historyName": "Make Shape from Path"});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
 }
 
@@ -477,4 +478,34 @@ fn a_new_style_stands_after_the_groups_and_can_be_dragged_into_one() {
     apply(&mut app, &ctx, STYLES, &names, &keys, vec![into]);
     assert_eq!(app.session.presets().styles[0].items[0].name, outside[0].0);
     assert_eq!(styles_outside(&app), outside[1..]);
+}
+
+/// The default gradients appended once more repeat the presets' names in groups of other names. Each top-level preset's
+/// row key holds its group, so a pick in the appended group reaches that group's preset, in the panel and in the
+/// pickers that share its keys, and the task bar's stops for it.
+#[test]
+fn appended_default_gradients_have_row_keys_and_paths_of_their_own() {
+    let mut app = app();
+    app.run("gradient.presets.reset", json!({"append": true})).unwrap();
+    let (_, inputs) = gradient_inputs(&app);
+    let keys: Vec<&String> = inputs.thumbs.iter().map(|(key, ..)| key).collect();
+    let distinct: std::collections::HashSet<_> = keys.iter().collect();
+    assert_eq!(distinct.len(), keys.len(), "no two rows share a key");
+
+    let appended = app.session.presets().gradients.last().unwrap().name.clone();
+    assert_ne!(appended, "Neutrals");
+    let key = gradient_item_key(&appended, "Sand_02");
+    assert!(keys.contains(&&key), "the appended Sand_02 has its row");
+    assert_eq!(gradient_path(&key), json!([appended, "Sand_02"]));
+    let groups = &app.session.presets().gradients;
+    assert!(std::ptr::eq(gradient_of_key(groups, &key).unwrap(), &groups.last().unwrap().items[3]), "the stops come from the appended copy");
+    let original = gradient_item_key("Neutrals", "Sand_02");
+    assert!(std::ptr::eq(gradient_of_key(groups, &original).unwrap(), &groups.iter().find(|g| g.name == "Neutrals").unwrap().items[3]));
+
+    let select = panel_act(&app, GRADIENTS, &PresetEvent::select(item(&key), Mods::default()));
+    assert_eq!(select, run("gradient.presets.select", json!({"preset": "Sand_02", "presetPath": [appended.clone(), "Sand_02"]})));
+    let Some(Act::Run(command, params)) = select else { panic!("a select runs a command") };
+    app.run(&command, params).unwrap();
+    app.run("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    assert_eq!(app.run("gradient.fill.nextPreset", json!({})).unwrap(), json!({"unchanged": true}), "the last preset is the last of the appended library");
 }

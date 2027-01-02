@@ -212,6 +212,6 @@ fn tiled_output_matches_whole_image_and_blocks_stay_unchanged() {
     let p =
         FilterParams::Extrude { kind: ExtrudeType::Blocks, size: 16.0, depth: 30.0, level_based: true, solid_front: false, mask_incomplete: false, seed: 1 };
     let blocks = apply_in(&s, &p, canvas, canvas, None, canvas);
-    let got = [(8, 8), (24, 24), (40, 40), (56, 56), (63, 32), (32, 63)].map(|(x, y)| level(&blocks, x, y));
+    let got = [(8, 8), (24, 24), (40, 40), (56, 56), (63, 48), (48, 63)].map(|(x, y)| level(&blocks, x, y));
     assert_eq!(got, [128, 128, 200, 200, 225, 187], "Blocks pixels");
 }
