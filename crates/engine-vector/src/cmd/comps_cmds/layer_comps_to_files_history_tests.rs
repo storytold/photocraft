@@ -149,3 +149,50 @@ fn written_files_still_each_show_their_own_comp() {
     assert!(!has_a(&files[2]) && has_b(&files[2]), "NoA");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sequential_comp_with_visibility_off_matches_live_document() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let a = s
+        .edit("setup", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut a = Layer::raster("A", fmt);
+            a.surface_mut().unwrap().fill_rect(Rect::new(4, 4, 14, 14), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            let id = a.id;
+            doc.layers.push(a);
+            Ok(id)
+        })
+        .unwrap();
+    // Comp 1 hides A.
+    s.edit("hide a", |d, _| {
+        d.layer_mut(a).unwrap().visible = false;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layerComp.new", json!({"name": "HideA", "visibility": true})).unwrap();
+    // Restore A visible in the live document before capturing Comp 2 with visibility restore OFF.
+    s.edit("show a", |d, _| {
+        d.layer_mut(a).unwrap().visible = true;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layerComp.new", json!({"name": "KeepVis", "visibility": false})).unwrap();
+    assert!(vis(&s, a), "A starts visible before export");
+
+    let dir = temp_dir("seq-vis-off");
+    let r = s.execute("file.export.layerCompsToFiles", json!({"dir": dir.to_string_lossy(), "prefix": "doc", "format": "png", "transparency": false})).unwrap();
+    let files: Vec<String> = r["files"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert_eq!(files.len(), 2);
+    // Live document applied HideA then KeepVis sequentially, so A is hidden.
+    assert!(!vis(&s, a), "live document keeps A hidden after sequential export");
+    // Exported file for KeepVis must match the live document (A hidden), not the stale pre-export state.
+    let a_rect = Rect::new(8, 8, 9, 9);
+    let px = |path: &str| {
+        let doc = photocraft_io::import("x.png", &std::fs::read(path).unwrap()).unwrap().document;
+        photocraft_compose::render(&doc, a_rect).px[0]
+    };
+    assert!(px(&files[0])[1] > 0.9, "HideA file should show white background where A is hidden: {:?}", px(&files[0]));
+    assert!(px(&files[1])[1] > 0.9, "KeepVis file should keep A hidden like the live document: {:?}", px(&files[1]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
