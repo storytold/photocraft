@@ -466,3 +466,50 @@ fn a_shape_clipped_to_a_left_out_filter_layer_is_measured_whole() {
     let svg = copy_layer(&mut s, group);
     assert_eq!(size(&svg), (14, 10), "both shapes, the wider one whole: {svg}");
 }
+
+/// #29636: Copy SVG keeps list markers (bullets and numbers) on the first line of each list item,
+/// does not repeat them on wrapped lines, and keeps an empty list item's marker.
+#[test]
+fn list_items_keep_their_markers_in_copied_svg() {
+    let mut s = document();
+    s.execute("type.create", json!({"x": 20, "y": 60, "text": "Alpha\nBeta", "size": 18, "list": "bullet"})).unwrap();
+    let bulleted = copy(&mut s);
+    assert!(bulleted.contains(">\u{2022}&#32;Alpha</tspan>"), "first bulleted item: {bulleted}");
+    assert!(bulleted.contains(">\u{2022}&#32;Beta</tspan>"), "second bulleted item: {bulleted}");
+    assert_well_formed(&bulleted);
+
+    // Numbered items in a narrow box wrap without repeating the number on continuation lines.
+    s.execute("type.create", json!({"box": [20, 20, 120, 200], "text": "first second third\nfourth", "size": 18, "list": "numbered"})).unwrap();
+    let numbered = copy(&mut s);
+    let tspans: Vec<&str> = numbered.split("<tspan").skip(1).filter_map(|t| t.split_once('>')?.1.split("</tspan>").next()).collect();
+    assert!(tspans.len() >= 3, "wrapped first item plus second item: {numbered}");
+    assert!(tspans[0].starts_with("1.&#32;"), "first line starts with 1.: {tspans:?}");
+    assert!(!tspans[1].starts_with("1.") && !tspans[1].starts_with("2."), "wrapped continuation has no marker: {tspans:?}");
+    assert!(tspans.last().unwrap().starts_with("2.&#32;fourth"), "second paragraph is numbered 2.: {tspans:?}");
+    assert_well_formed(&numbered);
+
+    // An empty list item still emits its marker.
+    for (list, marker) in [(json!("bullet"), "\u{2022}"), (json!("numbered"), "1.")] {
+        s.execute("type.create", json!({"x": 20, "y": 60, "text": "", "size": 18, "list": list})).unwrap();
+        let empty = copy(&mut s);
+        assert!(empty.contains(&format!(">{marker}</tspan>")), "empty list item keeps {marker}: {empty}");
+        assert_well_formed(&empty);
+    }
+}
+
+#[test]
+fn copied_rtl_list_markers_use_an_rtl_embedding() {
+    let mut s = document();
+    s.execute("type.create", json!({"x": 20, "y": 60, "text": "שלום", "size": 18, "direction": "rtl", "list": "numbered"})).unwrap();
+    let svg = copy(&mut s);
+    assert!(svg.contains("\u{202B}1.&#32;שלום\u{202C}"), "RTL marker line: {svg}");
+}
+
+#[test]
+fn empty_layout_box_text_keeps_each_paragraph_marker() {
+    let mut s = document();
+    s.execute("type.create", json!({"box": [20, 20, 1, 1], "text": "first\nsecond", "size": 18, "list": "numbered"})).unwrap();
+    let svg = copy(&mut s);
+    assert!(svg.contains("1.&#32;first"), "first paragraph marker: {svg}");
+    assert!(svg.contains("2.&#32;second"), "second paragraph marker: {svg}");
+}
