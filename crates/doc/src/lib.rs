@@ -42,7 +42,7 @@ pub use effects::{
 };
 pub use frame::Frame;
 pub use generative::Generative;
-pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
+pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, PreparedDuotone, PreparedInkCurve, StackMode};
 pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 pub use photocraft_geom::{Affine, Rect, Size};
