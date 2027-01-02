@@ -41,7 +41,12 @@ fn app_in(locale: &str, decimal: char) -> Box<PhotocraftApp> {
 /// The Fill Path dialog open over a work path in the explicit number region `locale`, hosted with
 /// its alerts; the selected decimal symbol is asserted before the dialog opens.
 fn dialog_in(locale: &str, decimal: char) -> H {
-    let app = app_in(locale, decimal);
+    open_dialog(app_in(locale, decimal), locale, decimal)
+}
+
+/// The Fill Path dialog open over `app`, whose number format writes `decimal` for `0.5`; `locale`
+/// only names the region in the messages.
+fn open_dialog(app: Box<PhotocraftApp>, locale: &str, decimal: char) -> H {
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
     let mut h = Harness::builder()
@@ -283,6 +288,27 @@ fn a_one_decimal_feather_is_used_as_typed() {
         assert!(alert(&h).is_none(), "{locale}: no alert");
         assert_eq!(value(&h, "Feather Radius (pixels)"), Some(2.5), "{locale}: the fraction stays");
     }
+}
+
+/// A format that writes locale digits, as `ar-EG` does: `use_number_region` forces Latin digits, so
+/// the region's format is replaced on the app's own number catalog (not the shared ones).
+#[test]
+fn locale_digits_read_in_both_rows_with_the_formatters_decimal_symbol() {
+    const ARABIC_DECIMAL: char = '\u{66b}';
+    let app = app_in("en-US", '.');
+    app.framework.host().i18n_shared().expect("the number host has a catalog").set_format(craft::i18n::Format::from_tag("ar-EG"));
+    // The sample starts with a digit that is not ASCII, which is what the old scan for the first
+    // non-ASCII-digit character took for the decimal symbol.
+    let sample = app.framework.host().i18n_shared().unwrap().format().number_ungrouped(0.5, 1);
+    assert!(sample.chars().next().is_some_and(|c| !c.is_ascii_digit() && craft_i18n::decimal_digit(c).is_some()), "{sample:?} starts with a locale digit");
+    assert_eq!(selected_decimal(&app), ARABIC_DECIMAL, "ar-EG writes the Arabic decimal separator");
+    let mut h = open_dialog(app, "ar-EG", ARABIC_DECIMAL);
+    type_over(&mut h, "Opacity", "\u{665}\u{660}");
+    assert!(alert(&h).is_none(), "٥٠ shows no alert");
+    assert_eq!(value(&h, "Opacity"), Some(50.0), "٥٠ reads as 50");
+    type_over(&mut h, "Feather Radius (pixels)", "\u{662}\u{66b}\u{665}");
+    assert!(alert(&h).is_none(), "٢٫٥ shows no alert");
+    assert_eq!(value(&h, "Feather Radius (pixels)"), Some(2.5), "٢٫٥ reads as 2.5");
 }
 
 #[test]
