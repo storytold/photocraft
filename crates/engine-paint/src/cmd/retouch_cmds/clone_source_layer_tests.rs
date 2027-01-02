@@ -969,6 +969,8 @@ fn clone_healing_absent_source_preserves_nonuniform_destinations() {
     let cases = cases.into_iter().enumerate().flat_map(|(i, case)| ["normal", "multiply"].map(|blend| (i, case, blend)));
     for (i, (source_alpha, target_alpha, wrap, source_point), blend) in cases {
         let (depth, mode) = depth_and_mode(i);
+        // 8 and 16 bits round away a drift of the pixels without a source.
+        let depth = if !wrap && source_point[0] < 0 { 32 } else { depth };
         let (mut s, target) = no_alpha_scene(depth, mode, source_alpha, target_alpha, true, source_point, [0.5, 0.5, 0.5, 1.0]);
         s.edit("nonuniform destination", |doc, _| {
             let bounds = doc.bounds();
