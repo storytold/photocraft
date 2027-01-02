@@ -101,6 +101,33 @@ fn curves_preserve_shared_tiles_and_respect_local_coverage() {
 }
 
 #[test]
+fn brightness_contrast_reuses_repeated_tiles_only_without_a_selection() {
+    use photocraft_geom::TileCoord;
+    use std::sync::Arc;
+
+    let first = TileCoord::containing(0, 0);
+    let next = TileCoord::containing(TILE_SIZE, 0);
+    let bounds = Rect::new(0, 0, TILE_SIZE * 2, TILE_SIZE);
+    let mut mask = Surface::new(PixelFormat::GRAY8);
+    mask.fill_rect(first.rect(), &[0.5]);
+    let mut full = Surface::new(PixelFormat::GRAY8);
+    full.fill_rect(bounds, &[1.0]);
+    let adj = Adjustment::BrightnessContrast { brightness: 30.0, contrast: 20.0, legacy: false };
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut source = Surface::new(PixelFormat::new(ColorMode::Rgb, depth, true));
+        source.fill_rect(bounds, &[0.25, 0.6, 0.5, 1.0]);
+        assert!(Arc::ptr_eq(source.tile(first).unwrap(), source.tile(next).unwrap()));
+        for selection in [None, Some(&mask)] {
+            let mut result = source.clone();
+            adjust_surface(&mut result, &adj, selection, ColorMode::Rgb).unwrap();
+            assert_ne!(result, source);
+            assert_eq!(result, one_pass(&source, &adj, selection.or(Some(&full)), ColorMode::Rgb));
+            assert_eq!(Arc::ptr_eq(result.tile(first).unwrap(), result.tile(next).unwrap()), selection.is_none());
+        }
+    }
+}
+
+#[test]
 fn tiled_adjustment_matches_one_pass_over_the_content() {
     let adjustments = [
         ("invert", json!({})),

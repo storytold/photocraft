@@ -168,10 +168,10 @@ pub(crate) fn adjust_surface_with_profile(
         return Err(TOO_SPARSE.into());
     }
     let mut taken = if over { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(r) };
-    // Curves depend only on the stored pixel. With no selection, a complete tile shared by
-    // several coordinates can be adjusted once and shared again, as it was before the edit.
+    // Curves and Brightness/Contrast depend only on the stored pixel. With no selection,
+    // adjust a repeated complete tile once and keep it shared after the edit (#1637).
     let mut copies = Vec::new();
-    if selection.is_none() && matches!(adj, Adjustment::Curves { .. }) {
+    if selection.is_none() && matches!(adj, Adjustment::Curves { .. } | Adjustment::BrightnessContrast { .. }) {
         let mut first = std::collections::HashMap::new();
         taken.retain(|(coord, tile)| {
             if !r.contains_rect(&coord.rect()) {
@@ -338,7 +338,15 @@ fn adjusted_with_transfer(
     px.extend(raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)));
     photocraft_raster::scratch::give(raw);
     let mut buf = Buffer { rect: r, px };
-    let orig = buf.clone();
+    // A whole-photo Brightness/Contrast edit needs no original for blending. For integer
+    // RGBA the edited pixels already have the order write_region expects. Keep the float
+    // path's arithmetic for non-finite samples and the conversions for other colour modes.
+    let direct = selection.is_none()
+        && matches!(adj, Adjustment::BrightnessContrast { .. })
+        && fmt.mode == photocraft_color::ColorMode::Rgb
+        && fmt.alpha
+        && fmt.sample != photocraft_color::SampleType::F32;
+    let orig = (!direct).then(|| buf.clone());
     // 32-bit documents get the float behaviour of an adjustment layer there (Levels doesn't clip);
     // integer depths keep the unrounded, clipped curves, except that 16-bit Posterize and
     // Threshold use the 16-bit rules an adjustment layer measures against Photoshop, and 8-bit
@@ -354,7 +362,12 @@ fn adjusted_with_transfer(
         _ => None,
     };
     adjust::apply_in(adj, &mut buf, transfer, depth, mode);
-    mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)
+    if let Some(orig) = orig {
+        return mix_through_selection(&fmt, r, &orig.px, &buf.px, selection);
+    }
+    let mut out = photocraft_raster::scratch::take_cap(buf.px.len() * 4);
+    out.extend_from_slice(buf.px.as_flattened());
+    out
 }
 
 /// An adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
