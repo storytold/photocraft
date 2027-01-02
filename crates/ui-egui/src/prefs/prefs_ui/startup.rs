@@ -62,7 +62,7 @@ pub fn load(app: &mut PhotocraftApp) {
     app.session.prefs.launch();
     #[cfg(target_arch = "wasm32")]
     {
-        app.prefs_rt.saved_colors = Some(app.session.prefs().tool_colors.0.clone());
+        app.prefs_rt.saved_browser = Some(app.session.prefs_value());
     }
     // Ctrl+Alt held at launch (#25984): the scratch disks can be changed before anything is written to them.
     if app.services.scratch_disk_keys_held == Some(true) {
@@ -132,8 +132,12 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
 fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let Some(text) = app.services.load_prefs.as_mut().and_then(|f| f()) else { return Vec::new() };
     match app.session.load_prefs_json(&text) {
-        Ok(found) => found.iter().map(prefs::reset_value).collect(),
+        Ok(found) => {
+            app.prefs_rt.browser_repairs = found.clone();
+            found.iter().map(prefs::reset_value).collect()
+        }
         Err(e) => {
+            app.prefs_rt.browser_repairs.clear();
             let template = "Preferences were reset: {error}";
             app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
             Vec::new()
