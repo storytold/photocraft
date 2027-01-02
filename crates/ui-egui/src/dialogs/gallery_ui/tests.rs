@@ -785,3 +785,18 @@ fn an_edit_of_another_setting_is_not_refused_for_a_stored_value_it_sends_back() 
     let edit = json!({"layer": layer.0, "index": 0, "params": {"effects": [{"filter": "texturizer", "params": {"textureFile": 4}}]}});
     assert!(app.run("layer.smartFilter.setParams", edit).is_err_and(|e| e.contains("must be the path of a PSD file")));
 }
+
+#[test]
+fn a_stack_without_a_file_is_judged_too_so_an_undo_cannot_bring_one_back_unjudged() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let refused = |app: &PhotocraftApp| app.gallery.as_ref().unwrap().source.textures_refused.load(Ordering::Acquire);
+    assert!(!refused(&app), "a person's own gallery previews files");
+    app.session.authorize = Some(refuse_texture_files);
+    judge_previews(&app);
+    assert!(refused(&app), "the policy refuses texture files for this dialog, whatever its stack holds now");
+    app.session.authorize = None;
+    judge_previews(&app);
+    assert!(!refused(&app));
+}

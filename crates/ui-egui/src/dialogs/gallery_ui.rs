@@ -460,14 +460,20 @@ fn gates_refuse(app: &PhotocraftApp, file: &str) -> Result<(), String> {
 /// `ui.screenshot` captures, so a file the policy refuses must not be decoded for it. The preview job has no app, so
 /// the answer is a flag on the source, which renders with the built-in textures while it is set. It is renewed when the
 /// window opens and at the end of [`take`], which runs after every pass and every automation edit, so before the next
-/// preview job starts.
+/// preview job starts. A stack with no file is judged with a placeholder file: an Undo or Redo in the window can bring a
+/// file back inside a pass, which previews before this runs again, so the flag says whether the policy refuses texture
+/// files for this dialog at all.
 pub(crate) fn judge_previews(app: &PhotocraftApp) {
     let Some(g) = app.gallery.as_ref() else { return };
     let Some(hosted) = app.framework.dialogs.get_by_id::<Hosted>(g.id) else { return };
     let effects = &hosted.workspace().session().effects;
-    // With no file in the stack there is nothing for the preview to read, and nothing to judge.
-    let refused = effects.iter().any(|e| !field_text(&e.fields, TEXTURE_FILE).is_empty())
-        && crate::automation_preview::refusal(app, g.id, KEY, &g.source.command_params(effects)).is_some();
+    let mut params = g.source.command_params(effects);
+    if !effects.iter().any(|e| !field_text(&e.fields, TEXTURE_FILE).is_empty())
+        && let Some(settings) = params.pointer_mut("/effects/0/params").and_then(Value::as_object_mut)
+    {
+        settings.insert(TEXTURE_FILE.into(), json!("texture.psd"));
+    }
+    let refused = crate::automation_preview::refusal(app, g.id, KEY, &params).is_some();
     g.source.textures_refused.store(refused, Ordering::Release);
 }
 
