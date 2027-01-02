@@ -277,7 +277,8 @@ fn a_selected_gradient_fill_layer_shows_its_rows_with_a_mask_targeted() {
         click_preview(&mut h);
         assert!(!is_open(&h), "vector {vector}: no Gradient Editor dialog over a gradient fill layer");
         assert!(markers(&h) > mask_page, "vector {vector}: Properties shows the fill layer's gradient stops, not the mask's page");
-        assert!(h.state().ui.mask_target || h.state().ui.vector_mask_target, "vector {vector}: the mask stays targeted");
+        assert_eq!(h.state().ui.mask_target, !vector, "vector {vector}: the layer mask target is as it was");
+        assert_eq!(h.state().ui.vector_mask_target, vector, "vector {vector}: the vector mask target is as it was");
     }
 }
 
@@ -299,6 +300,21 @@ fn a_vector_mask_added_to_a_gradient_fill_layer_shows_its_density_and_feather() 
         assert!(h.state().ui.vector_mask_target, "preview click {preview_click}: the vector mask is targeted");
         assert!(h.query_all_by_label("Feather").next().is_some(), "preview click {preview_click}: Properties shows the vector mask's Feather");
     }
+}
+
+/// An explicit channel target of the layer mask after a preview click shows the mask's Density and Feather again.
+#[test]
+fn targeting_the_layer_mask_after_a_preview_click_shows_its_density_and_feather() {
+    let mut h = app();
+    h.state_mut().run("layer.newFillLayer.gradient", json!({})).unwrap();
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
+    h.run_steps(4);
+    click_preview(&mut h);
+    assert!(h.query_all_by_label("Feather").next().is_none(), "the layer page has no Feather row");
+    h.state_mut().run("channel.target.layerMask", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.mask_target, "the layer mask is targeted");
+    assert!(h.query_all_by_label("Feather").next().is_some(), "Properties shows the layer mask's Feather");
 }
 
 #[test]
