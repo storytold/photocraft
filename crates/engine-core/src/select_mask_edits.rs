@@ -439,7 +439,8 @@ mod tests {
 
     /// The #8783 review: a size-1 Brush edit from corner to corner of a 100,000 px canvas sweeps
     /// about 141,000 px but its bounding box is 10 billion; it, a Lasso sliver and an erasing
-    /// stroke paint only the tiles they cross, and keep the selection there was.
+    /// stroke paint only the tiles they cross, and keep the selection there was. The eraser paints as
+    /// the brush does, so it takes back a short piece of the line.
     #[test]
     fn thin_edits_across_a_huge_canvas_paint_only_their_tiles() {
         let doc = Document::new("huge", photocraft_doc::Size::new(100_000, 100_000), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
@@ -447,10 +448,10 @@ mod tests {
         let mut small = Surface::new(photocraft_color::PixelFormat::GRAY8);
         small.fill_rect(Rect::new(10, 60, 20, 70), &[1.0]);
         let diagonal = vec![(0.0, 0.0), (99_999.0, 99_999.0)];
-        let brush = |size: f32, add: bool| SelectionEdit::Brush { points: diagonal.clone(), size, hardness: 100.0, add };
+        let brush = |points: Vec<(f32, f32)>, size: f32, add: bool| SelectionEdit::Brush { points, size, hardness: 100.0, add };
         // The other diagonal, from the top right corner.
         let lasso = SelectionEdit::Lasso { points: vec![(99_999.0, 0.0), (0.0, 99_999.0), (99_999.0, 1.5)], add: true };
-        let edits = [brush(1.0, true), lasso, brush(9.0, false)];
+        let edits = [brush(diagonal, 1.0, true), lasso, brush(vec![(19_500.0, 19_500.0), (20_500.0, 20_500.0)], 9.0, false)];
         assert!(check_size(&edits, canvas).is_ok());
         let t = std::time::Instant::now();
         // One after the other, each on what the one before left.

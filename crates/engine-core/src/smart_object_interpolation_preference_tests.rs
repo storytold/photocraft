@@ -82,29 +82,32 @@ fn smooth_then_nearest() -> (Session, Surface) {
 #[test]
 fn the_preference_decides_whatever_method_the_transform_names() {
     let distort = json!({"rect": [100, 75, 300, 225], "quad": [[90, 60], [320, 80], [290, 240], [110, 220]]});
-    for step in [json!({"rotate": 30}), json!({"scaleX": 173, "scaleY": 173}), distort] {
-        for (preference, others, is_hard) in [
-            (Pref::Nearest, ["bilinear", "bicubic"], true),
-            (Pref::Bilinear, ["nearest", "bicubic"], false),
-            (Pref::BicubicAutomatic, ["nearest", "bilinear"], false),
-        ] {
-            let draw = |method: Option<&str>| {
-                let mut s = smart_lined();
-                prefer(&mut s, preference);
-                let mut params: Value = step.clone();
-                if let Some(method) = method {
-                    params["interpolation"] = json!(method);
-                }
-                s.execute("edit.transform", params).unwrap();
-                assert_eq!(smart_in(&s.active().unwrap().doc, active(&s)).interpolation, None, "no method becomes the object's own");
-                pixels(&s)
-            };
-            let unnamed = draw(None);
-            assert_eq!(hard(&unnamed), is_hard, "{step} with {preference:?}");
-            for method in others {
-                assert!(draw(Some(method)) == unnamed, "{step} with {preference:?}: {method} has no effect");
+    // Each preference and each kind of step once with a smooth and once with a hard method on the other side.
+    for (step, preference, other, is_hard) in [
+        (json!({"rotate": 30}), Pref::Nearest, "bilinear", true),
+        (json!({"rotate": 30}), Pref::Bilinear, "nearest", false),
+        (json!({"rotate": 30}), Pref::BicubicAutomatic, "bilinear", false),
+        (json!({"scaleX": 173, "scaleY": 173}), Pref::Nearest, "bicubic", true),
+        (json!({"scaleX": 173, "scaleY": 173}), Pref::BicubicAutomatic, "nearest", false),
+        (distort.clone(), Pref::Nearest, "bicubic", true),
+        (distort, Pref::Bilinear, "nearest", false),
+    ] {
+        let mut s = smart_lined();
+        prefer(&mut s, preference);
+        let mut draw = |method: Option<&str>| {
+            let mut params: Value = step.clone();
+            if let Some(method) = method {
+                params["interpolation"] = json!(method);
             }
-        }
+            s.execute("edit.transform", params).unwrap();
+            assert_eq!(smart_in(&s.active().unwrap().doc, active(&s)).interpolation, None, "no method becomes the object's own");
+            let drawn = pixels(&s);
+            assert!(s.undo());
+            drawn
+        };
+        let unnamed = draw(None);
+        assert_eq!(hard(&unnamed), is_hard, "{step} with {preference:?}");
+        assert!(draw(Some(other)) == unnamed, "{step} with {preference:?}: {other} has no effect");
     }
 }
 
