@@ -1223,7 +1223,7 @@ const HOVER_COLORS: [(&str, &str); 9] = [
 ];
 
 /// Hover layer bounds › width: the five values the reference's combo lists.
-pub(crate) const HOVER_WIDTH_PRESETS: [f64; 5] = [0.5, 0.75, 1.0, 2.0, 3.0];
+const HOVER_WIDTH_PRESETS: [f64; 5] = [0.5, 0.75, 1.0, 2.0, 3.0];
 
 /// The colour choices of both Hover layer bounds dropdowns.
 pub(crate) fn hover_color_entries(with_custom: bool) -> Vec<Entry<Option<&'static str>>> {

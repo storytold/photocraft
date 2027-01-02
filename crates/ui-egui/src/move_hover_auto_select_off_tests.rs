@@ -1,11 +1,20 @@
-use egui::{Event, Modifiers, PointerButton};
+use egui::Modifiers;
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::guide_cursor_tests::{harness, hover, screen};
+use crate::canvas::testing::{click, move_to};
 use crate::state::Tool;
+
+/// A 200 by 200 document with the Move tool current and Auto-Select on.
+pub(super) fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = true;
+    app
+}
 
 pub(super) fn paint(app: &mut PhotocraftApp, bounds: Rect) -> LayerId {
     let layer = LayerId(app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
@@ -18,42 +27,38 @@ pub(super) fn paint(app: &mut PhotocraftApp, bounds: Rect) -> LayerId {
     layer
 }
 
+/// Drawn on the canvas: the pointer and the held key reach the rollover through its own pass.
 #[test]
 fn hover_with_transform_controls_and_auto_select_off_does_not_select_on_click() {
-    let mut h = harness(Tool::Move);
-    let app = h.state_mut();
-    let bounds = Rect::new(90, 110, 130, 145);
-    let painted = paint(app, bounds);
-    paint(app, Rect::new(290, 90, 335, 140));
+    let mut app = app();
+    let bounds = Rect::new(60, 80, 100, 115);
+    let painted = paint(&mut app, bounds);
+    paint(&mut app, Rect::new(150, 60, 195, 110));
     app.ui.tool_options.move_auto_select = false;
     app.ui.tool_options.move_show_transform = true;
-    h.run_steps(2);
+    let at = [80.0, 95.0];
 
-    hover(&mut h, 110.0, 125.0, Modifiers::NONE);
-    assert_eq!(h.state().canvas_hover_layer, Some(painted));
-    assert_eq!(super::target(h.state_mut(), Some([110.0, 125.0]), false, false), Some(bounds));
-    let st = h.state().session.active().unwrap();
+    move_to(&mut app, at, Modifiers::NONE);
+    assert_eq!(app.canvas_hover_layer, Some(painted));
+    assert_eq!(super::target(&mut app, Some(at), false, false), Some(bounds));
+    let st = app.session.active().unwrap();
     let (before, active, history) = (st.doc.clone(), st.active_layer, st.history.past_len());
     assert_ne!(active, Some(painted));
-    let pos = screen(&h, 110.0, 125.0);
-    for pressed in [true, false] {
-        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.run_steps(2);
-    }
-    let st = h.state().session.active().unwrap();
+    click(&mut app, at, Modifiers::NONE);
+    let st = app.session.active().unwrap();
     assert_eq!(st.doc, before);
     assert_eq!(st.active_layer, active);
     assert_eq!(st.history.past_len(), history);
 
-    h.state_mut().ui.tool_options.move_show_transform = false;
-    hover(&mut h, 110.0, 125.0, Modifiers::NONE);
-    assert_eq!(h.state().canvas_hover_layer, None);
-    hover(&mut h, 110.0, 125.0, Modifiers::COMMAND);
-    assert_eq!(h.state().canvas_hover_layer, Some(painted));
+    app.ui.tool_options.move_show_transform = false;
+    move_to(&mut app, at, Modifiers::NONE);
+    assert_eq!(app.canvas_hover_layer, None);
+    move_to(&mut app, at, Modifiers::COMMAND);
+    assert_eq!(app.canvas_hover_layer, Some(painted));
 
-    h.state_mut().ui.tool_options.move_auto_select = true;
-    hover(&mut h, 110.0, 125.0, Modifiers::NONE);
-    assert_eq!(h.state().canvas_hover_layer, Some(painted));
-    hover(&mut h, 110.0, 125.0, Modifiers::COMMAND);
-    assert_eq!(h.state().canvas_hover_layer, None);
+    app.ui.tool_options.move_auto_select = true;
+    move_to(&mut app, at, Modifiers::NONE);
+    assert_eq!(app.canvas_hover_layer, Some(painted));
+    move_to(&mut app, at, Modifiers::COMMAND);
+    assert_eq!(app.canvas_hover_layer, None);
 }
