@@ -279,13 +279,16 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
 
 /// Copy the library files into the bridge after the brushes, Actions and patterns, under a deadline of its own. A file that
 /// cannot be brought in (a timeout, a failed read, no room left in the store or in the browser's share for libraries, asked
-/// before the file is copied) stays as an empty file: the engine reports it as unreadable and leaves it alone, and the other
-/// files are not affected.
+/// before the file is copied) stays as an empty file that is marked as not loaded: the engine says it is stored, and leaves it
+/// alone, and the other files are not affected. A file that is unreadable in the browser's store itself is an empty file that
+/// the engine reports as damaged.
 async fn load_libraries(bridge: &Bridge, mut records: Vec<(String, Blob)>, unreadable: Vec<String>) {
     let deadline = js_sys::Date::now() + TIMEOUT_MS;
     let mut failure = None;
     for name in unreadable {
-        if let Err(error) = bridge.load_placeholder(&name) {
+        // What the browser cannot give back at all (not a Blob, or larger than a file can be) is the same at every start: it is a
+        // damaged file, not one left out this time, so `library.removeItem` can clear it.
+        if let Err(error) = bridge.load(&name, Vec::new()) {
             failure.get_or_insert(error);
         }
     }
