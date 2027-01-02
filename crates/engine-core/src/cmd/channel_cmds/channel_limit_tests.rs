@@ -174,3 +174,16 @@ fn a_refusal_at_the_limit_leaves_the_piece_floating() {
     float(&mut s);
     stays(&mut s, "image.mode.multichannel", json!({}));
 }
+
+/// A Multichannel merge without `documents` takes every matching document, so the check before
+/// dispatch counts those, not zero (review on #34304).
+#[test]
+fn a_multichannel_merge_without_documents_is_counted_before_dispatch() {
+    let mut s = crate::session();
+    for _ in 0..=MAX_CHANNELS {
+        s.execute("file.new", json!({"width": 1, "height": 1, "mode": "grayscale"})).unwrap();
+    }
+    let err = super::admit_command(&s, "channel.merge", &json!({"mode": "multichannel"})).expect_err("over the limit").to_string();
+    assert!(err.contains(&MAX_CHANNELS.to_string()), "{err}");
+    assert!(super::admit_command(&s, "channel.merge", &json!({})).is_ok(), "RGB takes three of them");
+}
