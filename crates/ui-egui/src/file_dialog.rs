@@ -488,16 +488,19 @@ impl PhotocraftApp {
             }
             // The web answers a download name, which has no folder to remember.
             let dir = doc.zip(Path::new(&path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf));
-            // An export's folder only once it has exported: a failed one doesn't move where
-            // the next export starts.
-            if matches!(kind, SaveKind::Linked) {
-                app.remember_linked_folder(&path);
-            } else if !export && let Some((doc, dir)) = dir.clone() {
+            // An export's or a linked file's folder only once it has written: a failed one
+            // doesn't move where the next one starts.
+            if !export
+                && !matches!(kind, SaveKind::Linked)
+                && let Some((doc, dir)) = dir.clone()
+            {
                 app.save_dirs.insert(doc, dir);
             }
             let exported = then(app, path.clone())?;
             if matches!(kind, SaveKind::Export) {
                 app.remember_picked_export_path(doc, Path::new(&path));
+            } else if matches!(kind, SaveKind::Linked) {
+                app.remember_linked_folder(&path);
             }
             Ok(exported)
         })

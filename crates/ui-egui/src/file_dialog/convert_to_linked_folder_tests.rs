@@ -66,6 +66,20 @@ fn it_opens_in_documents_first_and_then_in_its_own_last_folder() {
     assert_eq!(start(&mut restarted, &restarted_files, COMMAND), Some(a));
 }
 
+/// A conversion that fails does not move where the next one starts.
+#[test]
+fn a_failed_conversion_does_not_move_the_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut app, files) = new_app();
+    document(&mut app, root.path());
+    start(&mut app, &files, COMMAND);
+    // The document is closed while the dialog is open.
+    app.run("file.close", json!({"save": false})).unwrap();
+    answer(&mut app, &files, Some(root.path().join("one.pcraft")));
+    assert!(!root.path().join("one.pcraft").exists());
+    assert_eq!(app.session.prefs().file_handling.linked_folder, "");
+}
+
 /// Not measured: a folder that is gone counts as none.
 #[test]
 fn a_folder_that_is_gone_is_not_used() {
