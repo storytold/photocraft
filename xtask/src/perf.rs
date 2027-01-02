@@ -162,6 +162,13 @@ impl Scenario {
 
 pub fn parse_budgets(text: &str) -> Result<Budgets, String> {
     let b: Budgets = toml::from_str(text).map_err(|e| format!("{BUDGETS}: {e}"))?;
+    // Report files and results are both keyed by bench name.
+    let mut names = std::collections::BTreeSet::new();
+    for bench in &b.bench {
+        if !names.insert(bench.name.as_str()) {
+            return Err(format!("{BUDGETS}: duplicate bench name {}", bench.name));
+        }
+    }
     let mut ids = std::collections::BTreeSet::new();
     for s in &b.scenario {
         if !ids.insert(s.id.as_str()) {
@@ -169,7 +176,7 @@ pub fn parse_budgets(text: &str) -> Result<Budgets, String> {
         }
         match (&s.bench, &s.row, &s.not_measurable) {
             (Some(bench), Some(_), None) => {
-                if !b.bench.iter().any(|x| &x.name == bench) {
+                if !names.contains(bench.as_str()) {
                     return Err(format!("{BUDGETS}: scenario {} uses undefined bench `{bench}`", s.id));
                 }
             }
@@ -1234,6 +1241,24 @@ not_measurable = "needs a frame harness"
 
     fn report(rows: Value) -> Value {
         json!({"bench": "b", "rows": rows})
+    }
+
+    #[test]
+    fn benchmark_names_identify_reports_even_for_a_shared_example() {
+        let pair = r#"
+[[bench]]
+name = "canvas"
+package = "ui"
+example = "pan"
+
+[[bench]]
+name = "canvas_cpu"
+package = "ui"
+example = "pan"
+"#;
+        assert!(parse_budgets(pair).is_ok());
+        let duplicate = pair.replace("canvas_cpu", "canvas");
+        assert!(parse_budgets(&duplicate).is_err_and(|e| e.contains("duplicate") && e.contains("canvas")));
     }
 
     #[test]
