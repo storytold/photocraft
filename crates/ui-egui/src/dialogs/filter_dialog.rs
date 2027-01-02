@@ -1089,6 +1089,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
+    if command == photocraft_engine::lens_cmds::LENS {
+        add_lens_settings_row(app, &mut list);
+    }
     // Rasterizing smart objects is asked after OK instead (#14265); the command keeps the parameter for callers. A
     // recorded step's value travels in the dialog's captured state instead (`convert_profile_smart_alert::keep_recorded`).
     if command == CONVERT_PROFILE {
@@ -1230,6 +1233,12 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     }
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
+    }
+    if command == photocraft_engine::lens_cmds::LENS {
+        fields.set(LENS_DEFAULTS_KEY, FieldValue::Json(Value::Object(lens_default_manual_values(params))));
+        if let Some(previous) = lens_previous_correction(app.ctx()) {
+            fields.set(LENS_PREVIOUS_KEY, FieldValue::Json(Value::Object(previous)));
+        }
     }
     fields
 }
@@ -1519,6 +1528,155 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
+    }
+    if command == photocraft_engine::lens_cmds::LENS {
+        remember_lens_previous_correction(ctx, &result.fields);
+    }
+}
+
+/// Lens Correction's Settings dropdown (#30710): Lens Default (always greyed for now),
+/// Previous Correction (greyed until an OK in this dialog), Custom, Default Correction.
+const LENS_SETTINGS_KEY: &str = "settings";
+const LENS_SETTINGS_LENS_DEFAULT: &str = "lensDefault";
+const LENS_SETTINGS_PREVIOUS: &str = "previousCorrection";
+const LENS_SETTINGS_CUSTOM: &str = "custom";
+const LENS_SETTINGS_DEFAULT: &str = "defaultCorrection";
+/// Hidden JSON map of the dialog's default manual values, read by [`lens_settings_changed`].
+const LENS_DEFAULTS_KEY: &str = "__lensDefaultCorrection";
+/// Hidden JSON map of the last confirmed dialog's manual values, read by [`lens_settings_changed`].
+const LENS_PREVIOUS_KEY: &str = "__lensPreviousCorrection";
+
+fn lens_previous_save_key() -> SaveKey {
+    SaveKey::new("photocraft.filter.lensCorrection.previousCorrection")
+}
+
+/// Whether `key` is a manual field of Lens Correction (not its Settings dropdown, the lens profile choice with its
+/// Focal Length, or internal keys).
+fn is_lens_manual_key(key: &str) -> bool {
+    !key.starts_with('_') && key != LENS_SETTINGS_KEY && key != "profile" && key != "focalLength"
+}
+
+/// Adds Lens Correction's Settings dropdown (#30710) and switches it to Custom on any manual-field edit.
+fn add_lens_settings_row(app: &PhotocraftApp, list: &mut Vec<Param>) {
+    for p in list.iter_mut() {
+        if is_lens_manual_key(&p.key) {
+            *p = p.clone().on_change(lens_manual_field_changed);
+        }
+    }
+    let options = vec![
+        (LENS_SETTINGS_LENS_DEFAULT.to_owned(), Label::from(tl!("Lens Default"))),
+        (LENS_SETTINGS_PREVIOUS.to_owned(), Label::from(tl!("Previous Correction"))),
+        (LENS_SETTINGS_CUSTOM.to_owned(), Label::from(tl!("Custom"))),
+        (LENS_SETTINGS_DEFAULT.to_owned(), Label::from(tl!("Default Correction"))),
+    ];
+    let mut disabled = vec![LENS_SETTINGS_LENS_DEFAULT];
+    if lens_previous_correction(app.ctx()).is_none() {
+        disabled.push(LENS_SETTINGS_PREVIOUS);
+    }
+    let settings = Param::new(LENS_SETTINGS_KEY, Label::from(tl!("Settings")), ParamKind::choice(options, Some(LENS_SETTINGS_DEFAULT.to_owned())))
+        .disabled_options(disabled)
+        .on_change(lens_settings_changed)
+        .not_remembered();
+    list.insert(0, settings);
+}
+
+fn lens_manual_field_changed(fields: &mut DialogFields) {
+    fields.set(LENS_SETTINGS_KEY, FieldValue::Text(LENS_SETTINGS_CUSTOM.to_owned()));
+}
+
+fn lens_settings_changed(fields: &mut DialogFields) {
+    let source = match fields.text(LENS_SETTINGS_KEY) {
+        Some(LENS_SETTINGS_DEFAULT) => LENS_DEFAULTS_KEY,
+        Some(LENS_SETTINGS_PREVIOUS) => LENS_PREVIOUS_KEY,
+        _ => return,
+    };
+    let Some(FieldValue::Json(Value::Object(values))) = fields.get(source).cloned() else { return };
+    let Some(FieldValue::Json(Value::Object(rows))) = fields.get(LENS_DEFAULTS_KEY).cloned() else { return };
+    apply_lens_manual_values(fields, &values, &rows);
+}
+
+/// Sets the manual rows of `rows` (the opening defaults map) from `values`; any other key of `values` is ignored, so a
+/// stale entry of an older saved map (or the captured `target`) can't reach the dialog.
+fn apply_lens_manual_values(fields: &mut DialogFields, values: &Map<String, Value>, rows: &Map<String, Value>) {
+    for (key, value) in values {
+        if !is_lens_manual_key(key) || !rows.contains_key(key) {
+            continue;
+        }
+        match value {
+            Value::Bool(b) => fields.set(key.clone(), FieldValue::Bool(*b)),
+            Value::Number(n) => {
+                if let Some(v) = n.as_f64() {
+                    fields.set(key.clone(), FieldValue::Number(v));
+                }
+            }
+            Value::String(s) => fields.set(key.clone(), FieldValue::Text(s.clone())),
+            _ => {}
+        }
+    }
+}
+
+/// Default values of Lens Correction's manual rows, as a JSON object.
+fn lens_default_manual_values(params: &[Param]) -> Map<String, Value> {
+    let mut defaults = DialogFields::new();
+    for p in params {
+        if is_lens_manual_key(&p.key)
+            && let Some(value) = p.kind.default_value()
+        {
+            defaults.set(p.key.clone(), value);
+        }
+    }
+    match serde_json::to_value(&defaults) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
+/// The manual values saved from the last confirmed Lens Correction dialog, if any.
+fn lens_previous_correction(ctx: &egui::Context) -> Option<Map<String, Value>> {
+    let saved = craft::ui::runtime::memory::saved_value::<Option<DialogFields>>(ctx, &lens_previous_save_key())?;
+    match serde_json::to_value(&saved) {
+        Ok(Value::Object(map)) if !map.is_empty() => Some(map),
+        _ => None,
+    }
+}
+
+/// Stores all manual values of a confirmed Lens Correction dialog for `Previous Correction` (#30710),
+/// including fields left at their defaults.
+fn remember_lens_previous_correction(ctx: &egui::Context, fields: &DialogFields) {
+    let defaults = match fields.get(LENS_DEFAULTS_KEY) {
+        Some(FieldValue::Json(Value::Object(defaults))) => defaults.clone(),
+        _ => Map::new(),
+    };
+    let mut stored = defaults.clone();
+    if let Ok(Value::Object(current)) = serde_json::to_value(fields) {
+        // Only keys that have a row: the fields also hold the captured `target` and other non-row values.
+        for (key, value) in current {
+            if stored.contains_key(&key) {
+                stored.insert(key, value);
+            }
+        }
+    }
+    let mut saved = DialogFields::new();
+    apply_lens_manual_values(&mut saved, &stored, &defaults);
+    craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, &lens_previous_save_key(), Some(saved));
+}
+
+/// Whether any manual field in `opening` differs from Lens Correction's defaults (for smart-filter editing).
+fn lens_differs_from_defaults(opening: &DialogFields) -> bool {
+    let Some(FieldValue::Json(Value::Object(defaults))) = opening.get(LENS_DEFAULTS_KEY) else { return false };
+    let Ok(Value::Object(current)) = serde_json::to_value(opening) else { return false };
+    defaults.iter().any(|(key, default)| {
+        current.get(key).is_some_and(|value| match (value.as_f64(), default.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() > 1e-9,
+            _ => value != default,
+        })
+    })
+}
+
+/// Drops Lens Correction's UI-only Settings dropdown choice from the command payload.
+fn strip_lens_settings_param(command: &str, map: &mut Map<String, Value>) {
+    if command == photocraft_engine::lens_cmds::LENS {
+        map.remove(LENS_SETTINGS_KEY);
     }
 }
 
@@ -2601,6 +2759,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("quality", FieldValue::Text("high".into()));
     }
     overlay(&params, recorded, &mut opening);
+    if command == photocraft_engine::lens_cmds::LENS && lens_differs_from_defaults(&opening) {
+        opening.set(LENS_SETTINGS_KEY, FieldValue::Text(LENS_SETTINGS_CUSTOM.to_owned()));
+    }
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
         for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
@@ -2920,6 +3081,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         super::auto_align_ui::command_params(&mut map, fields);
     }
     adapt_calculations_sources(command, &mut map);
+    strip_lens_settings_param(command, &mut map);
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
     // Drop display-only and other keys a closed schema does not take (Bitmap's Input row is
