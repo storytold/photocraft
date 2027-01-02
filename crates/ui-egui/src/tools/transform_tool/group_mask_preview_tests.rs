@@ -525,3 +525,91 @@ fn gpu_masked_group_preview_reuses_cached_textures_while_resizing() {
     });
     assert_eq!(empty, Some(true), "committing Free Transform must release cached GPU mask preview textures");
 }
+
+/// Regression: after a non-loss GPU fault triggers a GPU canvas rebuild (`set_wgpu`),
+/// `GpuMaskResources` must not retain the old faulted `DeviceHealth`; the masked Free Transform
+/// preview must rebuild its GPU resources, upload textures, and keep drawing.
+#[test]
+fn gpu_masked_group_preview_recovers_after_gpu_canvas_rebuild() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let require_gpu = std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some();
+    let renderer = match std::panic::catch_unwind(egui_kittest::wgpu::WgpuTestRenderer::new) {
+        Ok(r) => r,
+        Err(error) if require_gpu => std::panic::resume_unwind(error),
+        Err(_) => return,
+    };
+    let mut harness = egui_kittest::Harness::<Box<PhotocraftApp>>::builder()
+        .with_size(egui::vec2(1100.0, 760.0))
+        .with_pixels_per_point(1.0)
+        .with_max_steps(32)
+        .renderer(renderer)
+        .build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                app.set_wgpu(rs.clone());
+            }
+            app
+        });
+    {
+        let app = harness.state_mut();
+        app.session.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
+        app.sync_views();
+        add(app, pixels("blue", Rect::new(30, 40, 90, 100), [0.0, 0.0, 1.0, 1.0]));
+    }
+    harness.run_steps(2);
+    let _ = harness.render();
+    if harness.state().gpu.is_none() {
+        assert!(
+            !require_gpu,
+            "PHOTOCRAFT_REQUIRE_GPU_TESTS is set but app.gpu failed to initialize (fallback={:?}, fault={:?})",
+            harness.state().perf.gpu_info.fallback,
+            harness.state().gpu_fault,
+        );
+        return;
+    }
+    let id = harness.state().session.active().unwrap().active_layer.unwrap();
+    edit(harness.state_mut(), |doc| {
+        doc.layer_mut(id).unwrap().mask = Some(hiding(Rect::new(30, 40, 50, 100)));
+    });
+    group(harness.state_mut(), |g| g.mask = Some(hiding(Rect::new(100, 0, 200, 160))));
+    open_box(harness.state_mut());
+    scale_box(harness.state_mut(), 1.2, 1.2);
+    harness.step();
+    let _ = harness.render().expect("initial render");
+
+    let mask_res_state = |app: &PhotocraftApp| {
+        let rs = app.gpu_render_state.as_ref()?;
+        let renderer = rs.renderer.read();
+        let res = renderer.callback_resources.get::<super::super::gpu_mask::GpuMaskResources>()?;
+        Some((res.stats(), res.is_ready()))
+    };
+    let ((layer_before, mask_before, draws_before), ready_before) = mask_res_state(harness.state()).expect("initial GpuMaskResources");
+    assert!(ready_before && layer_before >= 1 && mask_before == 1 && draws_before >= 1);
+
+    // Fault the first canvas's DeviceHealth with an OOM error so `check_gpu` rebuilds the GPU
+    // canvas via `set_wgpu` with a fresh `DeviceHealth`.
+    let old_health = harness.state().gpu_health().expect("gpu health");
+    old_health.mark(photocraft_gpu::Fault::Error("Out of Memory".into()));
+    assert!(!old_health.is_ok());
+
+    scale_box(harness.state_mut(), 1.1, 1.1);
+    harness.step();
+    let _ = harness.render().expect("rebuild render");
+    // Render one more frame after rebuild to confirm the new GPU mask resources upload and draw.
+    scale_box(harness.state_mut(), 1.05, 1.05);
+    harness.step();
+    let _ = harness.render().expect("post-rebuild render");
+
+    assert!(harness.state().gpu.is_some(), "GPU canvas must have rebuilt after OOM");
+    assert!(harness.state().gpu_health().is_some_and(|h| h.is_ok()), "rebuilt GPU canvas must have fresh healthy DeviceHealth");
+    let ((layer_after, mask_after, draws_after), ready_after) = mask_res_state(harness.state()).expect("rebuilt GpuMaskResources");
+    assert!(ready_after, "GpuMaskResources must hold healthy DeviceHealth and valid bind group after rebuild");
+    assert!(layer_after >= 1, "rebuilt GpuMaskResources must upload layer texture: {layer_after}");
+    assert_eq!(mask_after, 1, "rebuilt GpuMaskResources must upload stationary mask once: {mask_after}");
+    assert!(draws_after >= 1, "rebuilt GpuMaskResources must draw: {draws_after}");
+    let styled_builds = harness.state().transform_preview.as_ref().and_then(|pv| pv.styled.as_ref()).map(|s| s.builds()).unwrap_or(0);
+    assert_eq!(styled_builds, 0, "rebuilt GPU masked quad must stay off the CPU StyledPreview path");
+
+    commit(harness.state_mut());
+}

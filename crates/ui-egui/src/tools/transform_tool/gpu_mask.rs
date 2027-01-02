@@ -33,6 +33,9 @@ const UNIFORM_FLOATS: usize = 44;
 const UNIFORM_SIZE: u64 = (UNIFORM_FLOATS * size_of::<f32>()) as u64;
 /// Cap on the stationary mask texture's longer side (4096 × 4096 R8Unorm = 16 MiB).
 const MAX_MASK_SIDE: u32 = 4096;
+/// Coarse alignment step (in mask texels) for viewport-clipped large-canvas masks so small pans
+/// stay within the cached texture without re-rasterizing or re-uploading.
+const MASK_TILE_TEXELS: u32 = 256;
 
 const MASKED_QUAD_WGSL: &str = r#"
 struct Uniforms {
@@ -180,6 +183,16 @@ struct MaskKey {
     doc: MaskDocKey,
     area: Rect,
     k: u32,
+}
+
+impl MaskKey {
+    fn covers(&self, doc: MaskDocKey, required: Rect, k: u32) -> bool {
+        self.doc == doc && self.k == k && rect_contains(self.area, required)
+    }
+}
+
+fn rect_contains(outer: Rect, inner: Rect) -> bool {
+    outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && outer.x1 >= inner.x1 && outer.y1 >= inner.y1
 }
 
 struct CachedLayer {
@@ -350,6 +363,19 @@ impl GpuMaskResources {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         !self.has_cached()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_ready(&self) -> bool {
+        self.health.is_ok() && self.bind_group.is_some()
+    }
+}
+
+/// Removes any cached `GpuMaskResources` from `rs` so a GPU canvas rebuild (`set_wgpu`) never
+/// leaves a stale `DeviceHealth` or device resources behind.
+pub(crate) fn reset(rs: &eframe::egui_wgpu::RenderState) {
+    if rs.renderer.read().callback_resources.get::<GpuMaskResources>().is_some() {
+        rs.renderer.write().callback_resources.remove::<GpuMaskResources>();
     }
 }
 
@@ -523,10 +549,44 @@ impl CallbackTrait for MaskedQuadCallback {
 enum MaskPlan {
     /// Canvas is completely outside the viewport; nothing to draw.
     Offscreen,
-    /// Rasterize `area` at integer reduction `k >= 1` (`k == 1` preserves every document pixel).
-    Cache { area: Rect, k: u32 },
+    /// Rasterize `area` (padded/tile-aligned) at integer reduction `k >= 1` (`k == 1` preserves
+    /// every document pixel), or reuse an existing cached mask at the same `k` that already
+    /// covers `required`.
+    Cache { required: Rect, area: Rect, k: u32 },
     /// Even viewport-clipped, `k > 1` would drop detail visible at the current zoom; fall back to CPU.
     FallbackCpu,
+}
+
+fn align_down(v: i32, base: i32, step: i32) -> i32 {
+    base.saturating_add(v.saturating_sub(base).div_euclid(step).saturating_mul(step))
+}
+
+fn align_up(v: i32, base: i32, step: i32) -> i32 {
+    let d = v.saturating_sub(base);
+    base.saturating_add(d.saturating_add(step - 1).div_euclid(step).saturating_mul(step))
+}
+
+/// Expands a viewport-clipped mask axis `[lo, hi]` onto a coarse `MASK_TILE_TEXELS * k` grid
+/// (with headroom when the budget `max_mask * k` permits) so small pans reuse the cached mask
+/// without ever increasing `k`.
+fn expand_axis(lo: i32, hi: i32, min: i32, max: i32, k: u32, max_mask: u32) -> (i32, i32) {
+    let cap = max_mask.saturating_mul(k);
+    let step = MASK_TILE_TEXELS.saturating_mul(k);
+    let Ok(step_i) = i32::try_from(step) else {
+        return (lo, hi);
+    };
+    if step_i <= 1 {
+        return (lo, hi);
+    }
+    let half = step_i / 2;
+    for margin in [half, 0] {
+        let slo = align_down(lo.saturating_sub(margin), min, step_i).clamp(min, max);
+        let shi = align_up(hi.saturating_add(margin), min, step_i).clamp(min, max);
+        if shi >= slo && u32::try_from(shi.saturating_sub(slo)).is_ok_and(|w| w <= cap) {
+            return (slo, shi);
+        }
+    }
+    (lo, hi)
 }
 
 fn plan_mask_cache(canvas: Rect, view_rect: egui::Rect, zoom: f32, max_mask: u32, to_doc: impl Fn(egui::Pos2) -> Point) -> MaskPlan {
@@ -534,59 +594,53 @@ fn plan_mask_cache(canvas: Rect, view_rect: egui::Rect, zoom: f32, max_mask: u32
         return MaskPlan::FallbackCpu;
     }
     let max_mask = max_mask.max(1);
-    let area = if canvas.width() <= max_mask && canvas.height() <= max_mask {
+    if canvas.width() <= max_mask && canvas.height() <= max_mask {
+        return MaskPlan::Cache { required: canvas, area: canvas, k: 1 };
+    }
+    let corners = [view_rect.left_top(), view_rect.right_top(), view_rect.right_bottom(), view_rect.left_bottom()];
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    let mut all_finite = true;
+    for c in corners {
+        let p = to_doc(c);
+        if !(p.x.is_finite() && p.y.is_finite()) {
+            all_finite = false;
+            break;
+        }
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    let visible = if !all_finite {
         canvas
     } else {
-        let corners = [view_rect.left_top(), view_rect.right_top(), view_rect.right_bottom(), view_rect.left_bottom()];
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        let mut all_finite = true;
-        for c in corners {
-            let p = to_doc(c);
-            if !(p.x.is_finite() && p.y.is_finite()) {
-                all_finite = false;
-                break;
-            }
-            min_x = min_x.min(p.x);
-            min_y = min_y.min(p.y);
-            max_x = max_x.max(p.x);
-            max_y = max_y.max(p.y);
+        let x0 = ((min_x.floor() - 2.0).max(f64::from(canvas.x0)) as i32).clamp(canvas.x0, canvas.x1);
+        let y0 = ((min_y.floor() - 2.0).max(f64::from(canvas.y0)) as i32).clamp(canvas.y0, canvas.y1);
+        let x1 = ((max_x.ceil() + 2.0).min(f64::from(canvas.x1)) as i32).clamp(canvas.x0, canvas.x1);
+        let y1 = ((max_y.ceil() + 2.0).min(f64::from(canvas.y1)) as i32).clamp(canvas.y0, canvas.y1);
+        let visible = Rect::new(x0, y0, x1, y1);
+        if visible.is_empty() {
+            return MaskPlan::Offscreen;
         }
-        if !all_finite {
-            canvas
-        } else {
-            let x0 = ((min_x.floor() - 2.0).max(f64::from(canvas.x0)) as i32).clamp(canvas.x0, canvas.x1);
-            let y0 = ((min_y.floor() - 2.0).max(f64::from(canvas.y0)) as i32).clamp(canvas.y0, canvas.y1);
-            let x1 = ((max_x.ceil() + 2.0).min(f64::from(canvas.x1)) as i32).clamp(canvas.x0, canvas.x1);
-            let y1 = ((max_y.ceil() + 2.0).min(f64::from(canvas.y1)) as i32).clamp(canvas.y0, canvas.y1);
-            let visible = Rect::new(x0, y0, x1, y1);
-            if visible.is_empty() {
-                return MaskPlan::Offscreen;
-            }
-            visible
-        }
+        visible
     };
-    let mut k = area.width().max(area.height()).div_ceil(max_mask).max(1);
-    let mut area = area;
+    let mut k = visible.width().max(visible.height()).div_ceil(max_mask).max(1);
+    let mut required = visible;
     if k > 1 {
         // Keep reduced-mask origins on a fixed document-space grid for `k` so panning by a single
         // document pixel cannot shift the sampling phase of `rasterize_combined`, and extend upper
         // bounds outward to complete `k × k` blocks with a `k`-pixel linear-filtering margin.
-        let base_area = area;
+        let base_area = visible;
         loop {
             let ki = i32::try_from(k).unwrap_or(i32::MAX);
-            let align_down = |v: i32, base: i32| base.saturating_add(v.saturating_sub(base).div_euclid(ki).saturating_mul(ki));
-            let align_up = |v: i32, base: i32| {
-                let d = v.saturating_sub(base);
-                base.saturating_add(d.saturating_add(ki - 1).div_euclid(ki).saturating_mul(ki))
-            };
-            let ax0 = align_down(base_area.x0.saturating_sub(ki), canvas.x0).clamp(canvas.x0, canvas.x1);
-            let ay0 = align_down(base_area.y0.saturating_sub(ki), canvas.y0).clamp(canvas.y0, canvas.y1);
-            let ax1 = align_up(base_area.x1.saturating_add(ki), canvas.x0).clamp(canvas.x0, canvas.x1);
-            let ay1 = align_up(base_area.y1.saturating_add(ki), canvas.y0).clamp(canvas.y0, canvas.y1);
+            let ax0 = align_down(base_area.x0.saturating_sub(ki), canvas.x0, ki).clamp(canvas.x0, canvas.x1);
+            let ay0 = align_down(base_area.y0.saturating_sub(ki), canvas.y0, ki).clamp(canvas.y0, canvas.y1);
+            let ax1 = align_up(base_area.x1.saturating_add(ki), canvas.x0, ki).clamp(canvas.x0, canvas.x1);
+            let ay1 = align_up(base_area.y1.saturating_add(ki), canvas.y0, ki).clamp(canvas.y0, canvas.y1);
             let aligned = Rect::new(ax0, ay0, ax1, ay1);
             let new_k = aligned.width().max(aligned.height()).div_ceil(max_mask).max(1);
             if new_k <= k {
-                area = aligned;
+                required = aligned;
                 break;
             }
             k = new_k;
@@ -595,7 +649,10 @@ fn plan_mask_cache(canvas: Rect, view_rect: egui::Rect, zoom: f32, max_mask: u32
     if k > 1 && zoom * (k as f32) > 1.0 {
         return MaskPlan::FallbackCpu;
     }
-    MaskPlan::Cache { area, k }
+    let (ex0, ex1) = expand_axis(required.x0, required.x1, canvas.x0, canvas.x1, k, max_mask);
+    let (ey0, ey1) = expand_axis(required.y0, required.y1, canvas.y0, canvas.y1, k, max_mask);
+    let area = Rect::new(ex0, ey0, ex1, ey1);
+    MaskPlan::Cache { required, area, k }
 }
 
 /// Attempts to build a GPU-accelerated masked-quad paint callback for a mask-only Free Transform
@@ -683,9 +740,9 @@ pub(super) fn try_show(
     }
 
     let max_mask = (max_dim as u32).clamp(1, MAX_MASK_SIDE);
-    let (mask_area, mask_k) = match plan_mask_cache(canvas, rect, zoom, max_mask, |c| space.view.to_doc(c)) {
+    let (mask_required, mask_area, mask_k) = match plan_mask_cache(canvas, rect, zoom, max_mask, |c| space.view.to_doc(c)) {
         MaskPlan::Offscreen => return Some(egui::Shape::Noop),
-        MaskPlan::Cache { area, k } => (area, k),
+        MaskPlan::Cache { required, area, k } => (required, area, k),
         MaskPlan::FallbackCpu => return None,
     };
 
@@ -694,22 +751,23 @@ pub(super) fn try_show(
         MaskDocKey { session: pv.session, doc_revision: layer_source.doc_revision(), layer: layer_source.layer_id(), part: layer_source.is_part(), canvas };
     let mask_key = MaskKey { doc: doc_key, area: mask_area, k: mask_k };
 
-    // Lazily create GpuMaskResources and check whether cached textures match.
-    let (need_layer, need_mask, cached_mask_dims, cached_prepared) = {
+    // Lazily create (or rebuild after a fault/canvas rebuild) GpuMaskResources and check whether
+    // cached textures match.
+    let (need_layer, need_mask, cached_mask_info, cached_prepared) = {
         let mut renderer = rs.renderer.write();
-        if renderer.callback_resources.get::<GpuMaskResources>().is_none() {
+        if renderer.callback_resources.get::<GpuMaskResources>().is_none_or(|r| !r.health.is_ok()) {
             let res = health.guard(Some(&rs.device), || GpuMaskResources::new(&rs.device, rs.target_format, health.clone()))?;
             renderer.callback_resources.insert(res);
         }
         let res = renderer.callback_resources.get_mut::<GpuMaskResources>()?;
         let layer_ok = res.layer.as_ref().is_some_and(|l| l.key.matches(pv.session, choice.level, display_key, &image));
-        let mask_ok = res.mask.as_ref().is_some_and(|m| m.key == mask_key);
+        let mask_ok = res.mask.as_ref().is_some_and(|m| m.key.covers(doc_key, mask_required, mask_k));
         let prepared = (!mask_ok).then(|| res.prepared_masks.as_ref().filter(|(k, _)| *k == doc_key).map(|(_, m)| Arc::clone(m))).flatten();
         #[cfg(test)]
         {
             res.draws += 1;
         }
-        (!layer_ok, !mask_ok, res.mask.as_ref().map(|m| (m.size, m.k)), prepared)
+        (!layer_ok, !mask_ok, res.mask.as_ref().map(|m| (m.key.area, m.size, m.k)), prepared)
     };
 
     let pending_layer = if need_layer {
@@ -746,9 +804,9 @@ pub(super) fn try_show(
         None
     };
 
-    let (mask_size, mask_k) = match (&pending_mask, cached_mask_dims) {
-        (Some(pm), _) => (pm.size, pm.k),
-        (None, Some(dims)) => dims,
+    let (effective_area, mask_size, mask_k) = match (&pending_mask, cached_mask_info) {
+        (Some(pm), _) => (pm.key.area, pm.size, pm.k),
+        (None, Some(info)) => info,
         (None, None) => return None,
     };
 
@@ -794,8 +852,8 @@ pub(super) fn try_show(
         ih as f32,
         uv[0] * iw as f32,
         uv[1] * ih as f32,
-        mask_area.x0 as f32,
-        mask_area.y0 as f32,
+        effective_area.x0 as f32,
+        effective_area.y0 as f32,
         (mask_size[0].saturating_mul(mask_k)).max(1) as f32,
         (mask_size[1].saturating_mul(mask_k)).max(1) as f32,
         canvas.width() as f32,
@@ -815,13 +873,18 @@ pub(super) fn try_show(
 mod tests {
     use super::*;
 
+    fn dummy_doc_key(canvas: Rect) -> MaskDocKey {
+        MaskDocKey { session: 1, doc_revision: 1, layer: LayerId(1), part: false, canvas }
+    }
+
     #[test]
     fn large_canvas_zoomed_in_clips_mask_to_viewport_at_full_resolution() {
         let canvas = Rect::new(0, 0, 8192, 200);
         let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1100.0, 200.0));
-        // 100% zoom around origin: visible document width is 1102 px <= 4096, so k must be 1.
+        // 100% zoom around origin: visible document width is 1102 px <= 4096, so k must be 1
+        // and the padded area snaps outward to a 256 px tile grid with pan headroom.
         let plan = plan_mask_cache(canvas, view, 1.0, MAX_MASK_SIDE, |c| Point::new(f64::from(c.x), f64::from(c.y)));
-        assert_eq!(plan, MaskPlan::Cache { area: Rect::new(0, 0, 1102, 200), k: 1 });
+        assert_eq!(plan, MaskPlan::Cache { required: Rect::new(0, 0, 1102, 200), area: Rect::new(0, 0, 1280, 200), k: 1 });
     }
 
     #[test]
@@ -839,18 +902,19 @@ mod tests {
         let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(2048.0, 2048.0));
         // 25% zoom: each screen pixel spans 4 doc pixels, while k=2 spans 2 doc pixels (zoom*k = 0.5 <= 1.0).
         let plan = plan_mask_cache(canvas, view, 0.25, MAX_MASK_SIDE, |c| Point::new(f64::from(c.x) * 4.0, f64::from(c.y) * 4.0));
-        assert_eq!(plan, MaskPlan::Cache { area: canvas, k: 2 });
+        assert_eq!(plan, MaskPlan::Cache { required: canvas, area: canvas, k: 2 });
     }
 
     #[test]
     fn reduced_mask_origin_stays_on_fixed_document_grid_while_panning() {
         let canvas = Rect::new(0, 0, 16384, 200);
         let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1250.0, 50.0));
-        // 25% zoom: 1250 screen px = 5000 doc px -> k = 2. Panning by 1 doc px must keep x0 aligned to 2.
+        // 25% zoom: 1250 screen px = 5000 doc px -> k = 2. Panning by 1 doc px keeps x0 aligned to 2
+        // and reuses the same tile-padded area.
         let p0 = plan_mask_cache(canvas, view, 0.25, MAX_MASK_SIDE, |c| Point::new(100.0 + f64::from(c.x) * 4.0, f64::from(c.y) * 4.0));
         let p1 = plan_mask_cache(canvas, view, 0.25, MAX_MASK_SIDE, |c| Point::new(101.0 + f64::from(c.x) * 4.0, f64::from(c.y) * 4.0));
-        assert_eq!(p0, MaskPlan::Cache { area: Rect::new(96, 0, 5104, 200), k: 2 });
-        assert_eq!(p1, MaskPlan::Cache { area: Rect::new(96, 0, 5106, 200), k: 2 });
+        assert_eq!(p0, MaskPlan::Cache { required: Rect::new(96, 0, 5104, 200), area: Rect::new(0, 0, 5632, 200), k: 2 });
+        assert_eq!(p1, MaskPlan::Cache { required: Rect::new(96, 0, 5106, 200), area: Rect::new(0, 0, 5632, 200), k: 2 });
     }
 
     #[test]
@@ -859,7 +923,8 @@ mod tests {
         let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(2047.0, 50.0));
         let plan = plan_mask_cache(canvas, view, 0.25, MAX_MASK_SIDE, |c| Point::new(101.0 + f64::from(c.x) * 4.0, f64::from(c.y) * 4.0));
         match plan {
-            MaskPlan::Cache { area, k } => {
+            MaskPlan::Cache { required, area, k } => {
+                assert!(rect_contains(area, required));
                 assert!(area.width().div_ceil(k) <= MAX_MASK_SIDE);
                 assert!(area.height().div_ceil(k) <= MAX_MASK_SIDE);
                 assert_eq!((area.x0 - canvas.x0) % (k as i32), 0);
@@ -873,6 +938,59 @@ mod tests {
         let canvas = Rect::new(0, 0, 32768, 200);
         let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(3750.0, 25.0));
         let plan = plan_mask_cache(canvas, view, 0.125, MAX_MASK_SIDE, |c| Point::new(98.0 + f64::from(c.x) * 8.0, f64::from(c.y) * 8.0));
-        assert_eq!(plan, MaskPlan::Cache { area: Rect::new(88, 0, 30112, 200), k: 8 });
+        assert_eq!(plan, MaskPlan::Cache { required: Rect::new(88, 0, 30112, 200), area: Rect::new(0, 0, 32768, 200), k: 8 });
+    }
+
+    #[test]
+    fn large_canvas_panning_at_full_resolution_reuses_cached_mask_across_steps() {
+        let canvas = Rect::new(0, 0, 8192, 8192);
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1100.0, 760.0));
+        let doc = dummy_doc_key(canvas);
+        let plan_at = |ox: f64, oy: f64| match plan_mask_cache(canvas, view, 1.0, MAX_MASK_SIDE, |c| Point::new(ox + f64::from(c.x), oy + f64::from(c.y))) {
+            MaskPlan::Cache { required, area, k } => (required, area, k),
+            other => panic!("expected Cache plan, got {other:?}"),
+        };
+
+        let (_, initial_area, k) = plan_at(512.0, 512.0);
+        assert_eq!(k, 1);
+        let cached = MaskKey { doc, area: initial_area, k };
+
+        // Panning by 1 px, 10 px, or 100 px in either direction must stay inside the cached mask.
+        for (ox, oy) in [(513.0, 512.0), (511.0, 512.0), (522.0, 520.0), (420.0, 420.0), (610.0, 610.0)] {
+            let (required, _, k_step) = plan_at(ox, oy);
+            assert!(cached.covers(doc, required, k_step), "pan to ({ox}, {oy}) should reuse cached area {:?} for required {:?}", cached.area, required,);
+        }
+
+        // Panning far outside the padded area misses and plans a new padded cache window.
+        let (far_req, far_area, far_k) = plan_at(1500.0, 512.0);
+        assert!(!cached.covers(doc, far_req, far_k));
+        assert!(rect_contains(far_area, far_req));
+        assert_eq!(far_k, 1);
+    }
+
+    #[test]
+    fn large_canvas_tile_padding_never_bumps_k_near_max_mask() {
+        let canvas = Rect::new(0, 0, 8192, 200);
+        // 4050 px visible (+ 4 px margin = 4054 px) is just under MAX_MASK_SIDE = 4096.
+        // Tile padding must stay within 4096 so k stays 1 instead of falling back to CPU.
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(4050.0, 200.0));
+        let plan = plan_mask_cache(canvas, view, 1.0, MAX_MASK_SIDE, |c| Point::new(50.0 + f64::from(c.x), f64::from(c.y)));
+        match plan {
+            MaskPlan::Cache { required, area, k } => {
+                assert_eq!(k, 1);
+                assert!(rect_contains(area, required));
+                assert!(area.width() <= MAX_MASK_SIDE);
+                assert!(area.height() <= MAX_MASK_SIDE);
+            }
+            other => panic!("expected k=1 cache near max_mask, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reduced_cached_mask_is_not_reused_when_zoomed_in_to_full_resolution() {
+        let canvas = Rect::new(0, 0, 8192, 8192);
+        let doc = dummy_doc_key(canvas);
+        let cached = MaskKey { doc, area: canvas, k: 2 };
+        assert!(!cached.covers(doc, Rect::new(0, 0, 1000, 1000), 1));
     }
 }

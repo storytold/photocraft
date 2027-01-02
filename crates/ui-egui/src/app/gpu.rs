@@ -11,6 +11,7 @@ impl PhotocraftApp {
         // The browser has no adapter list (egui-wgpu only has it natively).
         #[cfg(not(target_arch = "wasm32"))]
         self.perf.gpu_info.set_available(&rs.available_adapters);
+        crate::tools::transform_tool::reset_gpu_mask(&rs);
         self.gpu_render_state = Some(rs.clone());
         let gpu = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu_canvas::GpuCanvas::with_tile(&rs, Some(tile)))) {
             Ok(gpu) => gpu,
