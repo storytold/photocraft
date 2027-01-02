@@ -1,0 +1,160 @@
+//! #31385: on the mask page, a layer whose only mask is a vector mask is edited right after it is selected, without
+//! its target. Once the mask lost its target the page says that no mask is selected, as it does for a newly selected
+//! layer with both masks. Layers panel clicks are `LayersEvent`s sent through `apply_layers_events`.
+
+use craft::layers::ui::tree::LayerPart;
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::LayerId;
+use serde_json::json;
+
+use super::page_buttons_tests::{
+    H, LAYER, MASKS, assert_layer_page, assert_live_mask, assert_no_mask_selected, buttons, frames, harness_of, history, layers_click, press, shows, targets,
+};
+
+const TRIANGLE: &str = r#"{"subpaths": [{"knots": [[10, 10], [50, 10], [50, 50]]}]}"#;
+
+/// Three pixel layers, bottom to top: "Masked" (a layer mask), "Vector" (only a vector mask) and "Both" (both masks).
+/// "Masked" is active, with its pixels targeted.
+fn panel() -> (H, [u64; 3]) {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let path: serde_json::Value = serde_json::from_str(TRIANGLE).unwrap();
+    let layer = |s: &mut photocraft_engine::Session, name: &str, pixel: bool, vector: bool| {
+        let id = s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
+        if pixel {
+            s.execute("layer.layerMask.revealAll", json!({"layer": id})).unwrap();
+        }
+        if vector {
+            s.execute("layer.vectorMask.add", json!({"layer": id, "path": path})).unwrap();
+        }
+        id
+    };
+    let ids = [layer(&mut s, "Masked", true, false), layer(&mut s, "Vector", false, true), layer(&mut s, "Both", true, true)];
+    s.execute("layer.select", json!({"layer": ids[0]})).unwrap();
+    (harness_of(s), ids)
+}
+
+fn vector_density(h: &H, layer: u64) -> f32 {
+    h.state().session.active().unwrap().doc.layer(LayerId(layer)).unwrap().vector_mask.as_ref().unwrap().density
+}
+
+/// Types `text` over the `label` field's text and commits it with Enter.
+fn enter(h: &mut H, label: &str, text: &str) {
+    h.query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label))
+        .unwrap_or_else(|| panic!("the {label} field"))
+        .click();
+    frames(h, 2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    frames(h, 1);
+    for c in text.chars() {
+        h.event(egui::Event::Text(c.into()));
+        frames(h, 1);
+    }
+    h.key_press(Key::Enter);
+    frames(h, 4);
+}
+
+#[test]
+fn a_newly_selected_vector_masked_layer_shows_live_controls_without_its_target() {
+    let (mut h, [masked, vector, _]) = panel();
+    press(&mut h, MASKS);
+    assert_no_mask_selected(&h, "Masked, its pixels targeted");
+    // The layer's name: the layer becomes active and no mask is targeted.
+    layers_click(&mut h, vector, None);
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(LayerId(vector)));
+    assert_eq!(targets(&h), (false, false));
+    assert_eq!(buttons(&h), [(LAYER.to_owned(), false), (MASKS.to_owned(), true)], "the mask page stays open");
+    assert!(shows(&h, "Vector Mask"), "the vector mask's section");
+    assert_live_mask(&h, "a newly selected layer with only a vector mask");
+    let steps = history(&h);
+    enter(&mut h, "Density", "50");
+    assert!((vector_density(&h, vector) - 0.5).abs() < 1e-4, "the typed density applies: {}", vector_density(&h, vector));
+    assert_eq!(history(&h), steps + 1, "as one edit");
+    assert_eq!(targets(&h), (false, false), "the path stays untargeted");
+    assert_eq!(h.state().ui.selected_path, None);
+    assert_live_mask(&h, "after the edit");
+    let _ = masked;
+}
+
+#[test]
+fn untargeting_the_vector_mask_shows_no_mask_selected() {
+    let (mut h, [_, vector, _]) = panel();
+    press(&mut h, MASKS);
+    layers_click(&mut h, vector, None);
+    layers_click(&mut h, vector, Some(LayerPart::VectorMask));
+    assert_eq!(targets(&h), (false, true), "the first thumbnail click targets the vector mask");
+    assert_live_mask(&h, "the vector mask targeted");
+    layers_click(&mut h, vector, Some(LayerPart::VectorMask));
+    assert_eq!(targets(&h), (false, false), "the second click un-targets it (#16783)");
+    assert_eq!(buttons(&h), [(LAYER.to_owned(), false), (MASKS.to_owned(), true)], "the mask page stays");
+    assert_no_mask_selected(&h, "after the un-targeting click");
+    press(&mut h, LAYER);
+    assert_layer_page(&h, "the layer page");
+    press(&mut h, MASKS);
+    assert_no_mask_selected(&h, "back on the mask page");
+    // Targeting it again brings the live controls back.
+    layers_click(&mut h, vector, Some(LayerPart::VectorMask));
+    assert_live_mask(&h, "targeted again");
+}
+
+#[test]
+fn a_newly_selected_layer_with_both_masks_starts_with_no_mask_selected() {
+    let (mut h, [_, _, both]) = panel();
+    press(&mut h, MASKS);
+    layers_click(&mut h, both, None);
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(LayerId(both)));
+    assert_eq!(targets(&h), (false, false));
+    assert_eq!(buttons(&h), [(LAYER.to_owned(), false), (MASKS.to_owned(), true)], "the mask page stays open");
+    assert_no_mask_selected(&h, "a newly selected layer with both masks");
+}
+
+#[test]
+fn none_of_these_clicks_adds_a_history_step() {
+    let (mut h, [masked, vector, both]) = panel();
+    let steps = history(&h);
+    press(&mut h, MASKS);
+    layers_click(&mut h, vector, None);
+    layers_click(&mut h, vector, Some(LayerPart::VectorMask));
+    layers_click(&mut h, vector, Some(LayerPart::VectorMask));
+    press(&mut h, LAYER);
+    press(&mut h, MASKS);
+    layers_click(&mut h, both, None);
+    press(&mut h, LAYER);
+    press(&mut h, MASKS);
+    layers_click(&mut h, masked, None);
+    assert_eq!(history(&h), steps);
+}
+
+#[test]
+fn type_layers_and_several_selected_layers_keep_todays_page() {
+    // A type layer with only a vector mask, selected while the mask page is open: the layer page, as today.
+    let (mut h, [masked, vector, _]) = panel();
+    let path: serde_json::Value = serde_json::from_str(TRIANGLE).unwrap();
+    h.state_mut().run("type.create", json!({"text": "Type", "x": 4, "y": 30, "size": 12})).unwrap();
+    let text = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.vectorMask.add", json!({"layer": text, "path": path})).unwrap();
+    layers_click(&mut h, masked, None);
+    press(&mut h, MASKS);
+    layers_click(&mut h, text, None);
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(LayerId(text)));
+    assert!(super::page_buttons_tests::fields(&h).is_empty() && !shows(&h, super::page_buttons_tests::NO_MASK), "a type layer shows its own page");
+
+    // A pixel layer with only a layer mask: the layer page, as today.
+    layers_click(&mut h, masked, None);
+    press(&mut h, MASKS);
+    layers_click(&mut h, vector, None);
+    assert_live_mask(&h, "the vector-masked layer");
+    layers_click(&mut h, masked, None);
+    assert_layer_page(&h, "a newly selected layer with only a layer mask");
+
+    // Several selected layers: no buttons, the active layer's page as today.
+    press(&mut h, MASKS);
+    h.state_mut().run("layer.select", json!({"layer": vector, "mode": "add"})).unwrap();
+    frames(&mut h, 4);
+    assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2);
+    assert!(buttons(&h).is_empty(), "no page buttons");
+    assert!(super::page_buttons_tests::fields(&h).is_empty() && !shows(&h, super::page_buttons_tests::NO_MASK), "no mask page without a target");
+}
