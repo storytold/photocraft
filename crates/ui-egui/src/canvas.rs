@@ -731,6 +731,8 @@ mod zoom_animation_tests {
 }
 #[cfg(test)]
 mod display_memo_tests;
+#[cfg(test)]
+mod proof_plate_inks_tests;
 
 #[cfg(test)]
 mod active_layer_only_tests;

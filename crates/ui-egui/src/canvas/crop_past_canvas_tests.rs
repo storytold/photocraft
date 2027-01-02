@@ -716,6 +716,27 @@ fn a_filling_crop_leaves_the_tiles_inside_the_canvas_absent() {
     assert!(stored(paint, DRect::from_xywh(810, 300, 1, 1)), "the ring's own tiles");
 }
 
+/// A plate preview is all there is to see past the canvas too, so the composite under it is not converted for the display.
+#[test]
+fn a_plate_preview_past_the_canvas_reads_no_composite() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "mode": "cmyk", "background": "transparent"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#808080", "colorCmyk": [0.0, 0.0, 0.0, 0.5]})).unwrap();
+    app.run("view.proofSetup.workingBlackPlate", json!({})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let (canvas, area) = (DRect::from_xywh(0, 0, 20, 30), DRect::from_xywh(0, 0, 40, 30));
+    for (factor, size) in [(1, [20, 30]), (2, [10, 15])] {
+        let scratch = Scratch::new(&doc, area, canvas, look(factor)).unwrap();
+        let overlay = Overlay::of(&app, 0, &scratch.doc, None).expect("the plate preview");
+        let no_composite = |_: &photocraft_compose::Buffer| panic!("the composite was read");
+        let images = scratch.images(&ring(area, canvas), look(factor), no_composite, Some(&overlay));
+        assert_eq!(images.len(), 1);
+        let image = &images[0].2;
+        assert_eq!(image.size, size);
+        assert!(image.pixels.iter().all(|px| px.r().abs_diff(128) <= 1 && px.a() == 255), "{:?}", image.pixels[0]);
+    }
+}
+
 /// Zoomed out, the resting picture averages the pixels under each texel, as the canvas beside it does.
 #[test]
 fn the_resting_picture_averages_what_a_texel_covers() {

@@ -426,6 +426,8 @@ pub(crate) struct ChannelOverlay<'a> {
     key: u64,
     revision: Revision,
     log: Option<&'a SourceLog<OverlayShown>>,
+    /// The checkerboard mixed into a view drawn in place of the composite.
+    checker: Option<BakedChecker>,
 }
 
 /// A [`ChannelOverlay`] prepared for this pass with the app borrowed mutably, as [`CompositePrep`].
@@ -437,12 +439,27 @@ pub(crate) struct OverlayPrep {
     key: u64,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
+    checker: Option<BakedChecker>,
 }
 
 impl OverlayPrep {
     /// Document `idx`'s view on `output` (`None`: the main window's display); `None` when no such document is open or
     /// it shows the plain composite and no mask tint. `live` is the gradient a tool proposes this pass.
+    #[cfg(test)]
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
+        Self::over_checker(app, ctx, idx, output, live, None)
+    }
+
+    /// `new` with `checker`, the checkerboard under the picture. A view drawn in place of the composite mixes it into its
+    /// full-resolution texels, as [`CompositePrep::over_checker`].
+    pub(crate) fn over_checker(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        checker: Option<BakedChecker>,
+    ) -> Option<Self> {
         let p = canvas_picture(app, ctx, idx, output, ProxyPreview::Preview, live)?;
         let overlay = Overlay::of(app, idx, &p.doc, output);
         let tint = MaskTint::of(app, idx);
@@ -450,19 +467,33 @@ impl OverlayPrep {
             return None;
         }
         let key = overlay.as_ref().map_or(0, |o| o.key) ^ tint.map_or(0, |t| t.key());
-        let shown = OverlayShown { picture: Shown::of(&p, 0, false), view: key };
+        let checker = checker.filter(|_| !p.reduced && p.bounds == p.doc.bounds());
+        let checker = overlay.as_ref().and_then(|overlay| overlay.own_checker(&p.doc, checker));
+        let shown = OverlayShown { picture: Shown { checker, ..Shown::of(&p, 0, false) }, view: key };
         let revision = shown.picture.revision(p.id, key);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().overlay.record(revision, shown);
-        Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key })
+        Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key, checker })
     }
 
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> ChannelOverlay<'_> {
         let log = app.raster_logs.get(&self.log_key).map(|l| &l.overlay);
-        let shown = Shown::of(&self.picture, 0, false);
+        let shown = Shown { checker: self.checker, ..Shown::of(&self.picture, 0, false) };
         let picture = Picture::new(app, self.idx, self.picture, 0, shown);
-        ChannelOverlay { picture, overlay: self.overlay, tint: self.tint, key: self.key, revision: self.revision, log }
+        ChannelOverlay { picture, overlay: self.overlay, tint: self.tint, key: self.key, revision: self.revision, log, checker: self.checker }
+    }
+}
+
+impl ChannelOverlay<'_> {
+    /// `overlay` as the view drawn over the composite, or as the one drawn in place of it.
+    pub(crate) fn over_or_instead(overlay: Option<Self>) -> (Option<Self>, Option<Self>) {
+        if overlay.as_ref().is_some_and(Self::replaces_composite) { (None, overlay) } else { (overlay, None) }
+    }
+
+    /// Whether the canvas draws this in place of the composite ([`Overlay::replaces_composite`]).
+    pub(crate) fn replaces_composite(&self) -> bool {
+        self.overlay.as_ref().is_some_and(Overlay::replaces_composite)
     }
 }
 
@@ -491,7 +522,7 @@ impl RasterSource for ChannelOverlay<'_> {
         let doc = &self.picture.doc;
         write_region(self.picture.doc.bounds(), region, factor, out, |area, factor| {
             let w = area.width().div_ceil(factor) as usize;
-            let px = self.overlay.as_ref().and_then(|o| o.render(doc, area, factor));
+            let px = self.overlay.as_ref().and_then(|o| o.render_over(doc, area, factor, self.checker));
             let px = match &self.tint {
                 Some(tint) => tint.over(doc, area, factor, px),
                 None => px,

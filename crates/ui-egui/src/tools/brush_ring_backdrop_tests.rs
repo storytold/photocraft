@@ -175,6 +175,21 @@ fn quick_mask_ring_counts_the_translucent_tint_once() {
     assert_eq!(tone(&mut h, 300.0, 150.0), RingTone::Dark, "the unselected area shows white tint at half opacity");
 }
 
+/// A plate preview is drawn in place of the composite: half black over the checkerboard is light, and the separated black
+/// under it doesn't count.
+#[test]
+fn a_translucent_plate_lies_on_the_checkerboard_alone() {
+    let mut h = harness(json!({"mode": "cmyk", "background": "transparent"}), 40.0);
+    let black = json!({"contents": "color", "color": "#000000", "colorCmyk": [0.0, 0.0, 0.0, 1.0], "opacity": 50});
+    h.state_mut().run("edit.fill", black.clone()).unwrap();
+    h.state_mut().run("view.proofSetup.workingBlackPlate", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "half black");
+    h.state_mut().run("edit.fill", black).unwrap();
+    h.run_steps(2);
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "three quarters black");
+}
+
 /// An area is read, not the hotspot pixel: a 10 px light square under a 40 px ring on black keeps it white, a 60 px one
 /// turns it black; on a black | white edge it turns black exactly when the hotspot reaches the first white pixel.
 #[test]

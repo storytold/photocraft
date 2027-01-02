@@ -510,7 +510,10 @@ fn read_tone(
         0
     } else {
         let overlay = channel.and_then(|channel| channel.render(doc, shown, 1));
+        // A view in place of the composite has only the checkerboard under it.
+        let alone = channel.is_some_and(Overlay::replaces_composite);
         match overlay.as_deref() {
+            Some(pixels) if alone => pixels.iter().filter(|p| p.intensity() + clear * (1.0 - f32::from(p.a()) / 255.0) >= DARK_RING_LUMA).count(),
             Some(pixels) if pixels.iter().all(|p| p.a() == 255) => pixels.iter().filter(|p| p.intensity() >= DARK_RING_LUMA).count(),
             overlay => composite_light_pixels(doc, shown, clear, display, overlay),
         }

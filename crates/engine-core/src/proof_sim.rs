@@ -6,7 +6,8 @@
 //!   white for no ink to black for full ink, linear in the ink (sRGB-encoded `1 - ink`, then sent
 //!   through the monitor profile like the rest of the canvas). The gray does not depend on the
 //!   profile's black curve; the ink amount still does. Working CMY Plate prints cyan, magenta
-//!   and yellow with the black plate left out.
+//!   and yellow with the black plate left out. A CMYK document in the proof's own profile shows the inks it
+//!   has instead ([`InkProof`]).
 //! * Legacy Macintosh RGB: the document's RGB numbers shown on an old Macintosh display (numbers
 //!   preserved, gamma 1.8 and the primaries of Apple RGB, see [`legacy_mac_display`]; 16 and 32-bit documents and
 //!   monitors other than sRGB keep sRGB's primaries).
@@ -328,6 +329,134 @@ fn eval3(t: &Transform, v: &[f32]) -> [f32; 3] {
     // Callers pass RGB to transforms built from RGB; a refusal leaves black.
     let _ = t.eval(v, &mut out);
     if t.outputs() == 1 { [out[0]; 3] } else { [out[0], out[1], out[2]] }
+}
+
+/// The plate preview of a CMYK document, made from the inks it has (#32401). Its canvas picture is RGB already, so a table
+/// over that would separate the colours again.
+#[derive(Clone)]
+pub struct InkProof {
+    /// The plate shown; `None`: cyan, magenta and yellow together.
+    plate: Option<u8>,
+    /// A plate's gray, or the inks, as monitor values.
+    to_monitor: std::sync::Arc<Transform>,
+    desaturate: f32,
+    /// Changes with what the preview shows of the same inks.
+    pub key: u64,
+}
+
+/// The values of a pixel that [`InkProof`] reads: cyan, magenta, yellow, black and alpha.
+const INK_PIXEL: usize = 5;
+
+/// The plate preview `doc` shows on `display` from its own inks. `None` without one, for a document in another profile than
+/// the preview's, which wasn't measured, for layers that only blend in RGB, and while the 32-bit preview changes the picture,
+/// which has no meaning for inks: [`display_lut_with`] separates the picture. The canvas takes the 32-bit preview from
+/// `current`, the active document, also for the opened image it compares that with.
+pub fn ink_proof(c: &ColorState, doc: &Document, current: &Document, display: Option<u32>) -> Option<InkProof> {
+    let setup = &c.proof_ref(doc.id).filter(|proof| proof.enabled)?.setup;
+    let plate = match setup.kind {
+        ProofKind::Plate(p) => Some(p.min(3)),
+        ProofKind::CmyPlate => None,
+        _ => return None,
+    };
+    if doc.mode != photocraft_doc::ColorMode::Cmyk || hdr_active(c, current) || !in_profile(doc, &setup.profile) || !blends_inks(doc) {
+        return None;
+    }
+    let source = if plate.is_some() { Builtin::Srgb.profile() } else { &setup.profile };
+    let options = craft_cms::TransformOptions { precise_float: false, ..Default::default() };
+    let to_monitor = craft_cms::cached(source, &c.monitor_for(display), options).ok()?;
+    Some(InkProof { plate, to_monitor, desaturate: c.settings.monitor_desaturation(), key: c.display_signature_for(doc, display) })
+}
+
+/// Whether the canvas shows the inks of `doc` in the CMYK `profile`.
+fn in_profile(doc: &Document, profile: &Profile) -> bool {
+    crate::color_cmds::document_profile(doc).content_hash() == profile.content_hash()
+}
+
+/// Whether the layers of the CMYK document `doc` blend as inks, so its composite has the inks they hold.
+fn blends_inks(doc: &Document) -> bool {
+    use photocraft_compose::{cmyk, native};
+    native::flatten_cmyk(doc, photocraft_geom::Rect::EMPTY, doc.pixel_format(), false).is_some() || cmyk::renders_inks(doc)
+}
+
+impl InkProof {
+    /// Area `area` of `doc` as straight-alpha monitor pixels, one per `factor` document pixels: their average, or the first
+    /// one when `sampled`. Composited in bands, so no full-size ink composite is held.
+    pub fn picture(&self, doc: &Document, area: photocraft_geom::Rect, factor: u32, sampled: bool) -> photocraft_raster::Rgba8Image {
+        let factor = factor.max(1);
+        let (width, height) = (area.width().div_ceil(factor), area.height().div_ceil(factor));
+        let mut image = photocraft_raster::Rgba8Image::new(width, height);
+        if area.is_empty() {
+            return image;
+        }
+        let format = photocraft_color::PixelFormat { alpha: true, ..doc.pixel_format() };
+        let cells = (photocraft_compose::band_rows_for(area.width(), 0) as usize).div_ceil(factor as usize);
+        let rows = cells as i64 * i64::from(factor);
+        let mut inks = Vec::new();
+        for (band, texels) in image.pixels.chunks_mut(cells * width as usize * 4).enumerate() {
+            let y0 = i64::from(area.y0) + band as i64 * rows;
+            let band = photocraft_geom::Rect::new(area.x0, y0 as i32, area.x1, (y0 + rows).min(i64::from(area.y1)) as i32);
+            photocraft_compose::composite_to_surface(doc, band, format, None).read_region_into(band, &mut inks);
+            if factor > 1 {
+                inks = reduce_inks(&inks, area.width() as usize, factor as usize, sampled);
+            }
+            self.show(&inks, texels);
+        }
+        image
+    }
+
+    /// Writes the monitor pixels of `inks` ([`INK_PIXEL`] values each) into `texels`.
+    fn show(&self, inks: &[f32], texels: &mut [u8]) {
+        let mut shown = vec![0.0f32; texels.len()];
+        let done = match self.plate {
+            Some(plate) => {
+                for (ink, px) in inks.as_chunks::<INK_PIXEL>().0.iter().zip(shown.as_chunks_mut::<4>().0) {
+                    px[..3].fill((1.0 - ink[usize::from(plate)]).clamp(0.0, 1.0));
+                    px[3] = ink[4];
+                }
+                self.to_monitor.apply(&mut shown, 4)
+            }
+            None => {
+                let mut colours = inks.to_vec();
+                colours.iter_mut().skip(3).step_by(INK_PIXEL).for_each(|black| *black = 0.0);
+                self.to_monitor.convert_f32(&colours, INK_PIXEL, &mut shown, 4, true)
+            }
+        };
+        // Inks into a CMYK transform and gray into an RGB one: never refused.
+        debug_assert!(done.is_ok(), "{done:?}");
+        for (texel, value) in texels.iter_mut().zip(shown) {
+            *texel = (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        crate::display_color::desaturate_rgba8(texels, self.desaturate);
+    }
+}
+
+/// `inks`, rows of `width` pixels, reduced to one pixel per `factor`: the average weighted by alpha, or the first one when
+/// `sampled`.
+fn reduce_inks(inks: &[f32], width: usize, factor: usize, sampled: bool) -> Vec<f32> {
+    let row = width * INK_PIXEL;
+    let mut out = Vec::with_capacity(inks.len().div_ceil(factor * factor));
+    for rows in inks.chunks(row * factor) {
+        for x in (0..width).step_by(factor) {
+            if sampled {
+                out.extend_from_slice(&rows[x * INK_PIXEL..][..INK_PIXEL]);
+                continue;
+            }
+            let (mut sum, mut count) = ([0.0f32; INK_PIXEL], 0);
+            for line in rows.chunks_exact(row) {
+                for px in line[x * INK_PIXEL..].as_chunks::<INK_PIXEL>().0.iter().take(factor) {
+                    for (s, ink) in sum.iter_mut().zip(&px[..4]) {
+                        *s += ink * px[4];
+                    }
+                    sum[4] += px[4];
+                    count += 1;
+                }
+            }
+            let alpha = sum[4].max(f32::MIN_POSITIVE);
+            out.extend(sum[..4].iter().map(|s| s / alpha));
+            out.push(sum[4] / count.max(1) as f32);
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ commands
@@ -675,3 +804,7 @@ mod tests {
         assert!((r["gamma"].as_f64().unwrap() - 0.1).abs() < 1e-6);
     }
 }
+
+#[cfg(test)]
+#[path = "proof_plate_inks_tests.rs"]
+mod plate_inks_tests;

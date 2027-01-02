@@ -28,7 +28,7 @@ use egui::{Color32, Pos2, Rect};
 
 use super::display::BakedChecker;
 use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
-use super::raster_source::{CompositePrep, OverlayPrep};
+use super::raster_source::{ChannelOverlay, CompositePrep, OverlayPrep};
 use super::{Document, PhotocraftApp, View, tools};
 use crate::gpu_canvas::CheckerUnder;
 use photocraft_doc::LayerId;
@@ -852,9 +852,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let current = app.session.documents().get(idx).map(|state| std::sync::Arc::clone(&state.doc));
         let doc = current.as_ref().unwrap_or(doc);
         let size = PixelSize::new(doc.size.width, doc.size.height);
+        // 32-bit documents show other values in the reference application, not measured in full: they keep the blended mix.
+        let cells = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32);
+        // Copies of the picture continue one checkerboard, whose cells the document's own pixels do not repeat.
+        let baked = cells.filter(|_| !pattern).and_then(|(cell, colors)| BakedChecker::of(&space.view, ppp, cell, colors));
         // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.
         let overlay_started = crate::gpu_canvas::now_ms();
-        let overlay = OverlayPrep::new(app, ctx, idx, output, live.as_ref());
+        let overlay = OverlayPrep::over_checker(app, ctx, idx, output, live.as_ref(), baked);
         if overlay.is_some() {
             picture_cost(ctx, &mut picture_ms, "overlay", overlay_started);
         }
@@ -868,10 +872,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             })
             .flatten();
         set_navigator_source(app, primary, doc.id, picture.as_ref(), &given);
-        // 32-bit documents show other values in the reference application, not measured in full: they keep the blended mix.
-        let cells = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32);
-        // Copies of the picture continue one checkerboard, whose cells the document's own pixels do not repeat.
-        let baked = cells.filter(|_| !pattern).and_then(|(cell, colors)| BakedChecker::of(&space.view, ppp, cell, colors));
         let prepared = match picture {
             Some(picture) => Some(Prepared::Gpu(picture)),
             None => {
@@ -937,7 +937,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds() || composite.as_ref().is_some_and(|c| c.is_part())).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
-        if let Some(picture) = &gpu {
+        let (overlay, whole) = ChannelOverlay::over_or_instead(overlay);
+        if let Some(whole) = &whole {
+            let started = crate::gpu_canvas::now_ms();
+            let display = RasterDisplay::new(label.clone(), whole as &dyn RasterSource).id_salt("pc-channel-view");
+            frame.apply(display.unfiltered(app.ui.view.pixel_art_preview)).picture().show_at(ui, body.rect);
+            picture_cost(ctx, &mut picture_ms, "overlay display", started);
+        } else if let Some(picture) = &gpu {
             let under = cells.map(|(cell, [light, dark])| CheckerUnder {
                 // As the raster display places it: a light cell at the picture's top-left corner.
                 origin: space.view.to_screen(Point::new(f64::from(bounds.x0), f64::from(bounds.y0))),
