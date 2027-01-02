@@ -222,6 +222,24 @@ pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8
     Some(byte(mask.surface.sample_channel(x, y, 0)))
 }
 
+/// The Quick Mask channel under the pointer as a raw 0..=1 value on an RGB 32-bit document, or `None` for the
+/// cases that were not measured (other depths and colour modes, a mask value outside 0..=1), which keep the
+/// 8-bit K readout.
+fn quick_mask_float(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<f32> {
+    let doc = &app.session.active()?.doc;
+    if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::F32 {
+        return None;
+    }
+    let value = doc.quick_mask.as_ref()?.surface.sample_channel(x, y, 0);
+    (0.0..=1.0).contains(&value).then_some(value)
+}
+
+/// A raw Quick Mask value as the first cell shows it on an RGB 32-bit document: three decimals in
+/// the current number region's decimal separator, as the ruler measurements format numbers.
+pub(crate) fn quick_mask_k32_text(format: &craft::i18n::Format, value: f32) -> String {
+    format.number_ungrouped(f64::from(value), 3)
+}
+
 /// The CMYK cell in Quick Mask on an RGB 32-bit document (#28223): C, M and Y 0 % and K = 100 x (1 - mask) %, rounded.
 /// `None` for the cases that were not measured (8- and 16-bit, other colour modes, a mask value below 0 or above 1),
 /// which keep the composite under the pointer.
@@ -258,18 +276,34 @@ pub(crate) fn pointer_index(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u
 }
 
 /// The Info panel's first colour readout under the pointer: RGB out of Quick Mask, one K row in Quick Mask (#17797).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum FirstColorReadout {
     /// 8-bit sRGB.
     Rgb([u8; 3]),
     /// The Quick Mask channel (0 = black / masked, 255 = white / selected).
     K(u8),
+    /// The Quick Mask channel as a raw 0..=1 value on an RGB 32-bit document.
+    K32(f32),
+}
+
+/// The pixel [`readings`] samples for its colour cells: a live Gradient drag's start, the pointer
+/// otherwise, and none while a Classic drag or a sampling Eyedropper blanks the colour cells.
+fn sampled_pixel(app: &PhotocraftApp) -> Option<(i32, i32)> {
+    let pointer = match gradient_readout(app, app.session.prefs().units_and_rulers.rulers) {
+        Some(GradientReadout::Classic { .. }) => None,
+        Some(GradientReadout::Live { start }) => Some(start),
+        None => hover_pixel(app),
+    };
+    pointer.filter(|_| !eyedropper_samples(app))
 }
 
 /// The first colour readout [`readings`] carries for the active document.
 pub(crate) fn first_color_readout(app: &PhotocraftApp, color: Option<InfoColor>) -> Option<FirstColorReadout> {
     let color = color?;
     if app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) {
+        if let Some(value) = sampled_pixel(app).and_then(|point| quick_mask_float(app, point)) {
+            return Some(FirstColorReadout::K32(value));
+        }
         Some(FirstColorReadout::K(color.rgb[0]))
     } else {
         Some(FirstColorReadout::Rgb(color.rgb))
@@ -632,10 +666,11 @@ fn show_quick_mask_info(
         let color = readings.color;
         // One K row from [`first_color_readout`] (Quick Mask channel under the pointer).
         let k = match first_readout {
-            Some(FirstColorReadout::K(k)) => Some(k),
+            Some(FirstColorReadout::K(k)) => info_number(Some(k)),
+            Some(FirstColorReadout::K32(value)) => Some(Label::from(quick_mask_k32_text(&Env::of(ui).format(), value))),
             _ => None,
         };
-        let first = vec![(name(&words.k), info_number(k))];
+        let first = vec![(name(&words.k), k)];
         let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), info_percent(color.map(|color| color.cmyk[at])))).collect();
         let mut blocks = vec![[first, cmyk]];
         match &readings.measure {
@@ -1296,6 +1331,10 @@ mod info_color_picker_hint_tests;
 #[cfg(test)]
 #[path = "info_quick_mask_tests.rs"]
 mod info_quick_mask_tests;
+
+#[cfg(test)]
+#[path = "info_quick_mask_32_bit_tests.rs"]
+mod info_quick_mask_32_bit_tests;
 
 #[cfg(test)]
 #[path = "../info_indexed_idx_tests.rs"]
