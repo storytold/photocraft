@@ -136,3 +136,108 @@ fn find_edges_keeps_more_on_noise() {
         (0..200).flat_map(|y| (0..200).map(move |x| (x, y))).fold((0, 0), |(f, c), (x, y)| (f + alpha(&fe, x, y), c + alpha(&co, x, y)));
     assert!(f_sum > c_sum + 5_000, "noisy area: Find Edges keeps clearly more ({f_sum} vs {c_sum})");
 }
+
+#[test]
+fn find_edges_matches_measured_tolerance_sweep_on_block_document() {
+    // #19343: 800x600 block document, click at (90,450), 40 px hard tip, Sampling Continuous.
+    // Measured Find Edges kept alpha on block 1 over Tolerance 20/30/50/80/100: 163/124/105/96/92.
+    let cases: [(f32, i32, i32); 5] = [(0.20, 163, 90), (0.30, 124, 56), (0.50, 105, 29), (0.80, 96, 16), (1.00, 92, 12)];
+    for (tol, want_fe, want_co) in cases {
+        let mut fe = blocks();
+        let mut co = blocks();
+        click(&mut fe, (90.0, 450.0), tol, Limits::FindEdges);
+        click(&mut co, (90.0, 450.0), tol, Limits::Contiguous);
+        for x in 101..106 {
+            let (f, c) = (alpha(&fe, x, 450), alpha(&co, x, 450));
+            assert!((c - want_co).abs() <= 8, "tol {tol} x {x}: Contiguous {c}, measured {want_co}");
+            assert!((f - want_fe).abs() <= 8, "tol {tol} x {x}: Find Edges {f}, measured {want_fe}");
+        }
+    }
+}
+
+#[test]
+fn find_edges_beyond_two_pixel_line_matches_measured_amount() {
+    // #19343: 2 px line of (200,60,40) inside (200,40,40) at Tolerance 50.
+    // Beyond the line, Find Edges keeps ~105 (Contiguous keeps ~29).
+    let fmt = PixelFormat::RGBA8;
+    let mut base = Surface::new(fmt);
+    base.fill_rect(Rect::new(0, 0, 200, 200), &from_rgba(&fmt, rgb([200, 40, 40])));
+    base.fill_rect(Rect::new(50, 0, 52, 200), &from_rgba(&fmt, rgb([200, 60, 40])));
+    let mut fe = base.clone();
+    let mut co = base;
+    click(&mut fe, (38.0, 100.0), 0.5, Limits::FindEdges);
+    click(&mut co, (38.0, 100.0), 0.5, Limits::Contiguous);
+    for x in 52..57 {
+        let (f, c) = (alpha(&fe, x, 100), alpha(&co, x, 100));
+        assert!((c - 29).abs() <= 6, "x {x}: Contiguous {c}, measured 29");
+        assert!((f - 105).abs() <= 8, "x {x}: Find Edges {f}, measured 105");
+    }
+}
+
+#[test]
+fn find_edges_monochromatic_noise_keeps_measured_range() {
+    // #19343: 5% monochromatic noise on (200,40,40), Tolerance 50.
+    // Contiguous keeps 0-25; Find Edges keeps alpha in the 19-124 range.
+    let fmt = PixelFormat::RGBA8;
+    let mut base = Surface::new(fmt);
+    let mut state = 0x1234_5678u32;
+    for y in 0..200 {
+        for x in 0..200 {
+            // Deterministic pseudo-random monochromatic noise in [-13, +13] (~5% of 255).
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let u = ((state >> 16) & 0xFF) as f32 / 255.0;
+            let delta = ((u - 0.5) * 26.0).round() as i32;
+            let c = [200 + delta, 40 + delta, 40 + delta];
+            base.fill_rect(Rect::new(x, y, x + 1, y + 1), &from_rgba(&fmt, rgb(c)));
+        }
+    }
+    // Pin the hotspot to the base colour so noise deltas are symmetric around the sample.
+    base.fill_rect(Rect::new(100, 100, 101, 101), &from_rgba(&fmt, rgb([200, 40, 40])));
+    let mut fe = base.clone();
+    let mut co = base;
+    click(&mut fe, (100.0, 100.0), 0.5, Limits::FindEdges);
+    click(&mut co, (100.0, 100.0), 0.5, Limits::Contiguous);
+
+    let (mut fe_min, mut fe_max) = (255, 0);
+    let mut co_max = 0;
+    for y in 86..115 {
+        for x in 86..115 {
+            let dx = x - 100;
+            let dy = y - 100;
+            // Inside the 40 px hard tip (radius 20), away from the hotspot and tip border.
+            if dx * dx + dy * dy <= 14 * 14 && dx * dx + dy * dy >= 3 * 3 {
+                let (f, c) = (alpha(&fe, x, y), alpha(&co, x, y));
+                fe_min = fe_min.min(f);
+                fe_max = fe_max.max(f);
+                co_max = co_max.max(c);
+            }
+        }
+    }
+    assert!(co_max <= 25, "Contiguous max alpha {co_max} should be <= 25");
+    assert!(fe_min >= 19, "Find Edges min alpha {fe_min} should be >= 19");
+    assert!(fe_max <= 124, "Find Edges max alpha {fe_max} should be <= 124");
+    assert!(fe_max >= 80, "Find Edges max alpha {fe_max} should reach into the measured noise range");
+}
+
+#[test]
+fn find_edges_smooth_gradient_leaves_faint_residue() {
+    // #19343: a smooth gradient leaves a faint residue of alpha 0-12 where Contiguous erases to 0.
+    let fmt = PixelFormat::RGBA8;
+    let mut base = Surface::new(fmt);
+    for x in 0..200 {
+        let g = 40 + (x * 120) / 199;
+        base.fill_rect(Rect::new(x, 0, x + 1, 200), &from_rgba(&fmt, rgb([200, g, 40])));
+    }
+    let mut fe = base.clone();
+    let mut co = base;
+    click(&mut fe, (50.0, 100.0), 0.5, Limits::FindEdges);
+    click(&mut co, (50.0, 100.0), 0.5, Limits::Contiguous);
+    for x in 36..65 {
+        let (f, c) = (alpha(&fe, x, 100), alpha(&co, x, 100));
+        if c == 0 {
+            assert!(f <= 12, "x {x}: Find Edges {f} should stay within 0-12 residue where Contiguous is 0");
+        } else {
+            assert!((f - c).abs() <= 12, "x {x}: Find Edges {f} should stay close to Contiguous {c}");
+        }
+    }
+}
