@@ -304,6 +304,29 @@ fn default_type_styles_leave_an_empty_mask_open() {
     }
 }
 
+/// Loading contours (an `.shc` dropped on the tab strip) only changes the contour list: an empty mask stays open, with a
+/// good file and with a damaged one (#30931).
+#[test]
+fn loading_contours_keeps_an_empty_mask_open() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        app.run("layer.layerStyle.contours.new", json!({"name": "Wave", "contour": {"points": [[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]]}})).unwrap();
+        let saved = app.run("layer.layerStyle.contours.save", json!({})).unwrap();
+        app.session.set_active(0);
+        app.sync_views();
+        empty_mask(&mut app, paragraph);
+        let states = history(&app);
+        app.run("layer.layerStyle.contours.load", json!({"data": saved["data"]})).unwrap();
+        let damaged = photocraft_engine::paint::tile::b64_encode(b"not a contour file");
+        assert!(app.run("layer.layerStyle.contours.load", json!({"data": damaged})).is_err(), "{what}");
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session stays open");
+        assert_eq!(mask_text(&app).as_deref(), Some(""), "{what}: with no text in it");
+        assert_eq!(history(&app), states, "{what}: no History step");
+    }
+}
+
 /// Moving a document tab, as docking a floating window does, only reorders the open documents: an empty mask stays open.
 #[test]
 fn moving_a_document_tab_keeps_an_empty_mask_open() {

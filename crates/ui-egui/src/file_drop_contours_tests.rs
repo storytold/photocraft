@@ -77,6 +77,38 @@ fn on_the_canvas_and_the_window_the_file_adds_no_contours() {
     }
 }
 
+/// Fills the contour list with "Mine" and then "Filler N" contours up to `total`.
+fn fill_to(app: &mut PhotocraftApp, total: usize) {
+    for i in names(app).len()..total {
+        app.run("layer.layerStyle.contours.new", json!({"name": format!("Filler {i}"), "contour": {"points": [[0.0, 1.0], [1.0, 0.0]]}})).unwrap();
+    }
+}
+
+#[test]
+fn a_full_contour_library_refuses_the_file_by_name_and_says_why() {
+    let (mut app, shc) = app_and_shc();
+    let max = photocraft_engine::contour_lib_cmds::MAX_USER_CONTOURS;
+    fill_to(&mut app, max);
+    let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, vec![file("Shapes.shc", &shc)], DropTo::Slot(0));
+    let (status, is_error) = (app.ui.status.clone(), app.ui.status_error);
+    assert!(is_error, "{status}");
+    assert!(status.contains("Shapes.shc") && status.contains(&format!("library is full ({max} contours)")), "{status}");
+    assert_eq!(names(&mut app).len(), max);
+}
+
+#[test]
+fn contours_past_the_limit_are_reported_as_not_added() {
+    let (mut app, shc) = app_and_shc();
+    let max = photocraft_engine::contour_lib_cmds::MAX_USER_CONTOURS;
+    fill_to(&mut app, max - 1);
+    let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, vec![file("Shapes.shc", &shc)], DropTo::Slot(0));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.ui.status, format!("Added 1 contour from Shapes.shc. 1 not added: the contour library holds at most {max} contours"));
+    assert_eq!(names(&mut app).len(), max);
+}
+
 /// A dropped `.shc` whose path is not valid Unicode is refused with the rename hint, as other dropped files are; a
 /// lossy copy of the path would name another file.
 #[cfg(unix)]

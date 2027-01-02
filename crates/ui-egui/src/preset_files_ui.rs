@@ -44,10 +44,27 @@ pub(crate) fn add_dropped_contours(app: &mut PhotocraftApp, name: &str, path: Op
     };
     let r = app.run("layer.layerStyle.contours.load", params)?;
     let n = r.get("loaded").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+    // The command refuses a file without usable contours, so one that added nothing met the library's limit; with some added,
+    // the curves left out were dropped at the limit only when the library is now full (else they were unusable curves).
+    let skipped = r.get("skipped").and_then(Value::as_u64).unwrap_or(0);
+    let max_count = photocraft_engine::contour_lib_cmds::MAX_USER_CONTOURS;
+    let max = max_count.to_string();
+    let full = r.get("count").and_then(Value::as_u64).is_some_and(|c| c >= max_count as u64);
+    if n == 0 && skipped > 0 {
+        return Err(crate::i18n::fmt(tl!("the contour library is full ({max} contours)"), &[("max", &max)]));
+    }
     app.ui.status_error = false;
     let file = crate::file_open::display_name(name);
-    app.ui.status =
+    let mut status =
         crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n, "Added {n} contour from {file}", "Added {n} contours from {file}"), &[("file", &file)]);
+    if skipped > 0 && full {
+        let left_out = skipped.to_string();
+        status.push_str(&crate::i18n::fmt(
+            tl!(". {skipped} not added: the contour library holds at most {max} contours"),
+            &[("skipped", &left_out), ("max", &max)],
+        ));
+    }
+    app.ui.status = status;
     Ok(())
 }
 

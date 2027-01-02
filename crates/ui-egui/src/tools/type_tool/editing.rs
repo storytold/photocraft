@@ -1099,7 +1099,8 @@ fn keeps_edit_open(app: &PhotocraftApp, id: &str, params: &serde_json::Value) ->
 /// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands
 /// (set, switch and default colours), which only change the tool colours: the Color panel runs the
 /// first with its own coalesce key, the toolbar's colour icons run the others with none. Moving a
-/// document tab (`document.move`) only reorders the open documents. They keep the empty mask open. The list is explicit: an engine command that isn't journaled can still
+/// document tab (`document.move`) only reorders the open documents, and loading contours
+/// (`layer.layerStyle.contours.load`) only changes the contour list. They keep the empty mask open. The list is explicit: an engine command that isn't journaled can still
 /// change the document (`actions.play` records an "Action" state, `timeline.*`), and those end
 /// the empty mask like any other command.
 fn leaves_document(id: &str) -> bool {
@@ -1126,6 +1127,8 @@ fn leaves_document(id: &str) -> bool {
                 | "image.detectFaces"
                 // Only reorders the open documents: a tab dragged along the strip, a floating window docked last.
                 | "document.move"
+                // Appends to the user's contour list only: no layer and no History step (an `.shc` dropped on the tab strip, #30931).
+                | "layer.layerStyle.contours.load"
         )
 }
 
