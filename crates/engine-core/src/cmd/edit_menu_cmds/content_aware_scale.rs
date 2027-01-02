@@ -261,8 +261,9 @@ fn scale_lifted(
     let n = fmt.channels().max(1);
     // Skin tones are found in the pixels' own colours, before they are premultiplied.
     let mut protect = if skin_tones { Some(with_skin_tones(&img, size, fmt, protect)) } else { protect };
-    // Protection weighs as much as the pixel is selected: an unselected pixel (alpha 0) protects nothing, a partly
-    // selected one protects in proportion, whether the protection comes from a channel or from skin tones.
+    // Protection counts as much as the pixel is in the piece: an unselected pixel (alpha 0) protects nothing, a partly
+    // selected or translucent one protects less (its alpha is the layer's alpha times the selection coverage), whether
+    // the protection comes from a channel or from skin tones.
     if let Some(pm) = protect.as_mut() {
         pm.iter_mut().zip(img.chunks_exact(n)).for_each(|(p, px)| *p *= px[n - 1].clamp(0.0, 1.0));
     }

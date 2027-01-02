@@ -305,3 +305,35 @@ fn unselected_skin_colours_do_not_take_the_place_of_selected_pixels() {
     let piece = preview.run(&crate::jobs::JobCtx::new()).unwrap();
     assert!(piece.rgba(0, 0)[3] > 0.5 && piece.rgba(3, 0)[3] > 0.5, "the selected end pixels stay: {:?} {:?}", piece.rgba(0, 0), piece.rgba(3, 0));
 }
+
+/// A Protect channel that is white over the unselected pixels between two selected ones does not keep them in place
+/// at the selected pixels' cost: the protection counts only where the piece has pixels.
+#[test]
+fn a_protect_channel_over_unselected_pixels_does_not_take_the_place_of_selected_pixels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 1, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "L"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 6, 1), &[0.2, 0.4, 0.9, 1.0]);
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &[0.5, 0.5, 0.5, 1.0]);
+        surface.fill_rect(Rect::new(5, 0, 6, 1), &[0.5, 0.5, 0.5, 1.0]);
+        let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+        sel.fill_rect(Rect::new(5, 0, 6, 1), &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("channel.new", json!({"name": "Keep", "fill": "black"})).unwrap();
+    s.edit("paint", |doc, _| {
+        doc.channels[0].surface.fill_rect(Rect::new(1, 0, 5, 1), &[1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let p = json!({"width": 4, "amount": 100, "protect": "Keep"});
+    let preview = super::ContentAwareScalePreview::new(&s, &p, 4096).unwrap();
+    let piece = preview.run(&crate::jobs::JobCtx::new()).unwrap();
+    assert!(piece.rgba(0, 0)[3] > 0.5 && piece.rgba(3, 0)[3] > 0.5, "the selected end pixels stay: {:?} {:?}", piece.rgba(0, 0), piece.rgba(3, 0));
+}
