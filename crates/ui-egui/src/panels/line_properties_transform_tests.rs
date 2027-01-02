@@ -396,10 +396,8 @@ fn the_angle_field_is_read_only_and_focusing_w_or_h_changes_nothing() {
 fn a_size_no_line_can_have_changes_nothing_and_one_under_the_arrowhead_minimum_says_why() {
     let (mut h, id) = arrow();
     let before = (live(&h, id), steps(&h));
-    for (typed, labels) in
-        [("0", &["Width", "Height"][..]), ("-5", &["Width", "Height"]), ("abc", &["Width", "Height"]), ("NaN", &["Width"]), ("inf", &["Width"])]
-    {
-        for &label in labels {
+    for typed in ["0", "-5", "abc", "NaN", "inf"] {
+        for label in ["Width", "Height"] {
             type_into(&mut h, label, typed);
             assert_eq!((live(&h, id), steps(&h)), before, "{label} {typed}");
         }
