@@ -1,7 +1,8 @@
-//! Channels panel › Channel Options… (double-click an alpha or spot channel's thumbnail, or the
-//! Quick Mask row): name, Color Indicates Masked Areas / Selected Areas / Spot Color, the overlay
-//! or ink colour, and opacity (solidity for spot channels). OK runs the engine's
-//! `channel.options`, which agents can also call directly with params (#3761).
+//! Channels panel › Channel Options… (double-click an alpha channel's thumbnail, or the Quick Mask
+//! row): name, Color Indicates Masked Areas / Selected Areas / Spot Color, the overlay or ink colour,
+//! and opacity (solidity once Spot Color is chosen). A spot channel's thumbnail opens Spot Channel
+//! Options instead: Name and Ink Characteristics (Color, Solidity), no Color Indicates (#32122). OK
+//! runs the engine's `channel.options`, which agents can also call directly with params (#3761).
 //!
 //! On the layer mask (double-click its Channels row, or Mask Options… on its Layers thumbnail)
 //! it is Photoshop's Layer Mask Display Options: just the rubylith's colour and opacity.
@@ -36,23 +37,26 @@ const SAVE_SELECTION: &str = "select.saveSelection";
 /// The most characters the Name field takes (#31188); `channel.new` / `channel.options` params are not limited by it.
 const NAME_MAX_CHARS: usize = 255;
 
-/// Which of the five dialogs a key and captured channel name.
+/// Which of the six dialogs a key and captured channel name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Channel,
+    /// A spot channel's options: Name and the ink, no Color Indicates (#32122).
+    SpotOptions,
     QuickMask,
     LayerMask,
     New,
     Spot,
 }
 
-fn kind_of(key: &str, channel: &Value) -> Kind {
+fn kind_of(key: &str, channel: &Value, spot_channel: bool) -> Kind {
     match key {
         NEW_CHANNEL => Kind::New,
         NEW_SPOT => Kind::Spot,
         _ => match channel.as_str() {
             Some("mask") => Kind::LayerMask,
             Some("quickMask") => Kind::QuickMask,
+            _ if spot_channel => Kind::SpotOptions,
             _ => Kind::Channel,
         },
     }
@@ -125,6 +129,7 @@ pub fn new_spot_fields(app: &PhotocraftApp) -> Option<DialogFields> {
 fn title(kind: Kind) -> &'static str {
     match kind {
         Kind::Channel => tl!("Channel Options"),
+        Kind::SpotOptions => tl!("Spot Channel Options"),
         Kind::QuickMask => tl!("Quick Mask Options"),
         Kind::LayerMask => tl!("Layer Mask Display Options"),
         Kind::New => tl!("New Channel"),
@@ -133,15 +138,16 @@ fn title(kind: Kind) -> &'static str {
 }
 
 /// The rows of a dialog of `kind`; `spot` is whether Color Indicates is Spot Color, which turns
-/// Opacity into Solidity.
+/// Opacity into Solidity. Spot Channel Options always shows Solidity.
 fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     let mut rows = Vec::new();
-    if matches!(kind, Kind::Channel | Kind::New | Kind::Spot) {
+    if matches!(kind, Kind::Channel | Kind::SpotOptions | Kind::New | Kind::Spot) {
         let name = Param::new("name", tl!("Name:"), ParamKind::text(""));
-        // New Spot Channel's length was not measured (#31188), so it keeps taking any length.
-        rows.push(if kind == Kind::Spot { name } else { name.max_chars(NAME_MAX_CHARS) });
+        // New Spot Channel's length was not measured (#31188), so it keeps taking any length. It remembers a custom
+        // name with the ink (#32126); [`remember_for_new_spot`] leaves an automatic one out.
+        rows.push(if kind == Kind::Spot { name.remember_text() } else { name.max_chars(NAME_MAX_CHARS) });
     }
-    if !matches!(kind, Kind::LayerMask | Kind::Spot) {
+    if !matches!(kind, Kind::LayerMask | Kind::Spot | Kind::SpotOptions) {
         let mut options = vec![("masked".to_string(), tl!("Masked Areas").into()), ("selected".to_string(), tl!("Selected Areas").into())];
         // Quick Mask can't be a spot channel; New Spot Channel… makes spot channels.
         if kind == Kind::Channel {
@@ -150,6 +156,10 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
         rows.push(Param::new("indicates", tl!("Color Indicates:"), ParamKind::radio(options, Some("masked".to_string()))));
     }
     let ink = kind == Kind::Spot;
+    let spot = spot || kind == Kind::SpotOptions;
+    if matches!(kind, Kind::Spot | Kind::SpotOptions) {
+        rows.push(Param::section(tl!("Ink Characteristics")));
+    }
     let mut color = Param::new("color", tl!("Color:"), ParamKind::color(Some([1.0, 0.0, 0.0])));
     // New Spot keeps its ink and New Channel its overlay colour (#27561); the others show the channel they edit.
     if !matches!(kind, Kind::New | Kind::Spot) {
@@ -170,22 +180,53 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     rows
 }
 
-fn build(key: &'static str, channel: Value) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+/// The names Channel Options on an alpha channel swaps when Color Indicates changes (#31189): the channel's own
+/// and the next automatic spot name.
+type NameSwap = Option<(String, String)>;
+
+fn build(key: &'static str, kind: Kind, swap: NameSwap) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    let was_spot = std::cell::Cell::new(false);
+    // Whether the Name field shows the spot name the swap put there: only that one goes back, not a typed name that
+    // happens to be the same.
+    let offered_shown = std::cell::Cell::new(false);
     move |f: &mut DialogFields| {
-        let kind = kind_of(key, &channel);
+        let spot = f.text("indicates") == Some("spot");
+        if was_spot.replace(spot) != spot
+            && let Some((own, offered)) = &swap
+        {
+            // Spot Color offers the spot name, and Masked or Selected Areas again the old one; a name typed in between stays.
+            if spot {
+                let untouched = f.text("name") == Some(own.as_str());
+                if untouched {
+                    f.set("name", FieldValue::Text(offered.clone()));
+                }
+                offered_shown.set(untouched);
+            } else if offered_shown.replace(false) && f.text("name") == Some(offered.as_str()) {
+                f.set("name", FieldValue::Text(own.clone()));
+            }
+        }
         // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
-        ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot"))).values(Bind::bound(f))
+        ParamDialog::new(key, title(kind), rows(kind, spot)).values(Bind::bound(f))
     }
 }
 
 fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, channel: Value) -> DialogId {
-    if matches!(kind_of(key, &channel), Kind::Channel | Kind::QuickMask | Kind::LayerMask) {
+    let kind = kind_of(key, &channel, fields.text("indicates") == Some("spot"));
+    if matches!(kind, Kind::Channel | Kind::SpotOptions | Kind::QuickMask | Kind::LayerMask) {
         let opening = params(&fields, &channel);
         let captured = json!({ "channel": channel, "opening": opening });
-        return params::open_param_unsaved(app, key, fields, captured, build(key, channel));
+        // An alpha channel's options offer the spot name when Spot Color is chosen; a spot channel keeps its own.
+        let swap = match (kind, fields.text("name"), fields.text("indicates")) {
+            (Kind::Channel, Some(own), Some("masked" | "selected")) => {
+                let doc = app.session.active().map(|st| photocraft_engine::channel_cmds::next_alpha_name(&st.doc, "Spot Color"));
+                doc.map(|offered| (own.to_owned(), offered))
+            }
+            _ => None,
+        };
+        return params::open_param_unsaved(app, key, fields, captured, build(key, kind, swap));
     }
     let captured = json!({ "channel": channel });
-    params::open_param(app, key, fields, captured, build(key, channel))
+    params::open_param(app, key, fields, captured, build(key, kind, None))
 }
 
 /// Opens New Channel for the current selection: OK runs `select.saveSelection` with the dialog's
@@ -198,7 +239,7 @@ pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     let f = new_channel_fields(app).ok_or("no document open")?;
     let document = app.session.active().map(|st| st.doc.id.0);
     let captured = json!({ "channel": null, "command": SAVE_SELECTION, "frameDocument": document });
-    Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null)))
+    Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Kind::New, None)))
 }
 
 /// The command an open New Channel dialog's OK runs, with its params, when [`open_save_selection`]
@@ -287,6 +328,35 @@ fn remember_for_new_channel(ctx: &egui::Context, confirmed: &DialogFields) {
     set_saved_value(ctx, &new_channel_memory(), Some(DialogFields::from_pairs(kept)));
 }
 
+/// Where the framework loads New Spot Channel's remembered values from when it opens.
+fn new_spot_memory() -> SaveKey {
+    SaveKey::named(params::memory_scope(NEW_SPOT))
+}
+
+/// Whether `name` is one New Spot Channel works out itself ("Spot Color N" as the engine numbers it, without a leading
+/// zero and no larger than a `u128`, or an empty name, which the command turns into one): it is not kept, so the next
+/// one is the next free number, as for an "Alpha N" in `params`. Spaces around a name are the caller's to trim:
+/// `channel.newSpot` keeps them.
+fn automatic_spot_name(name: &str) -> bool {
+    name.is_empty()
+        || name
+            .strip_prefix("Spot Color ")
+            .is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u128>().is_ok())
+}
+
+/// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): `name` is
+/// the one the channel has after the OK (the command trims a typed name and ignores an empty one); a custom one stays,
+/// an automatic one is left out. `solidity` is the key the confirmed values hold the percentage under.
+fn remember_for_new_spot(ctx: &egui::Context, name: &str, confirmed: &DialogFields, solidity: &str) {
+    let kept = Some(name)
+        .filter(|name| !automatic_spot_name(name))
+        .map(|name| ("name", FieldValue::Text(name.to_owned())))
+        .into_iter()
+        .chain(confirmed.get("color").map(|value| ("color", value.clone())))
+        .chain(confirmed.get(solidity).map(|value| ("solidity", value.clone())));
+    set_saved_value(ctx, &new_spot_memory(), Some(DialogFields::from_pairs(kept)));
+}
+
 /// The `channel.new` params of a plain click on Create new channel: the settings confirmed last in New Channel or in
 /// an alpha channel's options, none before the first (#27561).
 pub(crate) fn last_new_channel_params(ctx: &egui::Context) -> Value {
@@ -301,11 +371,19 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let outcome = if result.key == NEW_SPOT {
         let made = app.run(NEW_SPOT, new_spot_params(&result.fields));
         if made.is_ok() {
+            // The framework keeps the row values and their units; the name only when it is a custom one.
             result.remember(ctx);
+            if let Some(mut kept) = saved_value::<Option<DialogFields>>(ctx, &new_spot_memory())
+                && result.fields.text("name").is_some_and(automatic_spot_name)
+            {
+                kept.remove("name");
+                set_saved_value(ctx, &new_spot_memory(), Some(kept));
+            }
         }
         made
     } else {
         let mut command = params(&result.fields, &channel);
+        let mut changed_spot = false;
         if let Some(opening) = captured.get("opening").and_then(Value::as_object)
             && let Some(values) = command.as_object_mut()
         {
@@ -317,11 +395,27 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
             if values.len() == 1 && channel == "mask" {
                 return;
             }
+            // What was changed in a spot channel's options is what the next New Spot Channel opens with (#32126).
+            // A channel turned into a spot one, or an OK without a change, was not measured: nothing is kept then.
+            changed_spot = opening.get("indicates") == Some(&json!("spot")) && values.len() > 1 && !turned;
         }
+        // The spot channel's name and ink: an OK the command takes without changing them (a name only padded with
+        // spaces, which it trims away) keeps nothing either.
+        let spot_channel = |app: &PhotocraftApp| {
+            let ch = app.session.active()?.doc.channels.get(usize::try_from(channel.as_u64()?).ok()?)?;
+            Some((ch.name.clone(), ch.spot))
+        };
+        let before = spot_channel(app);
         let done = app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command);
         let alpha = channel.is_u64() && result.fields.text("indicates") != Some("spot");
         if done.is_ok() && (result.key == NEW_CHANNEL || alpha) {
             remember_for_new_channel(ctx, &result.fields);
+        }
+        if done.is_ok()
+            && changed_spot
+            && let Some((name, _)) = spot_channel(app).filter(|after| Some(after) != before.as_ref())
+        {
+            remember_for_new_spot(ctx, &name, &result.fields, "opacity");
         }
         done
     };
@@ -348,3 +442,15 @@ mod spot_channel_picker_title_tests;
 #[cfg(test)]
 #[path = "channel_name_length_tests.rs"]
 mod channel_name_length_tests;
+
+#[cfg(test)]
+#[path = "spot_channel_memory_tests.rs"]
+mod spot_channel_memory_tests;
+
+#[cfg(test)]
+#[path = "channel_options_spot_name_tests.rs"]
+mod channel_options_spot_name_tests;
+
+#[cfg(test)]
+#[path = "spot_channel_options_rows_tests.rs"]
+mod spot_channel_options_rows_tests;

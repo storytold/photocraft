@@ -52,13 +52,14 @@ fn saved_selection_becomes_a_spot_channel_with_its_ink_and_solidity() {
     assert_eq!(ink.to_rgb(), [1.0, 0.0, 0.0]);
     assert!((solidity - 0.4).abs() < 1e-6);
 
-    // Reopened, the dialog shows the spot settings; switching back makes it an alpha channel.
+    // Reopened, the dialog shows the spot settings; automation can still turn it back into an alpha channel (a spot
+    // channel's dialog has no Color Indicates since #32122).
     let id = open(&mut app, &json!(0)).unwrap();
     crate::dialogs::testing::show(&mut app);
     let f = values(&app, id);
     assert_eq!((f.text("indicates"), f.color("color"), f.number("opacity")), (Some("spot"), Some([1.0, 0.0, 0.0]), Some(40.0)));
-    set(&mut app, id, "indicates", json!("selected"));
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    app.run(COMMAND, json!({"channel": 0, "indicates": "selected"})).unwrap();
     let ch = channel(&app);
     assert!(ch.spot.is_none());
     assert_eq!(ch.indicates, ColorIndicates::SelectedAreas);
@@ -176,11 +177,11 @@ fn new_spot_channel_dialog_creates_the_ink_from_the_selection_and_remembers_it()
     let (inside, outside) = (ch.surface.rgba(4, 4)[0], ch.surface.rgba(14, 14)[0]);
     assert!(inside > 0.99 && outside < 0.01, "{inside} {outside}");
 
-    // The next one gets a fresh name and the last ink.
+    // The next one opens with the last name, ink and solidity (#32126: it used to get a fresh automatic name).
     let id = open_new_spot(&mut app).unwrap();
     crate::dialogs::testing::show(&mut app);
     let f = values(&app, id);
-    assert_eq!(f.text("name"), Some("Spot Color 1"));
+    assert_eq!(f.text("name"), Some("PMS 300"));
     assert_eq!(hex(f.color("color").unwrap()), "#0050ff");
 }
 
