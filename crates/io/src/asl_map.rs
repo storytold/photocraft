@@ -146,7 +146,7 @@ pub fn read_asl(bytes: &[u8]) -> Result<AslImport, String> {
             for (k, v) in &b.items {
                 if k.is("Blnd")
                     && let Value::List(list) = v
-                    && let Some(ranges) = crate::blend_if_map::blend_if_from(list)
+                    && let Some(ranges) = crate::blend_if_map::decode(list, true)
                 {
                     style.blend_if = Some(ranges);
                     continue;
@@ -212,7 +212,7 @@ pub fn write_asl(styles: &[AslStyle], patterns: &[Pattern]) -> Result<Vec<u8>, S
                     options = options.with("fillOpacity", pct(fill));
                 }
                 if let Some(ranges) = &s.blend_if {
-                    let list = crate::blend_if_map::blend_if_to(ranges).ok_or_else(|| format!("Invalid Blend If ranges in {}", s.name))?;
+                    let list = crate::blend_if_map::encode(ranges, true).ok_or_else(|| format!("Invalid Blend If ranges in {}", s.name))?;
                     options = options.with("Blnd", list);
                 }
                 if !options.items.is_empty() {

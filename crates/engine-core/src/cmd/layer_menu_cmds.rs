@@ -790,7 +790,7 @@ pub(crate) fn apply_blending_options(doc: &mut Document, id: LayerId, p: &Value)
     let mode = doc.mode;
     let blend_if = match p.get("blendIf") {
         None => None,
-        Some(v) => Some(blend_if_entries(v, mode)?),
+        Some(v) => Some(blend_if_entries(v, mode, false)?),
     };
     let adv = advanced_params(p, mode)?;
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -909,7 +909,7 @@ pub(crate) fn apply_blend_if(target: &mut BlendIf, entries: Option<&[BlendIfEntr
 }
 
 /// Parse `blendIf`: `null` (reset) or one or more `{"channel", "thisLayer"?, "underlying"?}`.
-pub(crate) fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<BlendIfEntry>>> {
+pub(crate) fn blend_if_entries(v: &Value, mode: ColorMode, applying_preset: bool) -> Result<Option<Vec<BlendIfEntry>>> {
     const CMD: &str = "layer.layerStyle.blendingOptions";
     let items: Vec<&Value> = match v {
         Value::Null => return Ok(None),
@@ -922,7 +922,6 @@ pub(crate) fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<
     let mut out = Vec::with_capacity(items.len());
     for it in items {
         let ch = it.get("channel").unwrap_or(&Value::Null);
-        let i = blend_if_channel(ch, mode).ok_or_else(|| bad(CMD, format!("blendIf: unknown channel {ch} for a {mode:?} document")))?;
         let range = |key: &str| -> Result<Option<BlendRange>> {
             match it.get(key) {
                 None => Ok(None),
@@ -934,7 +933,19 @@ pub(crate) fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<
                 }),
             }
         };
-        out.push((i, range("thisLayer")?, range("underlying")?));
+        let this = range("thisLayer")?;
+        let under = range("underlying")?;
+        let Some(i) = blend_if_channel(ch, mode) else {
+            // The dialog saves resets for every source channel, including those absent in the target mode.
+            if applying_preset
+                && this.iter().chain(&under).all(BlendRange::is_full)
+                && ch.as_str().is_some_and(|name| photocraft_io::blend_if_map::CHANNELS.iter().any(|(_, key)| name.eq_ignore_ascii_case(key)))
+            {
+                continue;
+            }
+            return Err(bad(CMD, format!("blendIf: unknown channel {ch} for a {mode:?} document")));
+        };
+        out.push((i, this, under));
     }
     Ok(Some(out))
 }

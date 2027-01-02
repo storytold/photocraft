@@ -33,6 +33,11 @@ const BLEND_IF_KEYS: [[&str; 4]; 2] = [["SrcB", "Srcl", "SrcW", "Srcm"], ["DstB"
 /// whole levels 0..255 (also in a 16-bit document); Underlying Layer may be missing. None for
 /// anything else, so the step stays a kept Photoshop step.
 pub fn blend_if_from(list: &[D]) -> Option<Value> {
+    decode(list, false)
+}
+
+/// Styles may specify only the underlying range. Actions require the source range.
+pub(crate) fn decode(list: &[D], style: bool) -> Option<Value> {
     let mut out = Vec::with_capacity(list.len());
     for e in list {
         let D::Descriptor(e) = e else { return None };
@@ -42,7 +47,11 @@ pub fn blend_if_from(list: &[D]) -> Option<Value> {
         let D::Reference(r) = e.get("Chnl")? else { return None };
         let ReferenceItem::Enumerated { value, .. } = r.first()? else { return None };
         let id = std::str::from_utf8(value.as_bytes()).ok()?.trim_end();
-        let channel = if id == "Cmps" { "gray" } else { channel_of(id)? };
+        let channel = match id {
+            "Cmps" if style => json!(0),
+            "Cmps" => json!("gray"),
+            _ => json!(channel_of(id)?),
+        };
         let range = |keys: &[&str; 4]| -> Option<Option<Value>> {
             let v: Vec<Option<i32>> = keys
                 .iter()
@@ -62,8 +71,16 @@ pub fn blend_if_from(list: &[D]) -> Option<Value> {
                 _ => None,
             }
         };
-        let mut m = json!({"channel": channel, "thisLayer": range(&BLEND_IF_KEYS[0])??});
-        if let Some(u) = range(&BLEND_IF_KEYS[1])? {
+        let source = range(&BLEND_IF_KEYS[0])?;
+        let dest = range(&BLEND_IF_KEYS[1])?;
+        if source.is_none() && (!style || dest.is_none()) {
+            return None;
+        }
+        let mut m = json!({"channel": channel});
+        if let Some(s) = source {
+            m["thisLayer"] = s;
+        }
+        if let Some(u) = dest {
             m["underlying"] = u;
         }
         out.push(m);
@@ -74,6 +91,11 @@ pub fn blend_if_from(list: &[D]) -> Option<Value> {
 /// `blendIf` back as a `Blnd` list: named channels and whole levels only (an index or `null`
 /// reset has no Photoshop form).
 pub fn blend_if_to(v: &Value) -> Option<D> {
+    encode(v, false)
+}
+
+/// Preserve omitted sliders and distinguish a style's composite slot from named Gray.
+pub(crate) fn encode(v: &Value, style: bool) -> Option<D> {
     let entries = match v {
         Value::Array(a) => a.iter().collect::<Vec<_>>(),
         Value::Object(_) => vec![v],
@@ -85,13 +107,13 @@ pub fn blend_if_to(v: &Value) -> Option<D> {
         if o.keys().any(|k| !matches!(k.as_str(), "channel" | "thisLayer" | "underlying")) {
             return None;
         }
-        let channel = match e.get("channel") {
-            None | Some(Value::Null) => "gray",
-            Some(Value::String(c)) if c == "grey" => "gray",
-            Some(Value::String(c)) => c.as_str(),
+        let id = match e.get("channel") {
+            None | Some(Value::Null) => "Gry",
+            Some(Value::String(c)) if c == "grey" => "Gry",
+            Some(Value::String(c)) => CHANNELS.iter().find(|(_, name)| *name == c)?.0,
+            Some(c) if style && c.as_u64() == Some(0) => "Cmps",
             _ => return None,
         };
-        let (id, _) = CHANNELS.iter().find(|(_, name)| *name == channel)?;
         let reference = ReferenceItem::Enumerated {
             class: Class { name: UnicodeString::new_nul(""), class_id: Id::new("Chnl") },
             type_id: Id::new("Chnl"),
@@ -100,7 +122,7 @@ pub fn blend_if_to(v: &Value) -> Option<D> {
         let mut d = Descriptor::new("Blnd").with("Chnl", D::Reference(vec![reference]));
         for (param, keys) in [("thisLayer", &BLEND_IF_KEYS[0]), ("underlying", &BLEND_IF_KEYS[1])] {
             let Some(r) = e.get(param) else {
-                if param == "thisLayer" {
+                if param == "thisLayer" && (!style || !o.contains_key("underlying")) {
                     return None;
                 }
                 continue;

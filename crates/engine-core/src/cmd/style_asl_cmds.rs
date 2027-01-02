@@ -285,6 +285,40 @@ mod tests {
     }
 
     #[test]
+    fn underlying_reset_does_not_add_a_source_reset_on_export() {
+        let mut s = session();
+        let sliders = json!([{"channel":"blue","underlying":[0,0,255,255]}]);
+        s.execute("style.presets.new", json!({"name":"Reset underlying","blendIf":sliders})).unwrap();
+        let exported = s.execute(EXPORT, json!({"styles":["Reset underlying"]})).unwrap();
+        let read = asl_map::read_asl(&b64_decode(exported["data"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(read.styles[0].blend_if.as_ref(), Some(&sliders));
+    }
+
+    #[test]
+    fn grayscale_composite_and_sparse_sliders_survive_asl() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width":16,"height":16,"mode":"gray"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let sliders = json!([
+            {"channel":0, "thisLayer":[12,22,200,230]},
+            {"channel":"gray", "underlying":[9,80,126,243]}
+        ]);
+        s.execute("style.presets.new", json!({"name":"Slots","blendIf":sliders})).unwrap();
+        let saved = crate::presets::styles::find_style(&s, &json!({"preset":"Slots"}), EXPORT).unwrap();
+        assert_eq!(saved.blend_if.as_ref(), Some(&sliders));
+        let exported = s.execute(EXPORT, json!({"styles":["Slots"]})).unwrap();
+        let imported = s.execute(IMPORT, json!({"data":exported["data"],"group":"Reloaded"})).unwrap();
+        assert_eq!(imported["warnings"], json!([]));
+        s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":{"channel":"gray","thisLayer":[10,200]}})).unwrap();
+        s.execute("style.presets.apply", json!({"preset":imported["imported"][0]})).unwrap();
+        let d = s.active().unwrap();
+        let ranges = &d.doc.layer(d.active_layer.unwrap()).unwrap().blend_if;
+        assert_eq!(ranges.get(0)[0].to_bytes(), [12, 22, 200, 230]);
+        assert_eq!(ranges.get(1)[0].to_bytes(), [10, 10, 200, 200]);
+        assert_eq!(ranges.get(1)[1].to_bytes(), [9, 80, 126, 243]);
+    }
+
+    #[test]
     fn omitted_ranges_leave_sliders_alone_while_explicit_defaults_reset_them() {
         let mut s = session();
         let id = s.active().unwrap().active_layer.unwrap();

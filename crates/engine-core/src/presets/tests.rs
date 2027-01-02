@@ -18,6 +18,23 @@ fn active(s: &Session) -> LayerId {
 // ------------------------------------------------------------------ styles
 
 #[test]
+fn saved_blend_if_skips_only_incompatible_resets() {
+    let mut s = session(8);
+    let defaults = json!([{"channel":"gray","underlying":[0,255]}, {"channel":"red","thisLayer":[0,255]}]);
+    s.execute("style.presets.new", json!({"name":"RGB defaults","blendIf":defaults})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Red limits","blendIf":{"channel":"red","thisLayer":[20,200]}})).unwrap();
+    s.execute("file.new", json!({"width":16,"height":16,"mode":"gray"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":{"thisLayer":[10,200],"underlying":[20,220]}})).unwrap();
+    assert!(s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":defaults})).is_err());
+    assert!(s.execute("style.presets.apply", json!({"preset":"Red limits"})).is_err());
+    s.execute("style.presets.apply", json!({"preset":"RGB defaults"})).unwrap();
+    let ranges = &s.active().unwrap().doc.layer(active(&s)).unwrap().blend_if;
+    assert_eq!(ranges.get(1)[0].to_bytes(), [10, 10, 200, 200]);
+    assert!(ranges.get(1)[1].is_full());
+}
+
+#[test]
 fn saved_blend_if_resets_only_explicit_default_sliders() {
     let mut s = session(8);
     s.execute("layer.new.layer", json!({})).unwrap();

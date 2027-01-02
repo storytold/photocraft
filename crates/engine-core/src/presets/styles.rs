@@ -64,8 +64,11 @@ impl StylePreset {
     fn capture_ranges(saved: &photocraft_doc::BlendIf, mode: ColorMode, supplied: Option<&[BlendIfEntry]>) -> Option<Value> {
         let mut ranges = Vec::new();
         let first = usize::from(mode.color_channels() == 1);
-        for (i, channel) in std::iter::once("gray").chain(blend_if_names(mode).iter().copied()).enumerate() {
-            let [this, under] = saved.get(first + i);
+        // In grayscale "gray" means slot 1. Only an explicit composite targets slot 0.
+        let composite = first == 1 && supplied.is_some_and(|entries| entries.iter().any(|e| e.0 == 0));
+        let channels = std::iter::once("gray").chain(blend_if_names(mode).iter().copied()).map(Value::from);
+        for (i, channel) in composite.then(|| (0, json!(0))).into_iter().chain((first..).zip(channels)) {
+            let [this, under] = saved.get(i);
             // BlendIf trims full ranges. Keep an explicit reset without inventing one for its peer.
             let (mut keep_this, mut keep_under) = match supplied {
                 None => (true, true),
@@ -73,7 +76,7 @@ impl StylePreset {
                 Some(_) => (!this.is_full(), !under.is_full()),
             };
             for &(index, source, dest) in supplied.unwrap_or_default() {
-                if index == first + i {
+                if index == i {
                     keep_this |= source.is_some();
                     keep_under |= dest.is_some();
                 }
@@ -95,7 +98,7 @@ impl StylePreset {
     /// Resolve saved Blend If channels for both the dialog and committed style.
     pub fn blend_if_ranges(&self, mode: ColorMode) -> Result<Vec<BlendIfEntry>> {
         match &self.blend_if {
-            Some(v) => Ok(blend_if_entries(v, mode)?.unwrap_or_default()),
+            Some(v) => Ok(blend_if_entries(v, mode, true)?.unwrap_or_default()),
             None => Ok(Vec::new()),
         }
     }
@@ -454,7 +457,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let blend_if = if with_blend {
         let mut saved = l.blend_if.clone();
         let supplied = match p.get("blendIf") {
-            Some(value) => blend_if_entries(value, d.doc.mode)?,
+            Some(value) => blend_if_entries(value, d.doc.mode, false)?,
             None => Some(Vec::new()),
         };
         apply_blend_if(&mut saved, supplied.as_deref());
