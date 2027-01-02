@@ -9,6 +9,39 @@ use egui_kittest::{
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
+#[test]
+fn shape_panel_key_tracks_library_and_defined_outlines() -> Result<(), String> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48}))?;
+    let before = panel_key(&app, SHAPES.id);
+    app.session.presets_mut().shapes[0].items[0].name.push_str(" renamed");
+    let renamed = panel_key(&app, SHAPES.id);
+    assert_ne!(before, renamed);
+    app.run("path.set", json!({"name":"work", "path":{"subpaths":[{"closed":true,"knots":[[1,1],[30,1],[15,30]]}]}}))?;
+    app.run("edit.defineCustomShape", json!({"name":"Triangle"}))?;
+    let defined = panel_key(&app, SHAPES.id);
+    assert_ne!(renamed, defined);
+    app.session.edit_state.custom_shapes[0].path.inverted = true;
+    let inverted = panel_key(&app, SHAPES.id);
+    assert_ne!(defined, inverted);
+    assert_eq!(inverted, panel_key(&app, SHAPES.id));
+    Ok(())
+}
+
+#[test]
+fn shape_keywords_cover_builtins_and_skip_top_level_shapes() {
+    let mut rows = Vec::new();
+    for group in photocraft_engine::presets::shapes::builtin() {
+        rows.push(PresetRow::group((), group.name, 0));
+        rows.extend(group.items.into_iter().map(|item| PresetRow::item((), item.name, 1)));
+    }
+    rows.push(PresetRow::item((), "Summation", 0));
+    add_shape_keywords(&mut rows);
+    for row in rows {
+        assert_eq!(row.keywords.is_empty(), row.depth == 0, "{}", row.label);
+    }
+}
+
 fn picker(canvas: bool) -> Result<(H, String, String, String), String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48}))?;
@@ -86,6 +119,36 @@ fn escape(h: &mut H) {
 
 fn popup(h: &H) -> Result<Rect, String> {
     h.query_all_by_role(Role::Dialog).next().map(|node| node.rect()).ok_or_else(|| "the actual Shape popover is missing".into())
+}
+
+#[test]
+fn shape_search_matches_aliases_without_renaming_the_selection() -> Result<(), String> {
+    for (canvas, query, name) in [(false, "house", "Home"), (true, "spanner", "Wrench")] {
+        let (mut h, _, _, _) = picker(canvas)?;
+        h.event(Event::Text(query.into()));
+        h.run_steps(4);
+        click(&mut h, name, PointerButton::Primary);
+        assert_eq!(h.state().ui.presets_ui.shape(), name);
+    }
+    Ok(())
+}
+
+#[test]
+fn search_finds_a_shape_in_a_closed_folder_at_either_entrypoint() -> Result<(), String> {
+    for canvas in [false, true] {
+        let (mut h, _, _, _) = picker(canvas)?;
+        assert!(h.query_all_by_label("Lighthouse").next().is_none());
+        h.event(Event::Text("lighth".into()));
+        h.run_steps(4);
+        assert!(h.query_all_by_label("Camping Tent").next().is_none());
+        click(&mut h, "Lighthouse", PointerButton::Primary);
+        assert_eq!(h.state().ui.presets_ui.shape(), "Lighthouse");
+        escape(&mut h);
+        open(&mut h, canvas);
+        assert!(h.query_all_by_label("Lighthouse").next().is_none());
+        assert_eq!(h.state().ui.presets_ui.shape(), "Lighthouse");
+    }
+    Ok(())
 }
 
 #[test]

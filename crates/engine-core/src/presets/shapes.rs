@@ -19,6 +19,10 @@ use crate::vector_cmds::path_json;
 use crate::{EngineError, Result, Session};
 
 mod csh;
+mod library;
+
+#[cfg(test)]
+mod selection_tests;
 
 #[cfg(test)]
 #[path = "custom_shape_layer_name_tests.rs"]
@@ -217,7 +221,7 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
         list.into_iter().filter_map(|(n, src)| parse(&src).ok().map(|path| ShapePreset { name: n.into(), path, id: None })).collect()
     };
     let s = |x: &str| x.to_string();
-    vec![
+    let mut groups = vec![
         Group::new(
             "Symbols",
             mk(vec![
@@ -307,7 +311,9 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
                 ("Rabbit", s("O 50 72 26 M 34 52 C 22 30 24 2 34 2 C 44 2 46 30 44 50 Z M 66 52 C 78 30 76 2 66 2 C 56 2 54 30 56 50 Z")),
             ]),
         ),
-    ]
+    ];
+    groups.extend(library::groups());
+    groups
 }
 
 /// Edit › Define Custom Shape results, in the order defined.
@@ -331,10 +337,70 @@ pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     g
 }
 
-fn lookup(s: &Session, name: &str, group: Option<&str>, cmd: &str) -> Result<ShapePreset> {
-    let groups = all_groups(s);
-    let (gi, ii) = find(&groups, name, group).ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")))?;
-    Ok(groups[gi].items[ii].clone())
+/// Resolve a saved bare name. Only the additional built-ins yield to a
+/// defined shape. Its index is in the trailing group of [`all_groups`].
+pub fn resolve_shape_name(library: &[Group<ShapePreset>], name: &str, defined_index: Option<usize>) -> Option<(usize, usize)> {
+    let found = find(library, name, None);
+    let Some(index) = defined_index else { return found };
+    match found {
+        Some((gi, ii)) if !library::is_extra_preset(&library[gi].items[ii]) => found,
+        _ => Some((library.len(), index)),
+    }
+}
+
+/// Resolve against the same logical groups as `all_groups` without copying their paths.
+/// Explicitly naming Custom Shapes gives defined shapes priority over a library of that name.
+fn by_name(s: &Session, name: &str, group: Option<&str>) -> Option<(usize, usize)> {
+    let library = &s.presets().shapes;
+    let defined = || s.edit_state.custom_shapes.iter().position(|item| item.name == name);
+    match group {
+        Some(CUSTOM_GROUP) => defined().map(|i| (library.len(), i)).or_else(|| find(library, name, group)),
+        Some(_) => find(library, name, group),
+        None => resolve_shape_name(library, name, defined()),
+    }
+}
+
+fn shape_at(s: &Session, (gi, ii): (usize, usize)) -> Option<(&str, &Path)> {
+    let library = &s.presets().shapes;
+    if gi == library.len() {
+        let shape = s.edit_state.custom_shapes.get(ii)?;
+        Some((&shape.name, &shape.path))
+    } else {
+        let shape = library.get(gi)?.items.get(ii)?;
+        Some((&shape.name, &shape.path))
+    }
+}
+
+/// Defined shapes occupy the first positions of their group even when a library
+/// has the same group name. Keep their logical index after the library.
+fn at_position(s: &Session, group: &str, position: usize) -> Option<(usize, usize)> {
+    let groups = &s.presets().shapes;
+    let defined = if group == CUSTOM_GROUP { s.edit_state.custom_shapes.len() } else { 0 };
+    if position < defined { Some((groups.len(), position)) } else { shape_at_position(groups, group, position - defined, false) }
+}
+
+/// Match the picker's shape_at_as order without cloning the groups. If the row
+/// moved, prefer the saved outline among namesakes before falling back to name.
+pub fn selected_preset(s: &Session, name: &str, position: Option<(&str, usize)>, outline: Option<&Path>) -> Option<ShapePreset> {
+    let library = &s.presets().shapes;
+    let (gi, ii) = position
+        .and_then(|(group, index)| at_position(s, group, index))
+        .filter(|&at| shape_at(s, at).is_some_and(|(actual, path)| actual == name && outline.is_none_or(|p| p == path)))
+        .or_else(|| {
+            let path = outline?;
+            library
+                .iter()
+                .enumerate()
+                .find_map(|(gi, g)| g.items.iter().position(|s| s.name == name && &s.path == path).map(|ii| (gi, ii)))
+                .or_else(|| s.edit_state.custom_shapes.iter().position(|s| s.name == name && &s.path == path).map(|ii| (library.len(), ii)))
+        })
+        .or_else(|| by_name(s, name, None))?;
+    if gi == s.presets().shapes.len() {
+        let shape = s.edit_state.custom_shapes.get(ii)?;
+        Some(ShapePreset { name: shape.name.clone(), path: shape.path.clone(), id: None })
+    } else {
+        s.presets().shapes.get(gi)?.items.get(ii).cloned()
+    }
 }
 
 /// The `preset` param as given: Define Custom Shape keeps a name's leading and trailing spaces, so a name is not
@@ -397,37 +463,31 @@ pub fn shape_position(groups: &[Group<ShapePreset>], gi: usize, ii: usize, has_c
 }
 
 /// The shape `p` names, as (group index, index in the group) of [`all_groups`]: `position` in `group` when given (two
-/// custom shapes can share a name, #14291), else the first shape named `preset` (in `group` when given). With both,
+/// custom shapes can share a name, #14291), else the first match in `group` or [`resolve_shape_name`] for a bare name. With both,
 /// `preset` must be the name at `position`, so a position that went stale is refused rather than another shape used.
 /// `None` without `position` or `preset`.
 fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
-    let groups = all_groups(s);
-    let has_custom = has_custom_shapes(s);
+    let groups = &s.presets().shapes;
     let name = preset_name(p);
     let Some(position) = p.get("position") else {
         let Some(name) = name else { return Ok(None) };
-        let found = match group_param(&groups, p) {
-            Some(group) => {
-                let named = named_groups(&groups, group, has_custom);
-                // The name as given in every group of that name, then the trimmed name.
-                let first = |name: &str| named.iter().find_map(|&gi| Some((gi, groups.get(gi)?.items.iter().position(|i| i.name == name)?)));
-                first(name).or_else(|| first(name.trim()))
-            }
-            None => find(&groups, name, None).or_else(|| find(&groups, name.trim(), None)),
-        };
+        let group = group_param(groups, p);
+        let found = by_name(s, name, group).or_else(|| by_name(s, name.trim(), group));
         return found.map(Some).ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")));
     };
     let position = position.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`position` must be a whole number from 0"))?;
-    let group = group_param(&groups, p).ok_or_else(|| bad(cmd, "`position` needs the shape's `group`"))?;
-    if !groups.iter().any(|g| g.name == group) {
+    let group = group_param(groups, p).ok_or_else(|| bad(cmd, "`position` needs the shape's `group`"))?;
+    let known = (group == CUSTOM_GROUP && has_custom_shapes(s)) || groups.iter().any(|g| g.name == group);
+    if !known {
         return Err(bad(cmd, format!("no shape group \"{group}\" (see shape.presets.list)")));
     }
-    let (gi, ii) = shape_at_position(&groups, group, position, has_custom).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
-    let shape = groups.get(gi).and_then(|g| g.items.get(ii)).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
-    if let Some(name) = name.filter(|n| *n != shape.name) {
-        return Err(bad(cmd, format!("shape {position} of \"{group}\" is \"{}\", not \"{name}\"", shape.name)));
+    let missing = || bad(cmd, format!("group \"{group}\" has no shape {position}"));
+    let at = at_position(s, group, position).ok_or_else(missing)?;
+    let (actual, _) = shape_at(s, at).ok_or_else(missing)?;
+    if let Some(name) = name.filter(|n| *n != actual) {
+        return Err(bad(cmd, format!("shape {position} of \"{group}\" is \"{actual}\", not \"{name}\"")));
     }
-    Ok(Some((gi, ii)))
+    Ok(Some(at))
 }
 
 /// IDs select the actual installed asset. A missing ID never falls through to a colliding name.
@@ -445,7 +505,10 @@ pub(crate) fn filter_path(s: &Session, p: &Value) -> Result<Path> {
         return Ok(found.path.clone());
     }
     let name = p.get("shapeName").and_then(Value::as_str).ok_or_else(|| bad(CMD, "a custom shape needs shapeId or shapeName"))?;
-    Ok(lookup(s, name, None, CMD)?.path)
+    by_name(s, name, None)
+        .and_then(|at| shape_at(s, at))
+        .map(|(_, path)| path.clone())
+        .ok_or_else(|| bad(CMD, format!("no shape \"{name}\" (see shape.presets.list)")))
 }
 
 /// Coverage (0..1) of `path` fitted into a `size`² swatch with a small margin.
@@ -499,8 +562,7 @@ fn can_place(s: &Session) -> std::result::Result<(), String> {
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.presets.place";
     can_place(s).map_err(|why| bad(CMD, why))?;
-    let (gi, ii) = locate(s, p, CMD)?.ok_or_else(|| bad(CMD, "missing `preset` (or `group` and `position`)"))?;
-    let shape = all_groups(s).swap_remove(gi).items.swap_remove(ii);
+    let (preset, outline) = locate(s, p, CMD)?.and_then(|at| shape_at(s, at)).ok_or_else(|| bad(CMD, "missing `preset` (or `group` and `position`)"))?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let (w, h) = (d.doc.size.width as f64, d.doc.size.height as f64);
     let keep = p.get("keepAspect").and_then(Value::as_bool).unwrap_or(true);
@@ -520,7 +582,7 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             [(w - side) / 2.0, (h - side) / 2.0, side, side]
         }
     };
-    let mut path = fit(&shape.path, rect, keep);
+    let mut path = fit(outline, rect, keep);
     // A lone Join is the preset's whole outline. It has no preceding contour to join, so when
     // adding the preset as a component, let shape.create apply the requested operation to it.
     if p.get("addTo").and_then(Value::as_u64).is_some()
@@ -533,8 +595,8 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     // A preset name already ending in a number is used as is: that case wasn't measured.
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
-        None if shape.name.rsplit_once(' ').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => shape.name.clone(),
-        None => d.doc.next_layer_name(&shape.name),
+        None if preset.rsplit_once(' ').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => preset.to_string(),
+        None => d.doc.next_layer_name(preset),
     };
     let mut q = json!({"kind": "path", "path": path_json(&path), "name": name});
     for k in ["fill", "stroke", "useAlignedRendering", "addTo", "op", "historyName"] {
@@ -542,8 +604,9 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             q[k] = v.clone();
         }
     }
+    let preset = json!(preset);
     let mut r = super::call(s, "shape.create", q)?;
-    r["preset"] = json!(shape.name);
+    r["preset"] = preset;
     Ok(r)
 }
 
@@ -629,8 +692,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let at = match action.as_str() {
         "rename" | "delete" if p.get("position").is_some() => locate(s, p, CMD)?,
-        // Without a position, the first shape of the name in `group` (in every group without one; a preset of that
-        // name comes first), and only a custom one is renamed or deleted here; an unknown name gets the presets' error.
+        // Without a position, use the same name resolution as placement. An unknown name gets the presets' error.
         // A padded `group` a library group has exactly (` Set ` next to `Set`) is handled here too: the presets'
         // edit would trim it and reach the other group.
         "rename" | "delete" => {

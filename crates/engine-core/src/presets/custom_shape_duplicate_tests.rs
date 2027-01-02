@@ -1,6 +1,6 @@
 //! #14291: Define Custom Shape keeps a second shape of a taken name, so the Shapes panel and the Shape picker address
 //! a custom shape by its `position` in its group: renaming, deleting and placing one of two "TriS" changes or uses
-//! only that one. A plain `preset` name still means the first shape of that name.
+//! only that one. New built-ins must not take over saved names of defined shapes.
 
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};
@@ -152,6 +152,28 @@ fn library_at(s: &Session, name: &str) -> (String, usize) {
 /// How many library (not custom) shapes are named `name`.
 fn library_count(s: &Session, name: &str) -> usize {
     s.presets().shapes.iter().flat_map(|g| &g.items).filter(|i| i.name == name).count()
+}
+
+#[test]
+fn saved_shape_names_survive_the_expanded_library() {
+    let mut s = two_tris();
+    for name in ["Home", "Heart"] {
+        edit(&mut s, json!({"action": "rename", "preset": "TriS", "name": name})).unwrap();
+    }
+    let (group, position) = library_at(&s, "Home");
+    let house = placed_knots(&mut s, json!({"preset":"Home", "group":group, "position":position}));
+    assert_ne!(house, 3);
+    assert_eq!(placed_knots(&mut s, json!({"preset":"Home", "group":group})), house);
+    assert_eq!(placed_knots(&mut s, json!({"preset":"Home"})), 3);
+    assert_eq!(knots(&super::selected_preset(&s, "Home", None, None).unwrap().path), 3);
+    assert_eq!(knots(&super::filter_path(&s, &json!({"shapeName":"Home"})).unwrap()), 3);
+    assert_eq!(super::selected_preset(&s, "Heart", None, None).unwrap(), s.presets().shapes[0].items[0]);
+    edit(&mut s, json!({"action":"rename", "preset":"Home", "name":"Pencil"})).unwrap();
+    assert_eq!(library(&s)[0], ("Pencil".to_string(), 3));
+    edit(&mut s, json!({"action":"delete", "preset":"Pencil"})).unwrap();
+    assert_eq!(library(&s), [("Heart".to_string(), 4)]);
+    assert_eq!(library_count(&s, "Pencil"), 1);
+    assert_eq!(placed_knots(&mut s, json!({"preset":"Home"})), house);
 }
 
 /// With a custom "Heart", the Shapes panel keys the built-in Heart by its group and position too, so a `position`

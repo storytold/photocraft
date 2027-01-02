@@ -73,6 +73,20 @@ fn shapes_of_one_name_get_their_own_keys() {
 }
 
 #[test]
+fn saved_home_matches_the_custom_row_but_an_explicit_house_stays_selected() {
+    let app = app_named("Home", "Square");
+    let groups = all_groups(&app.session);
+    let custom = &custom_keys(&app)[0];
+    assert_eq!(super::picker_shape_key(&groups, true, "Home", None), *custom);
+    let gi = groups.iter().position(|g| g.name == "Interface").unwrap();
+    let ii = groups[gi].items.iter().position(|s| s.name == "Home").unwrap();
+    let keys = shape_keys(&groups, true);
+    let house = &keys[gi][ii];
+    assert_eq!(super::shape_at(&groups, true, house), Some((gi, ii)));
+    assert_eq!(super::command_shape_key(&groups, true, "Home", Some(&groups[gi].items[ii].path)), *house);
+}
+
+#[test]
 fn renaming_the_second_renames_only_it() {
     let mut app = app();
     let second = custom_keys(&app)[1].clone();
