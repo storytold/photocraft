@@ -1,7 +1,9 @@
 //! Window › Timeline: the panel that creates and drives the document timeline. The registry shows `body` in the
 //! dock. All actions run the engine `timeline.*` commands, so the control channel drives it the same way.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, OwnerClass, PointerButton};
+use craft::keymap::{Chord, Key};
+use craft::settings::Remembered;
 use craft::theme::variant::Tone;
 use craft::timeline::PlaybackClock;
 use craft::timeline::time::{FrameRate, Tick, TimeRange};
@@ -9,12 +11,16 @@ use craft::timeline::time::{FrameRate, Tick, TimeRange};
 use craft::timeline::ui::TransportWords;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::runtime::commands::{CommandScope, focus_within};
+use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::{focused_rec, keyboard_in_menu};
 use craft::ui::runtime::frame::request_repaint_after;
+use craft::ui::runtime::{keys, pointer};
 use craft::ui::style::TypeRole;
 use craft::ui::value_drag::Slider;
 use serde::{Deserialize, Serialize};
@@ -22,7 +28,23 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// Timeline panel view state: the playback clock. Whether the panel is open is the workspace's.
+/// Scope key under which the panel menu's "Enable Timeline Shortcut Keys" option is remembered across launches.
+const SHORTCUT_KEYS_SCOPE: &str = "photocraft.timeline.shortcutKeys";
+
+/// Command scope wrapping [`body`]'s own controls so the dock group's tab strip stays outside shortcut-key capture.
+const PANEL_SCOPE: CommandScope = CommandScope::new("timelinePanel");
+
+/// Plain navigation keys that step the playhead while Timeline Shortcut Keys are enabled and focus sits in the panel.
+const SHORTCUT_CHORDS: [Chord; 6] = [
+    Chord::plain(Key::Right),
+    Chord::plain(Key::PageDown),
+    Chord::plain(Key::Left),
+    Chord::plain(Key::PageUp),
+    Chord::plain(Key::Home),
+    Chord::plain(Key::End),
+];
+
+/// Timeline panel view state: the playback clock and shortcut-keys toggle. Whether the panel is open is the workspace's.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TimelineUi {
     /// Drives playback; the playhead follows its position while it runs.
@@ -33,13 +55,98 @@ pub struct TimelineUi {
     /// move that document's playhead.
     #[serde(skip)]
     doc: Option<u64>,
+    /// Whether arrow, Page, Home and End keys step the playhead while the panel has focus. Off by default.
+    #[serde(default)]
+    pub shortcut_keys: bool,
+    /// A component id rendered inside [`body`], used to invalidate the panel's memoized view when the panel menu
+    /// toggles `shortcut_keys`.
+    #[serde(skip)]
+    body_owner: Option<egui::Id>,
 }
 
-/// `PlaybackClock` has no equality; two states are equal when both play or both are stopped.
+/// `PlaybackClock` has no equality; two states are equal when both play or both are stopped and their options match.
 impl PartialEq for TimelineUi {
     fn eq(&self, other: &Self) -> bool {
-        self.playing() == other.playing()
+        self.playing() == other.playing() && self.shortcut_keys == other.shortcut_keys
     }
+}
+
+/// Whether "Enable Timeline Shortcut Keys" is on. Reads only the in-memory field, which [`restore_shortcut_keys`] fills
+/// at startup, so the per-frame command states never touch the settings.
+pub(crate) fn shortcut_keys(app: &PhotocraftApp) -> bool {
+    app.ui.timeline.shortcut_keys
+}
+
+/// Loads the remembered "Enable Timeline Shortcut Keys" choice once, when the app is built and its host is available.
+pub(crate) fn restore_shortcut_keys(app: &mut PhotocraftApp) {
+    if let Some(on) = Remembered::<bool>::new(SHORTCUT_KEYS_SCOPE).recall(app.framework.host()) {
+        app.ui.timeline.shortcut_keys = on;
+    }
+}
+
+/// Sets "Enable Timeline Shortcut Keys", remembers it for future launches, and invalidates the panel's memoized body.
+pub(crate) fn set_shortcut_keys(app: &mut PhotocraftApp, ctx: &egui::Context, on: bool) {
+    app.ui.timeline.shortcut_keys = on;
+    Remembered::<bool>::new(SHORTCUT_KEYS_SCOPE).store(app.framework.host(), &on);
+    if let Some(owner) = app.ui.timeline.body_owner {
+        craft::ui::runtime::invalidate_owner(ctx, owner);
+    }
+}
+
+fn shortcut_owner() -> egui::Id {
+    egui::Id::unique("photocraft-timeline-shortcut-keys")
+}
+
+fn shortcut_scope_id(ui: &egui::Ui) -> Option<egui::Id> {
+    Env::of(ui).view().command_chain().innermost(PANEL_SCOPE.name())
+}
+
+fn menu_or_popup_open(ctx: &egui::Context) -> bool {
+    ctx.any_popup_open() || craft::ui::menu::bar::is_open(ctx) || keyboard_in_menu(ctx)
+}
+
+fn text_or_recorder_focused(ctx: &egui::Context) -> bool {
+    ctx.text_edit_focused() || focused_rec(ctx).is_some_and(|rec| rec.stop.text || matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder))
+}
+
+/// Claims and handles timeline shortcut keys when enabled and focus lies inside the panel (excluding text fields,
+/// shortcut recorders, open menus/popups, dialogs, active jobs, and clicks landing outside the panel).
+fn handle_shortcut_keys(app: &mut PhotocraftApp, ui: &egui::Ui, created: bool, held: bool, duration: i64, now: f64) -> Option<i64> {
+    let ctx = ui.ctx().clone();
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(&ctx) || !created || held || !shortcut_keys(app) {
+        return None;
+    }
+    let focused_here = shortcut_scope_id(ui).is_some_and(|scope| focus_within(&ctx, scope));
+    if !focused_here || menu_or_popup_open(&ctx) || text_or_recorder_focused(&ctx) {
+        return None;
+    }
+    let body_rect = ui.max_rect();
+    if pointer::press_state(&ctx).press.is_some_and(|press| press.button == PointerButton::Primary && !body_rect.contains(press.origin)) {
+        ctx.request_repaint();
+        return None;
+    }
+    let owner = shortcut_owner();
+    let mut acted = false;
+    let last_frame = duration.max(1).saturating_sub(1) as u64;
+    while let Some((chord, _)) = keys::take_first_claimed_placed(&ctx, owner, &SHORTCUT_CHORDS) {
+        let (cmd, params) = match chord.key {
+            Key::Right | Key::PageDown => ("timeline.nextFrame", json!({})),
+            Key::Left | Key::PageUp => ("timeline.previousFrame", json!({})),
+            Key::Home => ("timeline.setFrame", json!({ "frame": 0 })),
+            Key::End => ("timeline.setFrame", json!({ "frame": last_frame })),
+            _ => continue,
+        };
+        app.ui.timeline.clock.stop(now);
+        let _ = app.run(cmd, params);
+        acted = true;
+    }
+    for &chord in &SHORTCUT_CHORDS {
+        keys::capture(&ctx, owner, chord);
+    }
+    if keys::keyed(&ctx) {
+        ctx.request_repaint();
+    }
+    acted.then(|| app.session.active().and_then(|d| d.doc.timeline.as_ref()).map(|tl| tl.current as i64)).flatten()
 }
 
 impl TimelineUi {
@@ -93,16 +200,27 @@ fn buttons() -> [TransportButton; 5] {
 /// The `timeline` panel body. While the active document has no timeline, it scrolls vertically, so a group too short
 /// for it still reaches the create button under the controls.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if app.session.active().is_some_and(|d| d.doc.timeline.is_none()) {
-        // The stack's scroll, unlike egui's, gets the wheel in the dock's memoized body. The panel's own spacing keeps
-        // the controls where the created timeline has them.
-        let spacing = ui.spacing().item_spacing;
-        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-            ui.spacing_mut().item_spacing = spacing;
+    let draw = |app: &mut PhotocraftApp, ui: &mut egui::Ui| {
+        if app.session.active().is_some_and(|d| d.doc.timeline.is_none()) {
+            // The stack's scroll, unlike egui's, gets the wheel in the dock's memoized body. The panel's own spacing keeps
+            // the controls where the created timeline has them.
+            let spacing = ui.spacing().item_spacing;
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                ui.spacing_mut().item_spacing = spacing;
+                contents(app, ui);
+            });
+        } else {
             contents(app, ui);
-        });
+        }
+    };
+    if shortcut_scope_id(ui).is_some() {
+        draw(app, ui);
     } else {
-        contents(app, ui);
+        let spacing = ui.spacing().item_spacing;
+        Stack::new().fill().gap(Gap::None).command_scope(PANEL_SCOPE).show(ui, |ui, _| {
+            ui.spacing_mut().item_spacing = spacing;
+            draw(app, ui);
+        });
     }
 }
 
@@ -159,7 +277,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = app.run("timeline.setFrame", json!({ "frame": frame as u64 }));
     }
     let current = frame_from_clock.unwrap_or(current);
-    // The rows below show the frame the playhead is on now, not the one before the clock moved it.
+    let current = handle_shortcut_keys(app, ui, created, held, duration, now).unwrap_or(current);
+    // The rows below show the frame the playhead is on now, not the one before the clock or shortcut key moved it.
     tl.current = current.max(0) as usize;
 
     let playing = app.ui.timeline.playing();
@@ -169,6 +288,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Row::new().enabled(created).fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             let bar = TransportBar::new(tl!("Transport"), &buttons).playing(playing).editable(false).show(ui);
+            app.ui.timeline.body_owner = Some(bar.response.id);
             match bar.pressed {
                 Some(TransportButton::PlayStop) => toggle = true,
                 Some(TransportButton::Custom { id, .. }) if (id == "first" && !held) || id == "stop" => {
@@ -254,6 +374,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "timeline_empty_state_tests.rs"]
 mod timeline_empty_state_tests;
+
+#[cfg(test)]
+#[path = "timeline_shortcut_keys_tests.rs"]
+mod timeline_shortcut_keys_tests;
 
 /// Height of a track row, in points.
 const TRACK_HEIGHT: f32 = 22.0;

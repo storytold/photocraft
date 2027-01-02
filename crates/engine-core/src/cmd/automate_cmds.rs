@@ -1210,10 +1210,8 @@ type SheetSpace = (std::sync::Arc<craft_cms::Profile>, photocraft_color::PixelFo
 /// change them while it is made).
 fn contact_sheet_new(s: &mut Session, page: usize, size: [u32; 2], mode: &str, depth: i64, res: f64) -> Result<SheetSpace> {
     let name = format!("ContactSheet-{page:03}");
-    s.execute("file.new", json!({"width": size[0], "height": size[1], "mode": mode, "depth": depth, "background": "white", "name": name}))?;
-    if let Some(st) = s.active_mut() {
-        std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
-    }
+    // The resolution goes to `file.new`, so the sheet's Recent card shows it too.
+    s.execute("file.new", json!({"width": size[0], "height": size[1], "mode": mode, "depth": depth, "background": "white", "name": name, "resolution": res}))?;
     let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let fmt = sheet.pixel_format();
     // Thumbnails go into the profile the sheet is read in (#13703).
