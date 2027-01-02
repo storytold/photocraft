@@ -186,7 +186,7 @@ fn starting_size((w, h): (f32, f32)) -> (f64, f64) {
 }
 
 /// What the dialog says about a drawing too large to open at its own size, as the importer does for one it scales down
-/// itself. OK at the offered size asks for that size, so the importer has nothing to say.
+/// itself. A drawing with parts too large for the offered size still opens smaller, and the importer's warning says so.
 fn size_limit_message((w, h): (f32, f32)) -> Option<String> {
     let limit = photocraft_io::svg::MAX_OPEN_SIDE;
     (w.max(h).round() > limit as f32).then(|| {

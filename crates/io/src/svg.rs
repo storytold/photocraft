@@ -1268,7 +1268,9 @@ fn import_parsed_with_limits(
     // Callers with a pixel limit measured the drawing with [`canvas`].
     let opens_larger =
         policy.resizable && max_cached_pixels.is_none() && nodes <= MAX_NODES && check_filter_cost(&tree, page(MAX_OPEN_SIDE, &mut Vec::new()).scale).is_ok();
-    let cv = page(if opens_larger { MAX_OPEN_SIDE } else { MAX_SIDE }, &mut warnings);
+    // What is said about the page's size: about another page once the drawing opens smaller.
+    let mut size_warnings = Vec::new();
+    let cv = page(if opens_larger { MAX_OPEN_SIDE } else { MAX_SIDE }, &mut size_warnings);
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
         let area = cv.size.area();
         if area > budget.min(MAX_RASTER_PIXELS) {
@@ -1293,7 +1295,7 @@ fn import_parsed_with_limits(
     let mut cv = if collapse && cv.size.area() > MAX_RASTER_PIXELS {
         let k = ((MAX_RASTER_PIXELS as f64 / cv.size.area() as f64).sqrt() * 0.999) as f32;
         let fit = page_at(&tree, page_scale, cv.scale / page_scale * k, MAX_SIDE, &mut Vec::new());
-        warnings.push(format!(
+        size_warnings.push(format!(
             "SVG: a drawing opened as one pixel layer renders at most {} MP; opened at {} × {} px instead of {} × {} px",
             MAX_RASTER_PIXELS / 1_000_000,
             fit.size.width,
@@ -1309,7 +1311,7 @@ fn import_parsed_with_limits(
     // fitted, and before any layer is allocated.
     check_filter_cost(&tree, cv.scale)?;
     let max_group_depth = (max_group_depth != 0).then_some(max_group_depth.clamp(1, MAX_GROUP_DEPTH));
-    let conversion = |cv: &Canvas, warnings: Vec<String>| {
+    let conversion = |cv: &Canvas, size_warnings: &[String]| {
         let doc = Document::new(name, cv.size, ColorMode::Rgb, SampleType::U8);
         let conv = Conv {
             fmt: doc.pixel_format(),
@@ -1317,7 +1319,7 @@ fn import_parsed_with_limits(
             global: tiny_skia::Transform::from_scale(cv.scale, cv.scale),
             at_max_side: cv.above_max_side().then(|| page(MAX_SIDE, &mut Vec::new())),
             max_group_depth,
-            warnings,
+            warnings: [warnings.as_slice(), size_warnings].concat(),
             noted: Vec::new(),
             content_omitted: fontless_text,
             counts: [0; 4],
@@ -1330,16 +1332,16 @@ fn import_parsed_with_limits(
         };
         (doc, conv)
     };
-    let (mut doc, mut conv) = conversion(&cv, warnings.clone());
+    let (mut doc, mut conv) = conversion(&cv, &size_warnings);
     let mut one_layer = if over_cache_budget {
         Some("SVG: combined layer caches exceed the clipboard cache budget; opened as one pixel layer instead of editable shapes".to_string())
     } else {
         (nodes > MAX_NODES).then(|| format!("SVG: more than {MAX_NODES} elements; opened as one pixel layer instead of shapes"))
     };
-    let asked = cv.size;
+    let mut opened_smaller = None;
     while one_layer.is_none() {
         doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
-        if !conv.needs_smaller_page(&cv, &tree) || policy.editable_gradients {
+        if !conv.needs_smaller_page(&cv) || policy.editable_gradients {
             break;
         }
         if reject_cache_overflow {
@@ -1347,19 +1349,22 @@ fn import_parsed_with_limits(
         }
         let smaller = policy.resizable.then(|| cv.halved()).filter(|half| half.size != cv.size);
         if cv.above_max_side() {
-            cv = page(MAX_SIDE, &mut Vec::new());
+            size_warnings.clear();
+            cv = page(MAX_SIDE, &mut size_warnings);
+            opened_smaller = Some("parts of it are too large to open at a larger size");
         } else if cv.renders_as_one_layer(&tree) {
             one_layer = Some("SVG: the shapes need more memory than allowed; opened as one pixel layer instead of shapes".to_string());
         } else if let Some(smaller) = smaller {
             cv = smaller;
+            opened_smaller = Some("it needs more memory than allowed at a larger size");
         } else {
             conv.content_omitted = true;
             break;
         }
-        (doc, conv) = conversion(&cv, warnings.clone());
+        (doc, conv) = conversion(&cv, &size_warnings);
     }
-    if cv.size != asked {
-        conv.warnings.push(format!("SVG: opened at {} × {} px, because it needs more memory than allowed at a larger size", cv.size.width, cv.size.height));
+    if let Some(why) = opened_smaller {
+        conv.warnings.push(format!("SVG: opened at {} × {} px, because {why}", cv.size.width, cv.size.height));
     }
     let (fmt, global) = (conv.fmt, conv.global);
     if let Some(warning) = one_layer {
@@ -1755,23 +1760,13 @@ impl Conv {
         fits
     }
 
-    /// Whether elements were left out that a smaller page, or one pixel layer, has room for. A shape draws only the
-    /// pixels it keeps, so one without them is missing from the picture (#31735).
-    fn needs_smaller_page(&self, page: &Canvas, tree: &usvg::Tree) -> bool {
-        if page.above_max_side() {
-            // [`MAX_SIDE`] must never show more of the drawing.
-            return self.noted.iter().any(|key| TOO_LARGE.contains(key));
-        }
-        let left_out = |key| self.noted.contains(&key);
-        if left_out(SHAPE_LEFT_OUT) {
-            return true;
-        }
-        if page.fits_one_layer() {
-            // One pixel layer frees what the shapes hold, but must not lose a drawing it can't render.
-            left_out(NO_ROOM_BESIDE_SHAPES) && page.renders_as_one_layer(tree)
-        } else {
-            left_out(NO_ROOM_BESIDE_SHAPES) || left_out(OVER_PIXEL_BUDGET) || left_out(OVER_PIXEL_PEAK)
-        }
+    /// Whether the shapes need so much memory that one of them, or an element beside them, was left out: a smaller page,
+    /// or one pixel layer, has room for it. A shape draws only the pixels it keeps, so one without them is missing from
+    /// the picture (#31735). An element left out for its own size counts only on a page above [`MAX_SIDE`], which must
+    /// never show less of the drawing than one of that size.
+    fn needs_smaller_page(&self, page: &Canvas) -> bool {
+        let reasons: &[&str] = if page.above_max_side() { &TOO_LARGE } else { &[SHAPE_LEFT_OUT, NO_ROOM_BESIDE_SHAPES] };
+        self.noted.iter().any(|key| reasons.contains(key))
     }
 
     /// Check both retained and transient memory before rendering; charge only retained output.

@@ -67,6 +67,23 @@ fn a_drawing_that_needs_too_much_at_its_own_size_opens_at_16384_px() {
     }
 }
 
+/// A drawing that falls back names the size it was brought down to, not the 32000 px that were tried first, and the reason.
+#[test]
+fn the_warnings_of_a_drawing_that_falls_back_are_about_its_size() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64000" height="5600"><mask id="m"><rect width="64000" height="5600" fill="#fff"/></mask>
+      <g mask="url(#m)"><rect width="64000" height="5600" fill="#00ff00"/></g></svg>"##;
+    let result = import_svg_with_options("size.svg", svg.as_bytes(), &ImportOptions::default()).unwrap();
+    assert_eq!(result.document.size, Size::new(16_384, 1_434));
+    assert_eq!(
+        result.warnings,
+        [
+            "SVG: the 64000 × 5600 px drawing was scaled down to fit 16384 px",
+            "SVG: a group with a mask was rasterised, so it is not editable as shapes",
+            "SVG: opened at 16384 × 1434 px, because parts of it are too large to open at a larger size",
+        ]
+    );
+}
+
 /// A smart object measures its SVG at 16384 px at most, so the document it is opened from keeps that size.
 #[test]
 fn a_smart_objects_document_keeps_its_limit() {
