@@ -353,7 +353,8 @@ fn csv_import_preserves_unicode_pixel_paths() {
 
 #[test]
 fn csv_import_errors_leave_existing_data_sets_unchanged() {
-    let (mut s, _photo, _badge, _title) = session();
+    let (mut s, _photo, _badge, title) = session();
+    s.execute("image.variables.define", json!({"defs": [{"name": "headline", "layer": title.0, "type": "textReplacement"}]})).unwrap();
     s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Сохранённый набор", "values": []}]})).unwrap();
     let dir = tmp("invalid-csv");
     let csv = format!("{dir}/sets.csv");
@@ -404,6 +405,7 @@ fn export_data_sets_as_files() {
 fn visibility_export_session(names: &[&str]) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "white", "name": "card"})).unwrap();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     let layer = doc(&s).layers[0].id;
     s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer.0, "type": "visibility"}]})).unwrap();
     let sets: Vec<_> =
@@ -727,6 +729,8 @@ fn data_set_commands_require_data_sets_to_be_enabled() {
     assert!(!s.is_enabled("file.export.dataSetsAsFiles"));
     assert!(!s.is_enabled("image.applyDataSet"));
 
+    let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
     // Once data sets are defined, commands become enabled
     s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Set 1", "values": []}]})).unwrap();
     assert!(s.is_enabled("file.export.dataSetsAsFiles"));

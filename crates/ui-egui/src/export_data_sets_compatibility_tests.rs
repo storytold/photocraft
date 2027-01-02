@@ -23,6 +23,8 @@ fn files(dir: &Path) -> Vec<String> {
 fn export(unix: bool, out: &Path) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    app.run("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
     app.run("image.variables.dataSets", json!({"dataSets": [{"name": "Data Set 1", "values": []}, {"name": "Data Set 2", "values": []}]})).unwrap();
     app.sync_views();
     let ctx = app.ctx().clone();

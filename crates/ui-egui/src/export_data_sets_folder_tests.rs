@@ -25,6 +25,8 @@ fn opened(saved: Option<PathBuf>) -> (H, DialogId, Arc<ScriptedFiles>) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
     app.background_jobs = false;
     app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    app.run("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
     app.run("image.variables.dataSets", json!({"dataSets": [{"name": "Example", "values": []}]})).unwrap();
     app.session.active_mut().unwrap().path = saved.as_ref().map(|path| path.to_string_lossy().into_owned());
     app.sync_views();

@@ -31,6 +31,7 @@ fn app() -> (H, Arc<ScriptedFiles>) {
         );
         app.background_jobs = false;
         app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
+        app.run("layer.new.layerFromBackground", json!({})).unwrap();
         let layer = app.session.active().unwrap().active_layer.unwrap();
         app.run("image.variables.define", json!({"defs": [{"name": "Flag", "layer": layer.0, "type": "visibility"}]})).unwrap();
         app

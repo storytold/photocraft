@@ -7,7 +7,7 @@ use super::*;
 /// data sets already in it.
 fn session_with_sets() -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
     let layer = s.active().unwrap().doc.layers[0].id;
     s.execute(
         "image.variables.define",

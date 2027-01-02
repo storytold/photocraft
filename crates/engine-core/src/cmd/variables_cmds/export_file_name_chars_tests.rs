@@ -10,6 +10,7 @@ use crate::Session;
 fn session(names: &[&str]) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "white", "name": "trail-map"})).unwrap();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     let layer = s.active().unwrap().doc.layers[0].id;
     s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer.0, "type": "visibility"}]})).unwrap();
     let sets: Vec<Value> =

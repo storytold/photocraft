@@ -86,6 +86,25 @@ fn blue_row(dir: &tempfile::TempDir, name: &str) -> Value {
     json!({"name": name, "values": [{"variable": "photo", "kind": "pixels", "value": dir.path().join("blue.png")}]})
 }
 
+/// #26708: a direct menu invocation cannot open a greyed page and leave OK to fail later.
+#[test]
+fn unavailable_variables_pages_do_not_open() {
+    use photocraft_ui_egui::menus::{invoke, is_enabled};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let define = "image.variables.define";
+    let sets = "image.variables.dataSets";
+    assert!(!is_enabled(&app, define));
+    assert!(invoke(&mut app, &ctx, define, json!({})).is_err());
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    assert!(is_enabled(&app, define));
+    assert!(!is_enabled(&app, sets));
+    assert!(invoke(&mut app, &ctx, sets, json!({})).is_err());
+    assert!(!app.dialog_open());
+}
+
 /// A real image file and an open Data Sets dialog exercise the same path as manual entry.
 fn pixel_replacement_harness() -> (tempfile::TempDir, H, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -103,10 +122,12 @@ fn pixel_replacement_harness() -> (tempfile::TempDir, H, String) {
     // The alert assertions use English text; don't follow the system locale.
     app.session.prefs.edit(|p| p.interface.language = "en".into());
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let mut h = harness(app);
-    let id = open(&mut h, "image.variables.dataSets");
+    let id = open(&mut h, "image.variables.define");
     set(&mut h, &id, "defs", json!([{"name": "photo", "layer": layer.0, "type": "pixelReplacement", "method": "conform"}]));
+    set(&mut h, &id, "page", json!("dataSets"));
     set(&mut h, &id, "dataSets", json!([blue_row(&dir, "Blue")]));
     (dir, h, id)
 }
@@ -151,6 +172,13 @@ fn variables_editor_ok_only_saves_configuration() {
         let steps = history(&h).len();
         cancel(&mut h, &id);
         assert_eq!(history(&h).len(), steps, "{menu}: Cancel adds no state");
+        assert_eq!(h.state().session.active().unwrap().doc.variables, Default::default(), "{menu}: Cancel saves no definitions");
+        if menu == "image.variables.dataSets" {
+            let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+            h.state_mut().run("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
+        }
+        let before = h.state().session.active().unwrap().doc.variables.clone();
+        let steps = history(&h).len();
         let reopened = open(&mut h, menu);
         set(&mut h, &reopened, "defs", state["defs"].clone());
         set(&mut h, &reopened, "dataSets", state["dataSets"].clone());
@@ -161,7 +189,7 @@ fn variables_editor_ok_only_saves_configuration() {
         assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "{menu}");
         assert_eq!(history(&h)[steps..], ["Edit Variables"], "{menu}: OK saves both pages as one state");
         h.state_mut().run("edit.undo", json!({})).unwrap();
-        assert_eq!(h.state().session.active().unwrap().doc.variables, Default::default(), "{menu}");
+        assert_eq!(h.state().session.active().unwrap().doc.variables, before, "{menu}");
     }
 }
 

@@ -22,6 +22,8 @@ fn the_dialog_has_a_file_extension_defaulting_to_psd_and_no_format() {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let layer = h.state_mut().run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    h.state_mut().run("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
     h.state_mut().run("image.variables.dataSets", json!({"dataSets": [{"name": "Set 1", "values": []}]})).unwrap();
     h.state_mut().sync_views();
     let ctx = h.ctx.clone();
