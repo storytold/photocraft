@@ -133,9 +133,106 @@ pub(crate) fn manager_move(s: &mut Session, row: usize, to: usize, cmd: &str) ->
     Ok(())
 }
 
+/// The user contours as they were when last loaded or saved (#26029), in a session slot. `None`: not loaded or saved
+/// in this session, so the library a session starts with, empty, is what a change is measured against.
+#[derive(Default)]
+struct LoadedContours(Option<Vec<Contour>>);
+
+/// Notes the user contours as they are now as loaded or saved: [`contours_changed`] is false until the next change.
+pub fn mark_contours_loaded(s: &mut Session) {
+    let now = s.presets().contours.clone();
+    s.slot_or_default_mut::<LoadedContours>().0 = Some(now);
+}
+
+/// Whether the user contours differ from what they were when last loaded (the preferences at startup, a reset, a set or
+/// a file) or saved: only then does replacing them ask to save them first. An append onto contours that already
+/// differed leaves them changed, since the contours they held still are in no file.
+pub fn contours_changed(s: &Session) -> bool {
+    match &s.slot_or_default::<LoadedContours>().0 {
+        Some(loaded) => *loaded != s.presets().contours,
+        None => !s.presets().contours.is_empty(),
+    }
+}
+
+/// The id `layer.layerStyle.contours.loadSet` takes for [`contour_set`].
+pub const CONTOUR_SET: &str = "contours";
+
+/// The named contour set the Preset Manager offers (#26029): curves of our own design and names, none of them a
+/// standard contour's.
+pub fn contour_set() -> Vec<Contour> {
+    const SET: [(&str, &[[f64; 2]]); 6] = [
+        ("Soft Shoulder", &[[0.0, 0.0], [0.5, 0.85], [1.0, 1.0]]),
+        ("Late Rise", &[[0.0, 0.0], [0.6, 0.1], [1.0, 1.0]]),
+        ("Plateau", &[[0.0, 0.0], [0.3, 1.0], [0.7, 1.0], [1.0, 0.0]]),
+        ("Twin Peaks", &[[0.0, 0.0], [0.25, 1.0], [0.5, 0.2], [0.75, 1.0], [1.0, 0.0]]),
+        ("Notch", &[[0.0, 1.0], [0.45, 1.0], [0.5, 0.0], [0.55, 1.0], [1.0, 1.0]]),
+        ("Ripple", &[[0.0, 0.0], [0.2, 0.8], [0.4, 0.3], [0.6, 0.8], [0.8, 0.3], [1.0, 1.0]]),
+    ];
+    SET.iter().filter_map(|(name, points)| contour_from_param(&json!({"name": name, "points": points}))).collect()
+}
+
+/// The `mode` param of a reset or a set: `"replace"` or `"append"`, else `default` when it is left out (`None`: it is
+/// required). `true` for replace.
+fn replace_mode(p: &Value, cmd: &str, default: Option<bool>) -> Result<bool> {
+    match p.get("mode") {
+        None | Some(Value::Null) => default.ok_or_else(|| bad(cmd, "missing `mode` (\"append\" or \"replace\")")),
+        Some(Value::String(m)) if m == "replace" => Ok(true),
+        Some(Value::String(m)) if m == "append" => Ok(false),
+        Some(other) => Err(bad(cmd, format!("`mode` is \"append\" or \"replace\", not {other}"))),
+    }
+}
+
+/// Puts `set` into the library: in place of the user contours, or after them; each name is made unique as a new
+/// contour's is, and the library stops at [`MAX_USER_CONTOURS`]. The stored names.
+fn take_in(s: &mut Session, set: Vec<Contour>, replace: bool) -> Vec<String> {
+    let unsaved = contours_changed(s);
+    let mut lib = if replace { Vec::new() } else { s.presets().contours.clone() };
+    let mut names = Vec::new();
+    for c in set {
+        if lib.len() >= MAX_USER_CONTOURS {
+            break;
+        }
+        let n = name_of(&c).to_string();
+        names.push(add(&mut lib, c, &n));
+    }
+    s.presets_mut().contours = lib;
+    if replace || !unsaved {
+        mark_contours_loaded(s);
+    }
+    presets_changed(s);
+    names
+}
+
+/// `layer.layerStyle.contours.reset`: the default contours. Replace leaves only the standard contours (they are always
+/// listed); append adds copies of the standard contours after the user contours.
+fn reset(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.layerStyle.contours.reset";
+    let replace = replace_mode(p, CMD, Some(true))?;
+    let set = if replace { Vec::new() } else { crate::layer_style::CONTOURS.iter().filter_map(|(name, _)| builtin_contour(name)).collect() };
+    let added = take_in(s, set, replace);
+    Ok(json!({"added": added, "count": s.presets().contours.len()}))
+}
+
+/// `layer.layerStyle.contours.loadSet`: the named set ([`contour_set`]) in place of the user contours, or after them.
+fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.layerStyle.contours.loadSet";
+    match str_param(p, "set") {
+        Some(CONTOUR_SET) => {}
+        Some(other) => return Err(bad(CMD, format!("no contour set \"{other}\" (sets: \"{CONTOUR_SET}\")"))),
+        None => return Err(bad(CMD, "missing `set`")),
+    }
+    let replace = replace_mode(p, CMD, None)?;
+    let added = take_in(s, contour_set(), replace);
+    Ok(json!({"added": added, "count": s.presets().contours.len()}))
+}
+
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
     let lib = &s.presets().contours;
-    Ok(json!({"count": lib.len(), "contours": lib.iter().map(|c| json!({"name": name_of(c), "contour": contour_param(c)})).collect::<Vec<_>>()}))
+    Ok(json!({
+        "count": lib.len(),
+        "contours": lib.iter().map(|c| json!({"name": name_of(c), "contour": contour_param(c)})).collect::<Vec<_>>(),
+        "changed": contours_changed(s),
+    }))
 }
 
 fn new(s: &mut Session, p: &Value) -> Result<Value> {
@@ -183,6 +280,7 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     if loaded.is_empty() {
         return Err(bad(CMD, "the file holds no usable contours"));
     }
+    let unsaved = contours_changed(s);
     let mut lib = if replace { Vec::new() } else { s.presets().contours.clone() };
     let mut names = Vec::new();
     for c in loaded {
@@ -193,12 +291,30 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
         names.push(add(&mut lib, c, &n));
     }
     s.presets_mut().contours = lib;
+    if replace || !unsaved {
+        mark_contours_loaded(s);
+    }
     presets_changed(s);
     Ok(json!({"loaded": names, "count": s.presets().contours.len(), "skipped": found.len() - names.len()}))
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.contours.save";
+    let whole = matches!(p.get("names"), None | Some(Value::Null));
+    let written = match p.get("written") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(CMD, "`written` must be true or false")),
+    };
+    if written {
+        // The caller wrote the bytes of an earlier save to `path` itself: only now is the whole library saved.
+        let path = str_param(p, "path").ok_or_else(|| bad(CMD, "`written` needs the `path` of the file the caller wrote"))?;
+        if !whole {
+            return Err(bad(CMD, "`written` records the whole library as saved: leave out `names`"));
+        }
+        mark_contours_loaded(s);
+        return Ok(json!({"count": s.presets().contours.len(), "path": path}));
+    }
     let lib: Vec<&Contour> = match p.get("names") {
         None | Some(Value::Null) => s.presets().contours.iter().collect(),
         Some(Value::Array(a)) => {
@@ -219,6 +335,9 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     match str_param(p, "path") {
         Some(path) => {
             crate::file_cmds::write_file(path, &bytes)?;
+            if whole {
+                mark_contours_loaded(s);
+            }
             out["path"] = json!(path);
         }
         None => out["data"] = json!(photocraft_paint::tile::b64_encode(&bytes)),
@@ -234,7 +353,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "List User Contours",
             menu: &[],
             shortcut: None,
-            params: "{} → {count, contours:[{name, contour: curve object usable as any `contour` param}]}",
+            params: "{} → {count, contours:[{name, contour: curve object usable as any `contour` param}], changed (the user contours differ from when they were last loaded or saved: a reset, a set or a file in place of them, or appended to unchanged ones, and a save to a `path` of the whole library, count as that; returned bytes do not)}",
             enabled: always,
             run: list,
             journal: false,
@@ -274,10 +393,30 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Contours…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".shc file"?,"names":[str]?=all} → {count, bytes, path | data (base64 when no path)}"##,
+            params: r##"{"path":".shc file"?,"names":[str]?=all,"written":bool?=false} → {count, bytes, path | data (base64 when no path)} (only a file of every contour, written to `path` or, with `written` and its `path`, by the caller from the returned bytes, counts as saved for `changed` of layer.layerStyle.contours.list; `written` writes nothing and takes no `names`)"##,
             enabled: always,
             run: save,
             journal: false,
+        },
+        CommandSpec {
+            id: "layer.layerStyle.contours.reset",
+            label: "Reset Contours",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"mode":"replace|append"="replace"} → {added, count} (replace leaves only the standard contours; append adds copies of the standard contours after the user contours, a taken name gets " 2", " 3"…)"##,
+            enabled: always,
+            run: reset,
+            journal: true,
+        },
+        CommandSpec {
+            id: "layer.layerStyle.contours.loadSet",
+            label: "Load Contour Set",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"set":"contours","mode":"replace|append"} → {added, count} (the named contour set in place of the user contours, or after them; a taken name gets " 2", " 3"…)"##,
+            enabled: always,
+            run: load_set,
+            journal: true,
         },
     ]
 }

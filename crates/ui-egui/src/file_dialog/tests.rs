@@ -12,6 +12,24 @@ use craft::ui::dialog::DialogId;
 #[path = "tests/save_a_copy_format_list_tests.rs"]
 mod save_a_copy_format_list_tests;
 
+#[cfg(target_arch = "wasm32")]
+#[test]
+fn a_dropped_web_reply_is_not_a_cancel_answer() {
+    for cancel in [false, true] {
+        let services = Services {
+            file_dialog: Some(Box::new(move |_, _, reply| {
+                if cancel {
+                    reply.send(None);
+                }
+            })),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.ask_file(PickRequest::save("presets"), |_, _| panic!("no path was selected")).unwrap();
+        assert!(matches!((cancel, app.take_picked()), (false, Some(Picked::Unavailable(_))) | (true, Some(Picked::Cancelled))));
+    }
+}
+
 /// The paths the app's writer was given.
 type Written = Rc<RefCell<Vec<String>>>;
 

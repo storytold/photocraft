@@ -633,6 +633,10 @@ pub const PRESET_FORMAT: &str = "photocraft-presets";
 mod preset_manager_types_tests;
 
 #[cfg(test)]
+#[path = "preset_manager_sets_tests.rs"]
+mod preset_manager_sets_tests;
+
+#[cfg(test)]
 #[path = "define_custom_shape_name_tests.rs"]
 mod define_custom_shape_name_tests;
 

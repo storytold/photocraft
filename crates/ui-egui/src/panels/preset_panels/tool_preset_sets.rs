@@ -2,9 +2,10 @@
 //! and the sets saved through Save Tool Presets…, listed by name.
 //!
 //! Reset, a bundled set and a saved set first ask whether to replace the list (OK), leave it (Cancel) or add the set
-//! after it (Append). OK then asks whether to save the current presets first (Yes, No, Cancel), also when nothing
-//! changed; Yes opens the save dialog and goes on once the file is written. Replace Tool Presets… asks the save question
-//! first and then opens the Load dialog, whose file takes the list's place; Load Tool Presets… appends with no question.
+//! after it (Append). OK then asks whether to save the current presets first (Yes, No, Cancel), only when the list
+//! changed since it was last loaded or saved (#26029); Yes opens the save dialog and goes on once the file is written.
+//! Replace Tool Presets… asks the save question first and then opens the Load dialog, whose file takes the list's place;
+//! Load Tool Presets… appends with no question.
 //! A file that is not a tool preset file is refused in an alert and changes nothing.
 //!
 //! Every change runs an engine command (`tool.presets.reset`, `tool.presets.loadSet`, `tool.presets.load`,
@@ -167,7 +168,7 @@ pub(crate) fn listed_by(app: &PhotocraftApp, patience: Duration, read: impl FnOn
 
 /// Has the sets read again in the next frame that shows them, also when a reading is under way: it can have missed the
 /// file just written.
-fn read_again(ctx: &egui::Context) {
+pub(crate) fn read_again(ctx: &egui::Context) {
     ctx.data_mut(|data| {
         if let Some(mut reading) = data.get_temp::<Reading>(reading_id()) {
             (reading.until, reading.next) = (AT_ONCE, None);
@@ -245,8 +246,13 @@ pub(crate) fn ask_replace(app: &mut PhotocraftApp, source: Source) {
     ask(app, prompt);
 }
 
-/// Asks whether to save the current tool presets before `then` replaces them.
+/// Asks whether to save the current tool presets before `then` replaces them, when they changed since they were last
+/// loaded or saved; otherwise `then` goes on at once.
 pub(crate) fn ask_save(app: &mut PhotocraftApp, then: Then) {
+    if !photocraft_engine::presets::tools::tool_presets_changed(&app.session) {
+        go_on(app, then);
+        return;
+    }
     let prompt = StandardPrompt::custom(tl!("Save the current tool presets before they are replaced?").to_owned())
         .title(tl!("Tool Presets").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
@@ -370,6 +376,7 @@ pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
 /// Save Tool Presets…: every tool preset into the file the save dialog names, which the menu then lists; `then` goes
 /// on once the file is written (Yes in the save question).
 pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
+    let snapshot = crate::prefs_ui::presets::List::Tools.snapshot(app);
     let bytes = match app.run("tool.presets.save", json!({})) {
         Ok(reply) => reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode),
         Err(error) => {
@@ -382,14 +389,8 @@ pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
         return;
     };
     let write_to = move |app: &mut PhotocraftApp, path: String| {
-        let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
-        // A browser download is no file the app can load again: only a file on disk is listed.
-        if !app.services.write_unconfirmed {
-            app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
-            // The menu lists the new file at once.
-            read_again(app.ctx());
-        }
+        // A download the host can't confirm is not listed and marks nothing, and the replacement still goes on.
+        snapshot.write(app, &path, &bytes)?;
         app.ui.status_error = false;
         app.ui.status = crate::i18n::fmt(tl!("Saved tool presets to {file}"), &[("file", &crate::file_open::display_name(&path))]);
         if let Some(then) = then {

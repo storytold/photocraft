@@ -351,7 +351,9 @@ pub trait PresetsExt {
     fn load_presets_json(&mut self, v: Value);
     /// Restore the presets of the settings file, written by [`PresetState::to_saved_json`]:
     /// [`Self::load_presets_json`], except that a library the file leaves out is the built-in set,
-    /// whatever the session held (another instance reset it, say).
+    /// whatever the session held (another instance reset it, say). The tool presets and the user contours then count
+    /// as loaded ([`tools::tool_presets_changed`], `contours_changed`), except a list that had unsaved changes: a
+    /// merge of another window's settings leaves it changed.
     fn load_saved_presets_json(&mut self, v: Value);
 }
 
@@ -363,6 +365,10 @@ impl PresetsExt for Session {
         self.slot_or_default_mut::<Tracked<PresetState>>()
     }
     fn load_saved_presets_json(&mut self, v: Value) {
+        // A later merge of another window's settings file loads through here too, and the merged lists hold this
+        // window's own presets that no file has: only lists that were unchanged count as loaded (#26029).
+        let tools_unsaved = tools::tool_presets_changed(self);
+        let contours_unsaved = crate::contour_lib_cmds::contours_changed(self);
         let b = builtin_libraries();
         let st = &mut **self.presets_mut();
         st.gradients = b.gradients.clone();
@@ -379,6 +385,13 @@ impl PresetsExt for Session {
         let st = &mut **self.presets_mut();
         if st.tool_presets_sorted {
             tools::sort(&mut st.tool_presets);
+        }
+        // The lists as the settings file gave them at startup are the loaded ones a later change is measured against.
+        if !tools_unsaved {
+            tools::mark_tool_presets_loaded(self);
+        }
+        if !contours_unsaved {
+            crate::contour_lib_cmds::mark_contours_loaded(self);
         }
     }
     fn load_presets_json(&mut self, v: Value) {
