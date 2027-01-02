@@ -1484,6 +1484,8 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layerComp.apply", json!({"comp": {"index": 2}})),
         ("layerComp.apply", json!({"comp": {"id": 7}})),
         ("layerComp.apply", json!({"comp": {"ordinal": "Nxt"}})),
+        ("channel.new", json!({"name": "Alpha", "indicates": "selected", "color": "#00ff00", "opacity": 60})),
+        ("channel.options", json!({"indicates": "masked"})),
     ];
     for (id, params) in &cases {
         let item = export_item(id, params, "S").unwrap_or_else(|| panic!("{id} does not export"));

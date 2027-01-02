@@ -625,12 +625,13 @@ pub fn export(
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
                     // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
-                    // So does a Save Selection the Photoshop events can't hold (a custom overlay, another
-                    // document, a channel by index): it saved as that event before they were mapped.
+                    // So do Save Selection, New Channel and Channel Options steps the Photoshop events can't
+                    // hold (e.g. `fill`, a channel by index, spot conversion): they saved as that event before
+                    // they were mapped.
                     if has_photoshop_adapter(id)
                         && !super::steps_flame::refused_stays_native(id)
                         && !super::steps_work_path::refused_stays_native(id, params)
-                        && id != "select.saveSelection"
+                        && !matches!(id.as_str(), "select.saveSelection" | "channel.new" | "channel.options")
                     {
                         let step_name = match params.get("layer") {
                             Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
