@@ -23,6 +23,61 @@ fn written_psd(doc: &Document) -> PsdFile {
 }
 
 #[test]
+fn a_plain_raster_layer_reopens_with_its_visible_default() {
+    // #11590: an opaque page imported from Affinity has a white Background
+    // with no stored tiles. A layer record cannot represent that implicit white.
+    let mut doc = document(4, 3);
+    let fmt = doc.pixel_format();
+    let mut pixels = Surface::with_default(fmt, &[1.0; 4]);
+    for painted in [false, true] {
+        if painted {
+            pixels.fill_rect(photocraft_geom::Rect::new(-1, 1, 1, 2), &[1.0, 0.0, 0.0, 1.0]);
+        }
+        let mut page = Layer::new("Background", LayerContent::Raster(pixels.clone()));
+        page.locks.position = true;
+        page.locks.transparency = true;
+        doc.layers = vec![page, Layer::raster("Overlay", fmt)].into();
+        for name in ["page.psd", "page.psb", "page.tif"] {
+            let saved = crate::export(&doc, name, &crate::ExportOptions { tiff_layers: true, ..Default::default() }).unwrap();
+            let back = crate::import(name, &saved.bytes).unwrap().document;
+            let page = back.layers[0].surface().unwrap();
+            assert_eq!(page.pixel(3, 2), vec![1.0; 4], "{name}, painted={painted}");
+            if painted {
+                assert_eq!(page.pixel(0, 1), pixels.pixel(0, 1), "{name}");
+                assert_eq!(page.pixel(-1, 1), pixels.pixel(-1, 1), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_raster_default_can_be_saved_in_bands_with_a_transparent_hole() {
+    let mut doc = document(9, 5);
+    let mut pixels = Surface::with_default(doc.pixel_format(), &[0.0, 0.0, 1.0, 1.0]);
+    pixels.fill_rect(photocraft_geom::Rect::new(4, 1, 6, 4), &[0.0; 4]);
+    doc.layers.push(Layer::new("Blue", LayerContent::Raster(pixels.clone())));
+    banded::BANDS_DONE.set(0);
+    let (file, _) = export_banded(&doc, &PsdExportOptions::default(), Some(2));
+    assert!(banded::BANDS_DONE.get() > 1);
+    let saved = file.to_bytes().unwrap();
+    let back = crate::import("blue.psd", &saved).unwrap().document;
+    assert_eq!(back.layers[0].surface().unwrap().to_interleaved(doc.bounds()), pixels.to_interleaved(doc.bounds()));
+}
+
+#[test]
+fn a_plain_raster_default_is_included_in_the_save_estimate() {
+    let mut doc = document(16, 16);
+    let fmt = doc.pixel_format();
+    doc.layers.push(Layer::raster("Page", fmt));
+    let before = crate::estimate_export_bytes(&doc, "page.psd");
+    let flat = crate::estimate_export_bytes_with(&doc, "page.tif", false);
+    *doc.layers[0].surface_mut().unwrap() = Surface::with_default(fmt, &[1.0; 4]);
+    // Gather and split the samples directly, without an extra surface of whole tiles.
+    assert_eq!(crate::estimate_export_bytes(&doc, "page.psd") - before, 16 * 16 * 4 * 2);
+    assert_eq!(crate::estimate_export_bytes_with(&doc, "page.tif", false), flat);
+}
+
+#[test]
 fn effects_export_aligns_layer_blocks() {
     let mut doc = color_overlay_document();
     let format = doc.pixel_format();

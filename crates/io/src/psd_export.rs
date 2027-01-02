@@ -278,6 +278,13 @@ pub(crate) fn shows_default(s: &Surface, fmt: PixelFormat) -> bool {
     if fmt.alpha { d.last().is_some_and(|a| *a != 0.0) } else { d.iter().any(|c| *c != 0.0) }
 }
 
+/// A PSD layer has no default pixel. Cover the canvas and all painted pixels
+/// when possible, or the canvas alone if the marks are too far apart.
+pub(crate) fn default_bounds(canvas: photocraft_geom::Rect, painted: photocraft_geom::Rect) -> photocraft_geom::Rect {
+    let bounds = canvas.union(&painted);
+    if within_psd_limit(bounds) { bounds } else { canvas }
+}
+
 /// Whether a layer or mask rect is within what a PSD layer may span (the reader's limit, so a
 /// written layer reopens with its pixels).
 fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
@@ -379,6 +386,10 @@ impl Ex<'_> {
     /// `stored` is the rect the layer was read with (see `Layer::psd_rect`): kept while the
     /// pixels fit inside it, so margins of untouched pixels aren't cropped on resave.
     fn pixel_channels(&self, s: &Surface, stored: Option<photocraft_geom::Rect>, name: &str) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
+        self.layer_channels(s, stored, name, false)
+    }
+
+    fn layer_channels(&self, s: &Surface, stored: Option<photocraft_geom::Rect>, name: &str, write_default: bool) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
         let mut warnings = Vec::new();
         let s = if s.format() != self.fmt {
             warnings.push(format!("layer \"{name}\": pixels converted from {:?} to {:?}", s.format(), self.fmt));
@@ -387,7 +398,7 @@ impl Ex<'_> {
             s.clone()
         };
         let content = s.content_bounds();
-        if content.is_empty() {
+        if !write_default && content.is_empty() {
             return (PsdRect::default(), self.empty_channels(), warnings);
         }
         // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly
@@ -400,7 +411,17 @@ impl Ex<'_> {
             let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
             k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
         };
-        let r = stored.filter(fits).unwrap_or(content);
+        // An opaque imported page may have no tiles (#11590). Read its default
+        // directly in the gather below, including when it is done in bands.
+        let r = if write_default {
+            let bounds = default_bounds(self.canvas, content);
+            if !content.is_empty() && !bounds.contains_rect(&content) {
+                warnings.push(format!("layer \"{name}\": its pixels reach too far past the canvas for one layer, so it was saved as the canvas shows it"));
+            }
+            bounds
+        } else {
+            stored.filter(fits).unwrap_or(content)
+        };
         let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
         // Wider or taller than a PSD layer may be: the reader refuses such a rect, so the layer
         // would reopen empty. Said once here, before either path tries to write it (#8612).
@@ -505,6 +526,9 @@ impl Ex<'_> {
     fn record(&mut self, l: &Layer, extra: Vec<TaggedBlock>, pixels: Option<&Surface>) -> LayerRecord {
         let id = self.layer_id(l);
         let (rect, mut channels, warnings) = match pixels {
+            Some(s) if l.generative.is_none() && matches!(l.content, LayerContent::Raster(_)) && shows_default(s, self.fmt) => {
+                self.layer_channels(s, l.psd_rect, &l.name, true)
+            }
             Some(s) => self.pixel_channels(s, l.psd_rect, &l.name),
             None => (PsdRect::default(), self.empty_channels(), Vec::new()),
         };

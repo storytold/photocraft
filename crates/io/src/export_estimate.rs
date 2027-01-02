@@ -32,7 +32,7 @@ fn extension(name_or_ext: &str) -> String {
 /// cleanly: the output model, about one copy of every layer's and mask's pixel tiles plus the
 /// embedded smart-object files (each distinct one counted once); a flat format and OpenRaster
 /// also fill a composite of the canvas, and PSD/PSB their merged image ([`merged_image_bytes`])
-/// and the generative layers' variations ([`generative_bytes`]).
+/// and the visible raster defaults and generative variations ([`layer_workspace_bytes`]).
 /// The encoded file is not counted: its buffer is reserved fallibly (`PsdFile::to_bytes`), so if
 /// it doesn't fit the save fails with an error rather than trapping, and counting it would refuse
 /// saves that fit. A TIFF is charged as if it keeps its layers ([`estimate_export_bytes_with`]
@@ -63,11 +63,11 @@ pub fn estimate_export_bytes_with(doc: &Document, name_or_ext: &str, tiff_layers
         need = need.saturating_add(canvas_px(doc).saturating_mul(COMPOSITE_BYTES_PER_PX));
     }
     if matches!(ext.as_str(), "psd" | "psb") {
-        need = need.saturating_add(merged_image_bytes(doc)).saturating_add(generative_bytes(doc));
+        need = need.saturating_add(merged_image_bytes(doc)).saturating_add(layer_workspace_bytes(doc));
     } else if matches!(ext.as_str(), "tif" | "tiff") && tiff_layers && crate::tiff_layers::writes_layers(doc) {
         // A TIFF with layers writes them as a PSD does, variations included. One saved flat (the
         // option off, or a document a layered TIFF can't hold, such as Lab) writes none.
-        need = need.saturating_add(generative_bytes(doc));
+        need = need.saturating_add(layer_workspace_bytes(doc));
     }
     need
 }
@@ -78,17 +78,19 @@ pub fn estimate_export_bytes_with(doc: &Document, name_or_ext: &str, tiff_layers
 /// time is interleaved whole (and first converted, when it is in another format than the file's).
 /// A layer showing a colour outside its pixels is written out over the canvas and its pixels
 /// ([`default_bytes`]).
-fn generative_bytes(doc: &Document) -> u64 {
+fn layer_workspace_bytes(doc: &Document) -> u64 {
     let fmt = doc.pixel_format();
     let bpp = fmt.bytes_per_pixel().max(1) as u64;
     let tile_bytes = (TILE_SIZE as u64) * (TILE_SIZE as u64) * bpp;
     let (mut blocks, mut largest) = (0u64, 0u64);
     for (_, _, layer) in doc.walk() {
+        if let LayerContent::Raster(s) = &layer.content
+            && crate::psd_export::shows_default(s, fmt)
+        {
+            largest = largest.max(default_bytes(doc, s, layer.generative.is_some()));
+        }
         let Some(g) = &layer.generative else { continue };
         blocks = blocks.saturating_add(crate::generative_map::block_bytes(g, fmt));
-        if let Some(s) = layer.surface().filter(|s| crate::psd_export::shows_default(s, fmt)) {
-            largest = largest.max(default_bytes(doc, s));
-        }
         for v in &g.variations {
             let r = v.content_bounds();
             let mut held = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(bpp);
@@ -101,19 +103,17 @@ fn generative_bytes(doc: &Document) -> u64 {
     blocks.saturating_add(largest)
 }
 
-/// A generative layer showing a colour outside its pixels is written out over the union of the
-/// canvas and its pixels (`Ex::default_written`), in the file's layer format: its pixels converted
-/// to that format first when they are in another, then that rect gathered and written to a
-/// surface of its own (whole tiles), which is kept while it is encoded, gathered once more and
-/// split into planes. An upper bound of what is held at once; saturates.
-fn default_bytes(doc: &Document, s: &photocraft_raster::Surface) -> u64 {
+/// A visible default needs the gathered pixels and their planes, or less in
+/// bands. Only a generative layer also materializes a temporary tiled surface
+/// (`Ex::default_written`). Include conversion to the file's layer format.
+fn default_bytes(doc: &Document, s: &photocraft_raster::Surface, generative: bool) -> u64 {
     let fmt = doc.pixel_format();
     let bpp = fmt.bytes_per_pixel().max(1) as u64;
     let tile_bytes = (TILE_SIZE as u64) * (TILE_SIZE as u64) * bpp;
-    let r = doc.bounds().union(&s.content_bounds());
+    let r = crate::psd_export::default_bounds(doc.bounds(), s.content_bounds());
     let samples = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(bpp);
     let tiles = |a: i32, b: i32| u64::from((b.div_euclid(TILE_SIZE) - a.div_euclid(TILE_SIZE)).unsigned_abs()) + 1;
-    let stored = if r.is_empty() { 0 } else { tiles(r.x0, r.x1 - 1).saturating_mul(tiles(r.y0, r.y1 - 1)).saturating_mul(tile_bytes) };
+    let stored = if generative && !r.is_empty() { tiles(r.x0, r.x1 - 1).saturating_mul(tiles(r.y0, r.y1 - 1)).saturating_mul(tile_bytes) } else { 0 };
     let converted = if s.format() == fmt { 0 } else { (s.tile_count() as u64).saturating_mul(tile_bytes) };
     converted.saturating_add(stored).saturating_add(samples.saturating_mul(2))
 }
