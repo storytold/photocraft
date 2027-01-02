@@ -79,3 +79,15 @@ fn brush_pressure_opacity_locks_control_and_ticks_transfer() {
     assert_eq!(combo_value(&h).as_deref(), Some("Off"));
     assert_eq!(ticked(&h, "Enable Transfer"), Some(Toggled::False));
 }
+
+#[test]
+fn pressure_size_enables_minimum_diameter_when_jitter_is_set() {
+    let mut h = harness(1, Tool::Brush);
+    h.state_mut().session.tools.brush.pressure_size = true;
+    h.state_mut().session.tools.brush.shape_dynamics.size.jitter = 0.5;
+    h.run_steps(2);
+    assert!(
+        !h.query_all_by_label("Minimum Diameter").next().expect("Minimum Diameter").accesskit_node().is_disabled(),
+        "Minimum Diameter follows Size Jitter while Pressure for Size ticks Shape Dynamics"
+    );
+}

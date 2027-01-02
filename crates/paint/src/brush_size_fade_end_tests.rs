@@ -55,6 +55,11 @@ fn zero_pressure_and_roundness_fade_keep_their_existing_floors() {
     let steps = dabs(&Stroke { brush: pressure, points: vec![StrokePoint::new(0.0, 0.0, 0.0), StrokePoint::new(10.0, 0.0, 0.0)] });
     assert!(!steps.is_empty());
     assert!(steps.iter().all(|dab| dab.radius == 0.5));
+    let mut overridden_fade = brush(10, 0.0);
+    overridden_fade.pressure_size = true;
+    let steps = dabs(&Stroke { brush: overridden_fade, points: vec![StrokePoint::new(0.0, 0.0, 0.0), StrokePoint::new(10.0, 0.0, 0.0)] });
+    assert!(!steps.is_empty());
+    assert!(steps.iter().all(|dab| dab.radius == 0.5));
     let mut roundness = brush(10, 0.0);
     roundness.shape_dynamics.roundness = roundness.shape_dynamics.size;
     roundness.shape_dynamics.size.control = Control::Off;

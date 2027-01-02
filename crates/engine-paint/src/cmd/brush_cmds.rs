@@ -925,6 +925,27 @@ fn pencil_picked_lab(s: &Session, p: &Value, role: usize) -> Result<Option<[f32;
     Ok(s.tools.picked_role_model(role).and_then(|(model, values)| (model == photocraft_engine_core::RoleModel::Lab).then_some(values)))
 }
 
+/// Brush Settings shows Shape Dynamics and Transfer as ticked on the Brush and Pencil while the matching options-bar
+/// pressure toggle is on (#20502, #25342), so their jitters and other controls apply even with the stored flag off
+/// (#23682, #35771). Eraser strokes keep the stored flags, which their panel shows.
+fn apply_pressure_toggle_sections(brush: &mut BrushSettings) {
+    if brush.erase {
+        return;
+    }
+    if brush.pressure_size {
+        brush.shape_dynamics.enabled = true;
+    }
+    if brush.pressure_opacity {
+        brush.transfer.enabled = true;
+    }
+}
+
+fn stroke_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings> {
+    let mut brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p));
+    apply_pressure_toggle_sections(&mut brush);
+    Ok(brush)
+}
+
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
@@ -934,12 +955,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if !brush.erase && !pencil_opacity_is_switch(s, p, brush.mode) {
         brush.opacity = (brush.opacity * 255.0).round() / 255.0;
     }
-    // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its
-    // jitters and other controls apply with the stored check off too (#23682). The Eraser's Pencil mode and
-    // the Brush keep the stored check, which their panel shows.
-    if brush.pressure_opacity && !brush.erase {
-        brush.transfer.enabled = true;
-    }
+    apply_pressure_toggle_sections(&mut brush);
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
@@ -1379,7 +1395,7 @@ pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn paint_stroke_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
-    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, "paint.stroke")?, p));
+    let brush = stroke_brush(s, p, "paint.stroke")?;
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
         // The command's guard admits a Multichannel document for the Eraser. A fill has no ink
@@ -1617,7 +1633,7 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p)) };
+        let brush = if pencil { pencil_brush(s, p)? } else { stroke_brush(s, p, cmd)? };
         let (seed, fg) = (brush.seed, brush.on_target(brush.color));
         let auto_erase_bg = auto_erase_background_color(s, p, &brush)?;
         // An Eraser stroke on a Multichannel document's inks has no layer to preview on; it is drawn on release.

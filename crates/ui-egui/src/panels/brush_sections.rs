@@ -807,8 +807,8 @@ impl Pane<'_> {
         let (sd, dd) = (&mut b.shape_dynamics, &d.shape_dynamics);
         self.field(ui, tl!("Size Jitter"), &mut sd.size.jitter, dd.size.jitter, AMOUNT, true);
         self.control_row(ui, "brush-size-ctl", &mut sd.size, false);
-        // Pressure replaces the base size control, but active size jitter still uses the saved floor.
-        let minimum_enabled = if self.pressure_override("brush-size-ctl") { sd.enabled && sd.size.jitter > 0.0 } else { sd.size.control != Control::Off };
+        // Pressure replaces the base size control, and active size jitter still uses the saved floor (#35771).
+        let minimum_enabled = if self.pressure_override("brush-size-ctl") { sd.size.jitter > 0.0 } else { sd.size.control != Control::Off };
         self.field(ui, tl!("Minimum Diameter"), &mut sd.size.minimum, dd.size.minimum, AMOUNT, minimum_enabled);
         // Tilt Scale applies with the size control on Pen Tilt (greyed out otherwise, like Photoshop).
         let tilt = sd.size.control == Control::PenTilt;
