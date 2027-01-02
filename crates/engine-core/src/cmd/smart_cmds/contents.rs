@@ -804,6 +804,61 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"document": index, "parentLayer": id.0, "warnings": warnings}))
 }
 
+/// A linked file Edit Contents can't open because it is not there (#31387).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingLinkedFile {
+    /// The smart object Edit Contents would open.
+    pub layer: LayerId,
+    /// The file's name: the one an opened PSD's item records, else the resolved path's (a `file://` link decoded).
+    pub name: String,
+    /// The folder the file was in, while that folder still exists.
+    pub folder: Option<std::path::PathBuf>,
+}
+
+/// The linked file that keeps Edit Contents with `p` from opening because it is missing, as the Layers panel's Missing
+/// filter judges it ([`crate::link_watch`]): the link's path is followed but nothing is there. `None` when the contents
+/// open (embedded, a file that is there, contents already open for editing) or Edit Contents stops for another reason
+/// (no smart object, a lock, a path that is not followed, a file that can't be inspected: permission or I/O error). The web app has no files: always `None`.
+pub fn edit_contents_missing_file(s: &Session, p: &Value) -> Option<MissingLinkedFile> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, p);
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let id = edit_target(s, p).ok()?;
+        super::lock_all(s, &[id]).ok()?;
+        let st = s.active()?;
+        let sm = smart(&st.doc, id).ok()?;
+        // Contents already open in a document: Edit Contents switches to it.
+        let open = |child| s.documents().iter().any(|d| d.doc.id == child);
+        if s.smart_links.iter().any(|l| l.parent == st.doc.id && l.contents_id == sm.contents_id && open(l.child)) {
+            return None;
+        }
+        let SmartSource::Linked { path } = &sm.source else { return None };
+        if super::source::is_embedded(&st.doc.metadata, &sm.source) {
+            return None;
+        }
+        let file = crate::doc_path::resolve_in(path, st.link_path().map(std::path::Path::new)).ok()?;
+        // Only a file that is not there is missing: a permission or I/O error keeps the engine's error.
+        if !std::fs::metadata(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return None;
+        }
+        // An opened PSD's external item is linked by its uuid: the item records the file's name.
+        let name = photocraft_io::linked::linked_file_name(&st.doc.metadata, path).filter(|n| !n.is_empty());
+        let (name, folder) = match name {
+            Some(name) => (name, None),
+            // The resolved file's name: a `file://` link's escapes are decoded there.
+            None => (
+                file.file_name().map_or_else(|| base_name(path), |n| n.to_string_lossy().into_owned()),
+                file.parent().filter(|d| d.is_dir()).map(std::path::Path::to_path_buf),
+            ),
+        };
+        Some(MissingLinkedFile { layer: id, name, folder })
+    }
+}
+
 /// The source box the parent currently places. A PSD's stored size already defines that
 /// box, so fit the saved child directly to it. For native contents only the manifest is
 /// needed, and a link's recorded size avoids rereading a file that may have changed.
