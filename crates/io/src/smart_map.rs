@@ -32,7 +32,7 @@ use craft_psd::filter_effects::{EffectsPlane, FilterEffectsItem};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{LayerMask, SmartFilter, SmartObject};
 use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
-use photocraft_geom::{Affine, Rect as GeomRect};
+use photocraft_geom::{Affine, Interpolation, Rect as GeomRect};
 use photocraft_raster::Surface;
 use serde_json::{Map, Value as J, json};
 
@@ -41,9 +41,15 @@ use crate::blocks::{enum_of, get_desc, num};
 #[cfg(test)]
 #[path = "smart_map/halftone_tests.rs"]
 mod halftone_tests;
+#[cfg(test)]
+#[path = "smart_map/negative_seed_tests.rs"]
+mod negative_seed_tests;
+#[cfg(test)]
+#[path = "smart_map/ntsc_colors_tests.rs"]
+mod ntsc_colors_tests;
 
 #[path = "camera_raw_map.rs"]
-mod camera_raw;
+pub mod camera_raw;
 #[path = "displace_map.rs"]
 mod displace;
 #[path = "hue_sat_filter_map.rs"]
@@ -69,9 +75,40 @@ pub use import::filter_from_item;
 use import::{GALLERY_EFFECTS, LENSES, MEZZOTINT_TYPES, adjustment_list, known_params};
 use import::{code, from_hex, int, to_hex};
 use placed::enumv;
-pub use placed::{PlacedSpec, plld_bytes, sold_bytes, stored_size};
+pub use placed::{PlacedSpec, plld_bytes, rebase_sold_size, sold_bytes, stored_size};
 #[cfg(test)]
 use placed::{quad_moved, warp_desc};
+
+/// The private layer block that keeps the method a smart object is drawn with ([`SmartObject::sampling`]), which
+/// Photoshop's placed-layer data has no field for: version 1, the method, 0 and 0. Read back as
+/// [`SmartObject::drawn_interpolation`].
+pub(crate) const METHOD_KEY: [u8; 4] = *b"pcIm";
+
+/// The [`METHOD_KEY`] data of `sm`, or none when it has no method on record.
+pub(crate) fn method_block(sm: &SmartObject) -> Option<[u8; 4]> {
+    let code = match sm.interpolation.or(sm.drawn_interpolation)? {
+        Interpolation::Nearest => 1,
+        Interpolation::Bilinear => 2,
+        Interpolation::Bicubic => 3,
+        Interpolation::BicubicSmoother => 4,
+        Interpolation::BicubicSharper => 5,
+        Interpolation::BicubicAutomatic => 6,
+    };
+    Some([1, code, 0, 0])
+}
+
+/// The method of [`METHOD_KEY`] data, or none for data this version doesn't know.
+pub(crate) fn read_method(data: &[u8]) -> Option<Interpolation> {
+    match data {
+        [1, 1, 0, 0] => Some(Interpolation::Nearest),
+        [1, 2, 0, 0] => Some(Interpolation::Bilinear),
+        [1, 3, 0, 0] => Some(Interpolation::Bicubic),
+        [1, 4, 0, 0] => Some(Interpolation::BicubicSmoother),
+        [1, 5, 0, 0] => Some(Interpolation::BicubicSharper),
+        [1, 6, 0, 0] => Some(Interpolation::BicubicAutomatic),
+        _ => None,
+    }
+}
 
 /// Command id of a Photoshop smart filter PhotoCraft does not implement. Its params hold the
 /// filter's name, Photoshop filter id and descriptor (`psd`, hex); it renders as a pass-through.
@@ -379,5 +416,15 @@ pub fn uuid_from(seed: &[u8]) -> String {
     format!("{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
 }
 
+#[cfg(test)]
+mod levels_auto_flag_tests;
+#[cfg(test)]
+mod min_max_shape_tests;
+#[cfg(test)]
+mod radial_blur_centre_tests;
+#[cfg(test)]
+mod reduce_noise_tests;
+#[cfg(test)]
+mod shear_smart_filter_tests;
 #[cfg(test)]
 mod tests;

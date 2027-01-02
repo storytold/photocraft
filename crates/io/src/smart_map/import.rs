@@ -13,7 +13,7 @@ pub(super) struct Known {
     pub(super) filter_id: i32,
     /// `Nm  ` as Photoshop writes it (the menu item, with its ellipsis and mnemonic).
     pub(super) name: &'static str,
-    command: &'static str,
+    pub(super) command: &'static str,
 }
 
 /// A four-character PSD code as the big-endian integer Photoshop stores it as.
@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 53] = [
+const KNOWN: [Known; 58] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -50,6 +50,9 @@ const KNOWN: [Known; 53] = [
     Known { class: "Extr", filter_id: code(b"Extr"), name: "Extrude...", command: "filter.stylize.extrude" },
     Known { class: "Tls ", filter_id: code(b"Tls "), name: "Tiles...", command: "filter.stylize.tiles" },
     Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.adjustments.levels" },
+    // Levels saved with Auto: the same filter, holding a flag instead of values (#28028).
+    Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.autoTone" },
+    Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.autoContrast" },
     Known { class: "Crvs", filter_id: code(b"Crvs"), name: "Curves...", command: "image.adjustments.curves" },
     // Shadows/Highlights at its defaults stores no `Fltr` (`hasoptions` false).
     Known { class: "adaptCorrect", filter_id: 781, name: "Shado&ws/Highlights...", command: "image.adjustments.shadowsHighlights" },
@@ -66,14 +69,17 @@ const KNOWN: [Known; 53] = [
     Known { class: "ShrM", filter_id: code(b"ShrM"), name: "Sharpen More", command: "filter.sharpen.sharpenMore" },
     Known { class: "ShrE", filter_id: code(b"ShrE"), name: "Sharpen Edges", command: "filter.sharpen.sharpenEdges" },
     Known { class: "Slrz", filter_id: code(b"Slrz"), name: "Solarize", command: "filter.stylize.solarize" },
+    Known { class: "NTSC", filter_id: code(b"NTSC"), name: "NTSC Colors", command: "filter.video.ntscColors" },
     // Smart Sharpen has a numeric filterID and a stringID class, like Box Blur.
     Known { class: SMART_SHARPEN, filter_id: 1131, name: "Smart Sharpen...", command: "filter.sharpen.smartSharpen" },
     Known { class: "DstS", filter_id: code(b"DstS"), name: "Dust & Scratches...", command: "filter.noise.dustAndScratches" },
+    Known { class: REDUCE_NOISE, filter_id: 773, name: "Reduce Noise...", command: "filter.noise.reduceNoise" },
     // Distort (Photoshop 27, `corpus`-style check: one smart object per filter saved from Photoshop
-    // and read back). Shear isn't mapped yet: its curve lives on Photoshop's own grid.
+    // and read back).
     Known { class: "Pnch", filter_id: code(b"Pnch"), name: "Pinch...", command: "filter.distort.pinch" },
     Known { class: "Plr ", filter_id: code(b"Plr "), name: "Polar Coordinates...", command: "filter.distort.polarCoordinates" },
     Known { class: "Rple", filter_id: code(b"Rple"), name: "Ripple...", command: "filter.distort.ripple" },
+    Known { class: "Shr ", filter_id: code(b"Shr "), name: "Shear...", command: "filter.distort.shear" },
     Known { class: "Sphr", filter_id: code(b"Sphr"), name: "Spherize...", command: "filter.distort.spherize" },
     Known { class: "Twrl", filter_id: code(b"Twrl"), name: "Twirl...", command: "filter.distort.twirl" },
     Known { class: "Wave", filter_id: code(b"Wave"), name: "Wave...", command: "filter.distort.wave" },
@@ -92,7 +98,7 @@ const KNOWN: [Known; 53] = [
 pub(super) const LENSES: [(&[u8; 4], &str); 4] = [(b"Zm  ", "zoom"), (b"Nkn ", "prime35"), (b"Nkn1", "prime105"), (b"PnVs", "moviePrime")];
 
 /// Classes of the filters that have no options: Photoshop stores them without a `Fltr`.
-pub(super) const NO_OPTIONS: [&str; 11] = ["Blr ", "BlrM", "Avrg", "Dspc", "FndE", "Fct ", "Frgm", "Shrp", "ShrM", "ShrE", "Slrz"];
+pub(super) const NO_OPTIONS: [&str; 12] = ["Blr ", "BlrM", "Avrg", "Dspc", "FndE", "Fct ", "Frgm", "Shrp", "ShrM", "ShrE", "Slrz", "NTSC"];
 
 // ---------- Smart Sharpen and Dust & Scratches ----------
 //
@@ -143,6 +149,99 @@ fn smart_sharpen_params(f: &Descriptor) -> Option<J> {
         Some(_) => return None,
     }
     Some(J::Object(out))
+}
+
+// ---------- Reduce Noise ----------
+//
+// Measured in Photoshop (#31788):
+//
+// ```text
+// Reduce Noise (filterID 773): denoise { channelDenoise VlLs of channelDenoiseParams { Chnl obj (one
+//   enumerated Chnl item: Cmps | Rd   | Grn  | Bl  ), Amnt long, EdgF long (left out when Amnt is 0) }, ClNs UntF #Prc,
+//   Shrp UntF #Prc, removeJPEGArtifact bool, preset TEXT }
+// ```
+//
+// The `composite` entry is PhotoCraft's Strength and Preserve Details; a red, green or blue entry
+// above 0 is per-channel noise reduction, which PhotoCraft does not render yet (#30161), so such a
+// filter keeps its entry verbatim. `preset` names the dialog's preset only: accepted on open, not
+// kept, written as `Default`. A missing setting takes the value Photoshop's scripting gives it,
+// except Reduce Color Noise, which Photoshop requires.
+
+pub(super) const REDUCE_NOISE: &str = "denoise";
+
+const REDUCE_NOISE_KEYS: [&str; 5] = ["channelDenoise", "ClNs", "Shrp", "removeJPEGArtifact", "preset"];
+
+/// The channel of a `channelDenoiseParams` entry: a reference to one channel, as Levels and Curves
+/// write it, by its code or its long name.
+fn denoise_channel(v: &Value) -> Option<&'static str> {
+    let Value::Reference(items) = v else { return None };
+    let [ReferenceItem::Enumerated { class, type_id, value }] = items.as_slice() else { return None };
+    let channel = |id: &Id| id.is("Chnl") || id.is("channel");
+    if !channel(&class.class_id) || !channel(type_id) {
+        return None;
+    }
+    [("Cmps", "composite", "composite"), ("Rd  ", "red", "red"), ("Grn ", "grain", "green"), ("Bl  ", "blue", "blue")]
+        .into_iter()
+        .find(|(code, long, _)| value.is(code) || value.is(long))
+        .map(|(_, _, ours)| ours)
+}
+
+/// `filter.noise.reduceNoise` params; `None` for a setting PhotoCraft doesn't render or a value
+/// out of its range.
+fn reduce_noise_params(f: &Descriptor) -> Option<J> {
+    if !only_keys(f, &REDUCE_NOISE_KEYS) {
+        return None;
+    }
+    let (mut strength, mut preserve) = (6, 60);
+    match f.get("channelDenoise") {
+        None => {}
+        Some(Value::List(entries)) => {
+            let mut composite = false;
+            for entry in entries {
+                let Value::Descriptor(e) = entry else { return None };
+                if !e.class_id.is("channelDenoiseParams") || !only_keys(e, &["Chnl", "Amnt", "EdgF"]) {
+                    return None;
+                }
+                let amount = int_in(e, "Amnt", 0, 10)?;
+                let detail = match e.get("EdgF") {
+                    None => 60,
+                    Some(_) => int_in(e, "EdgF", 0, 100)?,
+                };
+                match denoise_channel(e.get("Chnl")?)? {
+                    "composite" if !composite => {
+                        composite = true;
+                        (strength, preserve) = (amount, detail);
+                    }
+                    // A second composite entry: which one counts is not known.
+                    "composite" => return None,
+                    // A red, green or blue entry at 0 renders as none at all.
+                    _ if amount == 0 => {}
+                    _ => return None,
+                }
+            }
+        }
+        Some(_) => return None,
+    }
+    let remove_jpeg = match f.get("removeJPEGArtifact") {
+        None => false,
+        Some(Value::Boolean(b)) => *b,
+        Some(_) => return None,
+    };
+    match f.get("preset") {
+        None | Some(Value::Text(_)) => {}
+        Some(_) => return None,
+    }
+    let sharpen = match f.get("Shrp") {
+        None => 25.0,
+        Some(_) => unit_in(f, "Shrp", b"#Prc", 0.0, 100.0)?,
+    };
+    Some(json!({
+        "strength": strength,
+        "preserveDetails": preserve,
+        "reduceColorNoise": unit_in(f, "ClNs", b"#Prc", 0.0, 100.0)?,
+        "sharpenDetails": sharpen,
+        "removeJpegArtifact": remove_jpeg,
+    }))
 }
 
 /// Photoshop enum codes ↔ PhotoCraft parameter values, per filter setting.
@@ -216,9 +315,8 @@ fn int_in(f: &Descriptor, key: &str, lo: i32, hi: i32) -> Option<i32> {
     int(f, key).filter(|v| (lo..=hi).contains(v))
 }
 
-/// True when `f` holds only the given keys, each at most once. A filter with a setting we don't
-/// know about (Radial Blur's off-centre centre, for one) or a repeated one is kept verbatim rather
-/// than losing that setting.
+/// True when `f` holds only the given keys, each at most once. A filter with an unknown or
+/// repeated setting is kept verbatim rather than losing that setting.
 fn only_keys(f: &Descriptor, keys: &[&str]) -> bool {
     f.items.iter().all(|(k, _)| keys.iter().any(|x| k.is(x))) && keys.iter().all(|key| f.items.iter().filter(|(k, _)| k.is(key)).count() <= 1)
 }
@@ -299,6 +397,36 @@ pub(super) fn adjustment_list(d: &Descriptor) -> Option<Vec<&Descriptor>> {
             _ => None,
         })
         .collect()
+}
+
+/// The flags a Levels entry carries in place of values when it was saved with Auto (#28028).
+const AUTO_FLAGS: [&str; 6] = ["auto", "autoContrast", "autoNeutrals", "autoBlackWhite", "autoMachineLearning", "autoFaces"];
+
+/// The flags that alone stand for an algorithm PhotoCraft has, and the command that runs it.
+pub(super) const AUTO_COMMANDS: [(&str, &str); 2] = [("auto", "image.autoTone"), ("autoContrast", "image.autoContrast")];
+
+/// The Auto flags that are on in a Levels entry holding no values of its own; values beside a flag are its result.
+fn auto_flags(entry: &Descriptor) -> Vec<&'static str> {
+    if ["Inpt", "Gmm ", "Otpt"].iter().any(|k| entry.get(k).is_some()) {
+        return Vec::new();
+    }
+    AUTO_FLAGS.into_iter().filter(|k| matches!(entry.get(k), Some(Value::Boolean(true)))).collect()
+}
+
+/// A Levels filter's command and parameters. `None`, which keeps the filter as the file has it, for Auto settings
+/// PhotoCraft can't compute: read as values they would be a Levels that changes nothing. So does a key beside the flags
+/// that PhotoCraft doesn't know, which the Auto command has no place for.
+fn levels_filter(f: &Descriptor) -> Option<(&'static str, J)> {
+    let entries = adjustment_list(f)?;
+    if entries.iter().all(|entry| auto_flags(entry).is_empty()) {
+        return Some(("image.adjustments.levels", levels_params(f)?));
+    }
+    let [entry] = entries[..] else { return None };
+    let [flag] = auto_flags(entry)[..] else { return None };
+    if !channel_key(entry)?.is_empty() || entry.items.iter().any(|(k, _)| !k.is("Chnl") && !AUTO_FLAGS.iter().any(|flag| k.is(flag))) {
+        return None;
+    }
+    AUTO_COMMANDS.iter().find(|(name, _)| *name == flag).map(|(_, command)| (*command, json!({})))
 }
 
 fn levels_params(f: &Descriptor) -> Option<J> {
@@ -468,6 +596,13 @@ const WAVE_KEYS: [&str; 10] = ["Wvtp", "NmbG", "WLMn", "WLMx", "AmMn", "AmMx", "
 pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descriptor) -> Option<(&'static str, J)> {
     let k = KNOWN.iter().find(|k| k.class == class)?;
     let params = match f {
+        // Rebuilding an editable NTSC entry drops fields outside the settings-free form.
+        None if class == "NTSC"
+            && (!matches!(item.get("hasoptions"), None | Some(Value::Boolean(false)))
+                || !only_keys(item, &["Nm  ", "blendOptions", "enab", "hasoptions", "FrgC", "BckC", "filterID"])) =>
+        {
+            return None;
+        }
         None if class == "adaptCorrect" || class == "Invr" || NO_OPTIONS.contains(&class) => json!({}),
         None => return None,
         Some(f) => distort_filter_params(class, f)
@@ -479,8 +614,39 @@ pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descripto
     Some((k.command, params))
 }
 
+/// PSD stores horizontal offsets in 64ths and vertical positions on a one-based grid.
+/// Reject curves that the renderer would sort or merge on playback.
+pub(super) fn shear_curve(points: &[[f64; 2]]) -> bool {
+    points.iter().all(|&[t, x]| (0.0..=1.0).contains(&t) && (-1.0..=63.0 / 64.0).contains(&x))
+        && points.windows(2).all(|p| p[1][0] as f32 - p[0][0] as f32 >= 1e-6)
+}
+
+pub(super) const SHEAR_POINTS: std::ops::RangeInclusive<usize> = 2..=4096;
+
+fn shear_params(f: &Descriptor) -> Option<J> {
+    if !exact_keys(f, &["ShrP", "UndA", "ShrS", "ShrE"]) {
+        return None;
+    }
+    let Value::List(grid) = f.get("ShrP")? else { return None };
+    if !SHEAR_POINTS.contains(&grid.len()) || int(f, "ShrS")? != 0 || int(f, "ShrE")? != i32::try_from(grid.len() - 1).ok()? {
+        return None;
+    }
+    let areas = enum_name(f, "UndA", "UndA", &UNDEFINED_AREAS)?;
+    let mut points = Vec::with_capacity(grid.len());
+    for entry in grid {
+        let Value::Descriptor(point) = entry else { return None };
+        if !point.class_id.is("Pnt ") || !exact_keys(point, &["Hrzn", "Vrtc"]) {
+            return None;
+        }
+        let t = (double(point, "Vrtc")? - 1.0) / 127.0;
+        points.push([t, double(point, "Hrzn")? / 64.0]);
+    }
+    shear_curve(&points).then(|| json!({"points": points, "undefinedAreas": areas}))
+}
+
 fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     Some(match (class, Some(f)) {
+        ("Shr ", Some(f)) => shear_params(f)?,
         ("Pnch", Some(f)) if exact_keys(f, &["Amnt"]) => json!({"amount": int(f, "Amnt")?}),
         ("Twrl", Some(f)) if exact_keys(f, &["Angl"]) => json!({"angle": int(f, "Angl")?}),
         ("Rple", Some(f)) if exact_keys(f, &["Amnt", "RplS"]) => json!({"amount": int(f, "Amnt")?, "size": enum_name(f, "RplS", "RplS", &RIPPLE_SIZE)?}),
@@ -514,9 +680,28 @@ fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     })
 }
 
+/// Minimum and Maximum: the radius, and `preserveShape` (`squareness` or `roundness`), which
+/// Photoshop leaves out for Squareness (#30885). Another value keeps the entry unsupported.
+fn min_max_params(f: &Descriptor) -> Option<J> {
+    let mut p = json!({"radius": px(f, "Rds ")?});
+    // A repeated one would lose its second value at the next save.
+    if f.items.iter().filter(|(key, _)| key.is("preserveShape")).count() > 1 {
+        return None;
+    }
+    match f.get("preserveShape") {
+        None => {}
+        Some(Value::Enumerated { type_id, value }) if type_id.is("preserveShape") => {
+            p["preserve"] = json!(["squareness", "roundness"].into_iter().find(|shape| value.is(shape))?);
+        }
+        Some(_) => return None,
+    }
+    Some(p)
+}
+
 fn blur_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     Some(match (class, Some(f)) {
-        ("GsnB" | "boxblur" | "Mdn " | "HghP" | "Mxm " | "Mnm ", Some(f)) => json!({"radius": px(f, "Rds ")?}),
+        ("GsnB" | "boxblur" | "Mdn " | "HghP", Some(f)) => json!({"radius": px(f, "Rds ")?}),
+        ("Mxm " | "Mnm ", Some(f)) => min_max_params(f)?,
         ("MtnB", Some(f)) => json!({"angle": int(f, "Angl")?, "distance": px(f, "Dstn")?}),
         ("UnsM", Some(f)) => json!({"amount": px(f, "Amnt")?, "radius": px(f, "Rds ")?, "threshold": int(f, "Thsh")?}),
         ("AdNs", Some(f)) => {
@@ -541,11 +726,23 @@ fn blur_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             "quality": enum_name(f, "SmBQ", "SmBQ", &SMART_BLUR_QUALITY)?,
             "mode": enum_name(f, "SmBM", "SmBM", &SMART_BLUR_MODE)?,
         }),
-        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ"]) => json!({
-            "amount": int_in(f, "Amnt", 1, 100)?,
-            "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
-            "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
-        }),
+        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ", "Cntr"]) => {
+            let mut params = json!({
+                "amount": int_in(f, "Amnt", 1, 100)?,
+                "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
+                "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
+            });
+            if let Some(value) = f.get("Cntr") {
+                let Value::Descriptor(centre) = value else { return None };
+                if !centre.class_id.is("Pnt ") || !centre.name.to_string_lossy().is_empty() || !exact_keys(centre, &["Hrzn", "Vrtc"]) {
+                    return None;
+                }
+                // A centre beyond the edge blurs from the nearest point inside.
+                params["centerX"] = json!(double(centre, "Hrzn")?.clamp(0.0, 1.0));
+                params["centerY"] = json!(double(centre, "Vrtc")?.clamp(0.0, 1.0));
+            }
+            params
+        }
         _ => return None,
     })
 }
@@ -557,6 +754,7 @@ fn pixel_filter_params(class: &str, f: &Descriptor, item: &Descriptor) -> Option
         ("ClrH", Some(f)) => color_halftone_params(f)?,
         ("Embs", Some(f)) => json!({"angle": int(f, "Angl")?, "height": int(f, "Hght")?, "amount": int(f, "Amnt")?}),
         (SMART_SHARPEN, Some(f)) => smart_sharpen_params(f)?,
+        (REDUCE_NOISE, Some(f)) => reduce_noise_params(f)?,
         ("DstS", Some(f)) => {
             if f.items.iter().any(|(k, _)| !k.is("Rds ") && !k.is("Thsh")) {
                 return None;
@@ -610,7 +808,6 @@ fn other_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             let lens = enum_name(f, "Lns ", "Lns ", &LENSES)?;
             json!({"brightness": int(f, "Brgh")?, "centerX": double(centre, "Hrzn")?, "centerY": double(centre, "Vrtc")?, "lens": lens})
         }
-        ("Lvls", Some(f)) => levels_params(f)?,
         ("Crvs", Some(f)) => curves_params(f)?,
         _ => return None,
     })
@@ -684,8 +881,11 @@ fn coloured_params(class: &str, item: &Descriptor, f: &Descriptor) -> Option<(&'
     Some((k.command, p))
 }
 
+/// The seed a render filter draws with (engine `filters_ext::seed`) as its 32-bit pattern: a whole
+/// number's low 32 bits, so a negative seed is kept, a fraction rounded, anything else 0.
 pub(super) fn seed_param(p: &J) -> Value {
-    Value::Integer(p.get("seed").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0) as i32)
+    let seed = p.get("seed").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|n| n.round() as i64)));
+    Value::Integer(seed.unwrap_or(0) as i32)
 }
 
 /// `filter.filterGallery` params for a `GEfc` filter item; `None` when an effect or setting is
@@ -870,6 +1070,7 @@ pub fn filter_from_item(item: &Descriptor) -> SmartFilter {
         Some(puppet::CLASS) => puppet::import_params(item).map(|p| (puppet::COMMAND, p)),
         Some(GALLERY_CLASS) => fltr.and_then(|f| gallery_params(item, f)).map(|p| (GALLERY_COMMAND, p)),
         Some(c @ ("Fbrs" | "Clds" | "DfrC")) => fltr.and_then(|f| coloured_params(c, item, f)),
+        Some("Lvls") => fltr.and_then(levels_filter),
         // A `Fltr` that is there but not a descriptor is settings we can't read: kept verbatim
         // rather than taken for a filter stored without options (which would drop it on save).
         _ if fltr.is_none() && item.get("Fltr").is_some() => None,
