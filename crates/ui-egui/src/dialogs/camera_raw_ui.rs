@@ -60,7 +60,7 @@ pub use filmstrip::HeldRaw;
 pub use menu::menu;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, queue_open_dialog_with_file,
-    wants_open_dialog, without_develop_note,
+    wants_dialog_for, wants_open_dialog, without_develop_note,
 };
 use open::{Target, non_defaults};
 pub(crate) use open::{document_ready, holds_open_raw};

@@ -315,6 +315,11 @@ choice!(
     RawDemosaic { Ahd = "ahd", Mhc = "mhc", Bilinear = "bilinear" } default Ahd
 );
 choice!(
+    /// Whether opening a JPEG or TIFF shows the open-time RAW Develop dialog first: never, only for a file that has saved
+    /// develop settings (a sidecar or settings embedded in its XMP), or for every such file (#17779).
+    RenderedHandling { Disable = "disable", WithSettings = "withSettings", AllSupported = "allSupported" } default WithSettings
+);
+choice!(
     /// RAW Defaults › Intent: the rendering intent a raw is converted to a CMYK space with (#17772).
     RawIntent { Perceptual = "perceptual", Relative = "relative" } default Relative
 );
@@ -1922,6 +1927,10 @@ pub struct RawDefaults {
     pub write_xmp_sidecars: bool,
     /// Ignore adjacent XMP sidecars when opening raws and leave them alone on Open or Done.
     pub ignore_xmp_sidecars: bool,
+    /// Whether an interactive JPEG open shows the open-time RAW Develop dialog (#17779).
+    pub jpeg_handling: RenderedHandling,
+    /// Whether an interactive TIFF open shows the open-time RAW Develop dialog (#17779).
+    pub tiff_handling: RenderedHandling,
 }
 
 impl RawDefaults {
@@ -2204,6 +2213,8 @@ impl Default for RawDefaults {
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
             ignore_xmp_sidecars: false,
+            jpeg_handling: RenderedHandling::WithSettings,
+            tiff_handling: RenderedHandling::WithSettings,
             workflow_preset: String::new(),
             workflow_presets: Vec::new(),
         }
