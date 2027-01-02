@@ -774,15 +774,7 @@ impl PhotocraftApp {
         self.ask_file(request, |app, picked| {
             match picked {
                 Picked::Paths(_) => {
-                    // An SVG asks for its size first (#8910); the rest open in the order the dialog returns them,
-                    // the last is active.
-                    let (svgs, rest): (Vec<String>, Vec<String>) = path_strings(&picked).into_iter().partition(|p| crate::svg_open_ui::asks(p));
-                    app.open_paths_in_order(&rest);
-                    for path in svgs {
-                        if let Err(e) = crate::svg_open_ui::ask(app, &path, None) {
-                            app.open_failed(&crate::file_open::display_name(&path), &e);
-                        }
-                    }
+                    app.open_paths_in_order(&path_strings(&picked));
                 }
                 Picked::Contents(files) => app.open_contents(files),
                 Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),

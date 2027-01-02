@@ -2207,12 +2207,12 @@ fn an_svg_asks_for_its_size_when_picked_but_not_from_a_script() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect x="5" y="2" width="10" height="6" fill="#f00"/></svg>"##;
     let (_dir, paths) = files("svg-size", &["icon.svg", "logo.svg", "badge.svg", "drop.svg"], svg);
     let size = |app: &PhotocraftApp| app.session.active().map(|d| (d.doc.size.width, d.doc.size.height));
-    // Picked in File › Open: a dialog at 20 × 10, nothing open yet.
+    // Picked in File › Open: a dialog at 83 × 42 (20 × 10 at 300 ppi), nothing open yet.
     let mut app = svg_app(vec![chosen(&[paths[0].clone()])]);
     app.open_dialog_file().unwrap();
     answer(&mut app);
     assert!(app.session.documents().is_empty(), "nothing opens before the answer");
-    assert_eq!((svg_field(&app, "width"), svg_field(&app, "height")), (Some(20.0), Some(10.0)));
+    assert_eq!((svg_field(&app, "width"), svg_field(&app, "height")), (Some(83.0), Some(42.0)));
     // Width and Height keep the drawing's proportions: Height follows Width.
     svg_set(&mut app, "width", 80.0);
     assert_eq!(svg_field(&app, "height"), Some(40.0));
@@ -2276,7 +2276,7 @@ fn a_denied_automation_cannot_open_a_file_through_the_open_svg_dialog() {
     assert_eq!(app.session.documents().len(), 1);
 }
 
-/// #8910 review: an SVG dropped on the tabs that is already open only shows its tab, so it takes
+/// #8910 / #30190: an SVG dropped on the tabs that is already open asks again; cancelling it takes
 /// no slot and the next file dropped with it goes where this one would have.
 #[test]
 fn a_dropped_svg_that_is_already_open_does_not_use_up_a_tab_slot() {
@@ -2288,9 +2288,15 @@ fn a_dropped_svg_that_is_already_open_does_not_use_up_a_tab_slot() {
         app.open_svg_scaled(p, 1.0, None).unwrap();
     }
     assert_eq!(doc_names(&app), ["a.svg", "b.svg"]);
-    // Both on the slot after the first tab: the open one is shown, the new one takes the slot.
+    // Both on the slot after the first tab: the already-open SVG asks again; cancelling it leaves
+    // the slot for the new file.
     app.open_dropped(&ctx, vec![dropped(paths[0].as_str(), Ok(svg.to_vec())), dropped(paths[2].as_str(), Ok(svg.to_vec()))], DropTo::Slot(1));
+    let id = svg_dialog(&app).expect("the Open SVG dialog for the reopened file");
+    assert_eq!(svg_dialog_path(&app).as_deref(), Some(paths[0].as_str()));
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    crate::svg_open_ui::pump(&mut app, &ctx);
     let id = svg_dialog(&app).expect("the Open SVG dialog for the new file");
+    assert_eq!(svg_dialog_path(&app).as_deref(), Some(paths[2].as_str()));
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!(doc_names(&app), ["a.svg", "c.svg", "b.svg"]);
 }
@@ -2386,9 +2392,9 @@ fn the_open_svg_dialog_opens_only_the_file_it_measured() {
     let id = svg_dialog(&app).unwrap();
     assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
     assert!(app.session.documents().is_empty(), "the size on show wasn't this file's");
-    // The next frame reads the file again and the dialog asks again, with the new size.
+    // The next frame reads the file again and the dialog asks again, with the new size (300 × 100 at 300 ppi).
     crate::jobs_ui::tick(&mut app, &ctx);
-    assert_eq!((svg_field(&app, "width"), svg_field(&app, "height")), (Some(300.0), Some(100.0)));
+    assert_eq!((svg_field(&app, "width"), svg_field(&app, "height")), (Some(1250.0), Some(417.0)));
 
     // A change after OK's own check: the worker's open and the inline one both refuse it.
     let stale = photocraft_engine::jobs::SourceFingerprint::of(&photocraft_engine::jobs::OpenSource::Path(paths[0].clone())).unwrap();

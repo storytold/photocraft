@@ -235,6 +235,12 @@ pub struct Session {
     /// (the Open SVG dialog's answer, #8910); `None` is its own size. The UI sets it around the
     /// one open it answers.
     pub svg_open_scale: Option<f32>,
+    /// Exact pixel size for an SVG opened by [`Session::start_open`] and its variants (the Open
+    /// SVG dialog's answer, #30190). The UI sets it around the one open it answers.
+    pub svg_open_size: Option<(u32, u32)>,
+    /// Resolution (pixels/inch) for an SVG opened by [`Session::start_open`] and its variants
+    /// (the Open SVG dialog's answer, #30190). The UI sets it around the one open it answers.
+    pub svg_open_resolution: Option<f32>,
     /// The version of that SVG whose size the dialog showed: the next open refuses any other,
     /// and takes this. The UI sets it around the one open it answers.
     pub svg_open_source: Option<jobs::SourceFingerprint>,

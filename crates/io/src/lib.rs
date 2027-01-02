@@ -765,6 +765,11 @@ pub struct ImportOptions {
     pub psd_approved_estimate: Option<u64>,
     /// An SVG opens at this × its drawing's own size (1; File › Open asks, #8910).
     pub svg_scale: f32,
+    /// An SVG opens at this pixel size, stretching when its aspect ratio differs from the drawing's
+    /// own (the Open SVG dialog's answer, #30190). Takes precedence over `svg_scale`.
+    pub svg_size: Option<(u32, u32)>,
+    /// Resolution (pixels/inch) for an opened SVG document (the Open SVG dialog's answer, #30190).
+    pub svg_resolution: Option<f32>,
     /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
     /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
     /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
@@ -797,6 +802,8 @@ impl Default for ImportOptions {
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
             svg_scale: 1.0,
+            svg_size: None,
+            svg_resolution: None,
             ignore_rotation: false,
             svg_unit_pixels: false,
             pdf_own_flat: true,
