@@ -2,7 +2,7 @@
 //! the reference application; an unchanged value adds none, and a pixel layer's move stays "Move".
 
 use egui::accesskit::Role;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -13,28 +13,23 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The measured document: 800 × 600 px at 72 ppi with a 150 × 150 px layer at 400,100, made a smart object when `smart`.
 fn harness(smart: bool) -> H {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
-        app.run("file.new", json!({"width": 800, "height": 600, "resolution": 72, "background": "white"})).unwrap();
-        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
-        app.run("layer.new.layer", json!({"name": "Object"})).unwrap();
-        app.run("select.rect", json!({"x": 400, "y": 100, "width": 150, "height": 150})).unwrap();
-        app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
-        app.run("select.deselect", json!({})).unwrap();
-        if smart {
-            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        }
-        app.ui.tool = Tool::Move;
-        app
-    });
-    h.run_steps(5);
-    h
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "resolution": 72, "background": "white"})).unwrap();
+    app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Object"})).unwrap();
+    app.run("select.rect", json!({"x": 400, "y": 100, "width": 150, "height": 150})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    if smart {
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    }
+    app.ui.tool = Tool::Move;
+    super::properties_transform_live_tests::properties_alone(app)
 }
 
-/// The panel's `label` field: below the options bar, which may have fields of the same names.
+/// The panel's `label` field.
 fn field(h: &H, label: &str) -> (Pos2, f64) {
-    let node = h.query_all_by_role_and_label(Role::SpinButton, label).find(|node| node.rect().min.y > 100.0);
+    let node = h.query_all_by_role_and_label(Role::SpinButton, label).next();
     let node = node.unwrap_or_else(|| panic!("the panel's {label} field"));
     (node.rect().center(), node.accesskit_node().numeric_value().unwrap_or_else(|| panic!("{label} shows no value")))
 }

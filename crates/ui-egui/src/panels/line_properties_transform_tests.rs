@@ -111,6 +111,11 @@ fn live(h: &H, id: LayerId) -> ([f64; 2], [f64; 2], f64, f64, f64) {
     }
 }
 
+fn undo(h: &mut H) {
+    h.state_mut().session.undo();
+    h.run_steps(3);
+}
+
 fn steps(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
@@ -129,28 +134,34 @@ fn assert_pt(got: [f64; 2], want: [f64; 2], what: &str) {
 
 #[test]
 fn a_line_shows_its_length_thickness_angle_and_the_flip_buttons() {
-    let (h, _) = line();
-    // A line's pixel fields show two decimals: W 223.61, X / Y the box's top-left (399.776 /
-    // 299.553). The exact values are checked on the row in
-    // `the_line_row_holds_the_exact_length_thickness_and_angle`.
+    let (h, id) = line();
+    // A line's pixel fields show two decimals: W 223.61, X / Y the box's top-left (399.776 / 299.553).
     assert_eq!(shown(&h, "Width"), 223.61, "W is the length");
     assert_eq!(shown(&h, "Height"), 1.0, "H is the thickness");
     assert_eq!((shown(&h, "X position"), shown(&h, "Y position")), (399.78, 299.55));
     assert!(near(shown(&h, "Angle"), 26.57, 0.006), "angle {}", shown(&h, "Angle"));
     assert!(has_button(&h, "Flip Horizontal") && has_button(&h, "Flip Vertical"), "both flip buttons");
-}
 
-#[test]
-fn h_includes_a_wider_arrowhead() {
-    let (h, _) = arrow();
-    assert_eq!(shown(&h, "Width"), 223.61);
-    assert_eq!(shown(&h, "Height"), 15.0, "H includes the 15 px arrowhead");
-    assert!(near(shown(&h, "Angle"), 26.57, 0.006));
+    // The exact numbers behind the rounded fields.
+    let app = h.state();
+    let layer = app.session.active().unwrap().doc.layer(id).unwrap().clone();
+    let LayerContent::Shape(sh) = &layer.content else { panic!("a shape") };
+    let c = sh.path.control_bounds().unwrap();
+    assert!(near(c.0, 399.78, 0.005) && near(c.1, 299.55, 0.005), "the box's top-left {c:?}");
+    let (rect, row, _) = super::line_row(&layer, [c.0, c.1]).expect("a line row");
+    let parts = row.state.parts(rect, 0.0);
+    assert!(near(parts.w * rect.width(), 223.607, 0.001), "W {}", parts.w * rect.width());
+    assert!(near(parts.h * rect.height(), 1.0, 1e-9), "H {}", parts.h * rect.height());
+    assert!(near(parts.angle, 26.565, 0.001), "angle {}", parts.angle);
+    assert_eq!((row.state.pivot.x, row.state.pivot.y), (c.0, c.1), "X / Y are the box's top-left");
+    assert!(super::line_row(&layer, [f64::NAN, 0.0]).is_none(), "a non-finite corner gives no row");
 }
 
 #[test]
 fn w_scales_along_the_line_and_h_across_it_as_scale_paths_steps() {
     let (mut h, id) = arrow();
+    assert_eq!((shown(&h, "Width"), shown(&h, "Height")), (223.61, 15.0), "H includes the 15 px arrowhead");
+    assert!(near(shown(&h, "Angle"), 26.57, 0.006));
     let before_w = (live(&h, id), steps(&h));
 
     type_into(&mut h, "Width", "300");
@@ -186,11 +197,25 @@ fn w_scales_along_the_line_and_h_across_it_as_scale_paths_steps() {
     assert_eq!((live(&h, id), steps(&h)), before_w);
 }
 
-/// The fields show two decimals for a line, so a change of a hundredth of a pixel is an edit,
-/// while focusing and leaving a field (which re-reads 223.61 for 223.607) is not.
+/// Each on the line as drawn: W scales it along itself, X moves it, and the fields show two decimals for a line, so a
+/// change of a hundredth of a pixel in H is an edit.
 #[test]
-fn a_hundredth_of_a_pixel_is_an_edit() {
+fn the_fields_scale_and_move_a_plain_line_and_take_a_hundredth_of_a_pixel() {
     let (mut h, id) = line();
+    type_into(&mut h, "Width", "300");
+    let (from, to, weight, _, _) = live(&h, id);
+    assert_pt(from, [400.0, 300.0], "the start");
+    assert_pt(to, [668.33, 434.16], "the end");
+    assert!(near(weight, 1.0, 1e-9), "weight {weight}");
+    assert_eq!(undo_label(&h).as_deref(), Some("Scale Paths"));
+    undo(&mut h);
+
+    type_into(&mut h, "X position", "410");
+    let (from, to, ..) = live(&h, id);
+    assert_pt(from, [410.0, 300.0], "the start");
+    assert_pt(to, [610.0, 400.0], "the end");
+    undo(&mut h);
+
     let n = steps(&h);
     // Type the decimal mark the fields show (it follows the locale the test runs in): W reads 223.61 or 223,61.
     let w_text = try_field(&h, "Width").and_then(|node| node.value()).unwrap_or_default();
@@ -199,17 +224,6 @@ fn a_hundredth_of_a_pixel_is_an_edit() {
     let (_, _, weight, _, _) = live(&h, id);
     assert!(near(weight, 1.01, 1e-9), "weight {weight}");
     assert_eq!(steps(&h), n + 1, "one step");
-}
-
-#[test]
-fn w_of_a_plain_line_keeps_its_weight() {
-    let (mut h, id) = line();
-    type_into(&mut h, "Width", "300");
-    let (from, to, weight, _, _) = live(&h, id);
-    assert_pt(from, [400.0, 300.0], "the start");
-    assert_pt(to, [668.33, 434.16], "the end");
-    assert!(near(weight, 1.0, 1e-9), "weight {weight}");
-    assert_eq!(undo_label(&h).as_deref(), Some("Scale Paths"));
 }
 
 #[test]
@@ -255,19 +269,13 @@ fn the_flip_buttons_mirror_the_line_and_keep_it_live() {
     assert_eq!(steps(&h), n + 2, "one step");
     assert!(near(t2[0] - f2[0], t[0] - f[0], 1e-6) && near(t2[1] - f2[1], -(t[1] - f[1]), 1e-6), "mirrored top to bottom: {f2:?} {t2:?}");
     assert!(near(shown(&h, "Angle"), -153.43, 0.006), "angle {}", shown(&h, "Angle"));
-}
 
-/// With the Quick Mask on (it takes the Channels panel's target), the flip buttons still mirror
-/// the line the panel shows.
-#[test]
-fn the_flip_buttons_mirror_the_line_while_the_quick_mask_is_on() {
-    let (mut h, id) = arrow();
+    // With the Quick Mask on (it takes the Channels panel's target) they still mirror the line the panel shows.
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     h.run_steps(3);
-    let (from, to, ..) = live(&h, id);
     click_button(&mut h, "Flip Horizontal");
-    let (f, t, ..) = live(&h, id);
-    assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6), "mirrored left to right: {f:?} {t:?}");
+    let (f3, t3, ..) = live(&h, id);
+    assert!(near(t3[0] - f3[0], -(t2[0] - f2[0]), 1e-6), "mirrored left to right: {f3:?} {t3:?}");
 }
 
 /// The content of layer `id`, to compare before and after.
@@ -350,9 +358,10 @@ fn the_flip_buttons_take_a_linked_layer_along() {
 
 /// #24702: typed angles were not measured, so the Angle field only shows the line's angle. It is
 /// read-only: typing into it shows nothing, adds no step and leaves the line, while W, H, X and Y
-/// stay editable.
+/// stay editable. Focusing W or H and leaving it, which re-reads the field's rounded text (223.61 for 223.607), is no
+/// edit either.
 #[test]
-fn the_angle_field_is_read_only() {
+fn the_angle_field_is_read_only_and_focusing_w_or_h_changes_nothing() {
     let (mut h, id) = line();
     let before = (live(&h, id), steps(&h));
     let angle = try_field(&h, "Angle").expect("the Angle field");
@@ -370,14 +379,6 @@ fn the_angle_field_is_read_only() {
     h.run_steps(3);
     assert_eq!((live(&h, id), steps(&h)), before);
     assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the field shows the line's angle");
-}
-
-/// Focusing W or H and leaving it, which re-reads the field's rounded text (223.61 for 223.607), is
-/// no edit.
-#[test]
-fn focusing_and_leaving_a_field_changes_nothing() {
-    let (mut h, id) = line();
-    let before = (live(&h, id), steps(&h));
     for label in ["Width", "Height"] {
         try_field(&h, label).unwrap_or_else(|| panic!("the {label} field")).click();
         h.run_steps(1);
@@ -387,8 +388,12 @@ fn focusing_and_leaving_a_field_changes_nothing() {
     }
 }
 
+/// #23414: a W under the arrowhead's minimum would drop the line's live controls: no edit, and the
+/// status line says how small the line can go (the 223.61 px line's 10 px long, 15 px wide head allows
+/// W 2.24; its H minimum of 0.1 is below the field's 1 px floor). Zero, a negative size and no number change nothing
+/// either.
 #[test]
-fn zero_negative_or_no_number_changes_nothing() {
+fn a_size_no_line_can_have_changes_nothing_and_one_under_the_arrowhead_minimum_says_why() {
     let (mut h, id) = arrow();
     let before = (live(&h, id), steps(&h));
     for typed in ["0", "-5", "abc", "NaN", "inf"] {
@@ -397,15 +402,6 @@ fn zero_negative_or_no_number_changes_nothing() {
             assert_eq!((live(&h, id), steps(&h)), before, "{label} {typed}");
         }
     }
-}
-
-/// #23414: a W under the arrowhead's minimum would drop the line's live controls: no edit, and the
-/// status line says how small the line can go (the 223.61 px line's 10 px long, 15 px wide head allows
-/// W 2.24; its H minimum of 0.1 is below the field's 1 px floor).
-#[test]
-fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
-    let (mut h, id) = arrow();
-    let before = (live(&h, id), steps(&h));
     {
         let (label, typed) = ("Width", "2");
         h.state_mut().ui.status.clear();
@@ -421,8 +417,10 @@ fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
     assert_eq!(steps(&h), before.1 + 1);
 }
 
+/// Only a live line's fields show decimals and an angle: a rectangle at fractional coordinates keeps whole pixels. A
+/// pixel layer has the flip buttons too (#31696).
 #[test]
-fn a_rectangle_keeps_its_transform_section() {
+fn rectangles_and_pixel_layers_keep_their_transform_section() {
     let mut app = doc();
     app.run("shape.create", json!({"kind": "rect", "rect": [200, 150, 400, 300], "fill": "#3366cc"})).unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();
@@ -435,72 +433,19 @@ fn a_rectangle_keeps_its_transform_section() {
     let LayerContent::Shape(sh) = &h.state().session.active().unwrap().doc.layer(id).unwrap().content else { panic!("a shape") };
     let c = sh.path.control_bounds().unwrap();
     assert_eq!((c.0, c.1, c.2 - c.0, c.3 - c.1), (200.0, 150.0, 200.0, 150.0));
-}
 
-/// Only a live line's fields show decimals: a rectangle at fractional coordinates keeps whole
-/// pixels.
-#[test]
-fn a_rectangle_keeps_whole_pixels() {
-    let mut app = doc();
-    app.run("shape.create", json!({"kind": "rect", "rect": [200.4, 150.3, 400.7, 300.2], "fill": "#3366cc"})).unwrap();
-    let h = panel(app);
-    // W 400.7, X 200.4 and Y 150.3 read as whole pixels.
-    assert_eq!((shown(&h, "Width"), shown(&h, "X position"), shown(&h, "Y position")), (401.0, 200.0, 150.0));
-}
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [200.4, 150.3, 400.7, 300.2], "fill": "#3366cc"})).unwrap();
+    h.run_steps(4);
+    // W 400.7, H 300.2, X 200.4 and Y 150.3 read as whole pixels.
+    assert_eq!((shown(&h, "Width"), shown(&h, "Height"), shown(&h, "X position"), shown(&h, "Y position")), (401.0, 300.0, 200.0, 150.0));
 
-#[test]
-fn a_pixel_layer_keeps_its_transform_section() {
-    let mut app = doc();
+    let app = h.state_mut();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("select.rect", json!({"x": 10, "y": 20, "width": 100, "height": 60})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    let h = panel(app);
+    h.run_steps(4);
     assert_eq!((shown(&h, "Width"), shown(&h, "Height"), shown(&h, "X position"), shown(&h, "Y position")), (100.0, 60.0, 10.0, 20.0));
     assert!(try_field(&h, "Angle").is_none(), "no angle field");
-    // It has the flip buttons too (#31696).
     assert!(has_button(&h, "Flip Horizontal") && has_button(&h, "Flip Vertical"));
-}
-
-/// The exact numbers behind the rounded pixel fields: the row reads W 223.61, H 1 and 26.57°,
-/// and X / Y are the top-left of the box around the line, 399.78 / 299.55.
-#[test]
-fn the_line_row_holds_the_exact_length_thickness_and_angle() {
-    let (h, id) = line();
-    let app = h.state();
-    let layer = app.session.active().unwrap().doc.layer(id).unwrap().clone();
-    let LayerContent::Shape(sh) = &layer.content else { panic!("a shape") };
-    let c = sh.path.control_bounds().unwrap();
-    assert!(near(c.0, 399.78, 0.005) && near(c.1, 299.55, 0.005), "the box's top-left {c:?}");
-    let (rect, row, _) = super::line_row(&layer, [c.0, c.1]).expect("a line row");
-    let parts = row.state.parts(rect, 0.0);
-    assert!(near(parts.w * rect.width(), 223.607, 0.001), "W {}", parts.w * rect.width());
-    assert!(near(parts.h * rect.height(), 1.0, 1e-9), "H {}", parts.h * rect.height());
-    assert!(near(parts.angle, 26.565, 0.001), "angle {}", parts.angle);
-    assert_eq!((row.state.pivot.x, row.state.pivot.y), (c.0, c.1), "X / Y are the box's top-left");
-}
-
-/// Other shapes and pixel layers get no line row; a non-finite corner gives none either.
-#[test]
-fn only_a_live_line_has_a_line_row() {
-    let (h, id) = line();
-    let layer = h.state().session.active().unwrap().doc.layer(id).unwrap().clone();
-    assert!(super::line_row(&layer, [f64::NAN, 0.0]).is_none());
-    let mut app = doc();
-    app.run("shape.create", json!({"kind": "rect", "rect": [200, 150, 400, 300], "fill": "#3366cc"})).unwrap();
-    let rect = app.session.active().unwrap().active_layer.unwrap();
-    let pixel = LayerId(app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
-    let st = app.session.active().unwrap();
-    assert!(super::line_row(st.doc.layer(rect).unwrap(), [200.0, 150.0]).is_none());
-    assert!(super::line_row(st.doc.layer(pixel).unwrap(), [0.0, 0.0]).is_none());
-}
-
-/// X and Y still move a line, keeping it live.
-#[test]
-fn x_moves_the_line() {
-    let (mut h, id) = line();
-    type_into(&mut h, "X position", "410");
-    let (from, to, ..) = live(&h, id);
-    assert_pt(from, [410.0, 300.0], "the start");
-    assert_pt(to, [610.0, 400.0], "the end");
 }

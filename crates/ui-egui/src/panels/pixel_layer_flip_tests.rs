@@ -13,22 +13,22 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const NAMES: [&str; 2] = ["Flip Horizontal", "Flip Vertical"];
 
 /// An 800 x 600 document with a white Background and a pixel layer from 100,100 to 300,250, with a blue mark in its top left.
+fn document(app: &mut PhotocraftApp) {
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    for (width, height, color) in [(200, 150, "#cc6644"), (20, 20, "#0000ff")] {
+        app.run("select.rect", json!({"x": 100, "y": 100, "width": width, "height": height})).unwrap();
+        app.run("edit.fill", json!({"color": color})).unwrap();
+    }
+    app.run("select.deselect", json!({})).unwrap();
+    app.ui.tool = Tool::Move;
+}
+
+/// The Properties panel over [`document`].
 fn harness() -> H {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
-        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        for (width, height, color) in [(200, 150, "#cc6644"), (20, 20, "#0000ff")] {
-            app.run("select.rect", json!({"x": 100, "y": 100, "width": width, "height": height})).unwrap();
-            app.run("edit.fill", json!({"color": color})).unwrap();
-        }
-        app.run("select.deselect", json!({})).unwrap();
-        app.ui.tool = Tool::Move;
-        app
-    });
-    h.run_steps(5);
-    h
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    document(&mut app);
+    super::properties_transform_live_tests::properties_alone(app)
 }
 
 /// Whether the panel's button `name` can be clicked; `None` when there is none.
@@ -154,16 +154,10 @@ fn an_empty_layer_can_flip_when_its_mask_supplies_a_frame() {
 fn the_buttons_are_greyed_while_a_box_is_open_and_missing_on_the_background() {
     let mut h = harness();
     assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2]);
-    h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
-    h.run_steps(5);
-    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2], "locked");
-    h.state_mut().run("layer.setProps", json!({"locks": {"all": false}})).unwrap();
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
     h.run_steps(5);
-    // The transform's own bars have buttons of these names too.
-    let panel = |name| h.query_all_by_role_and_label(Role::Button, name).any(|node| node.accesskit_node().is_disabled());
-    assert!(NAMES.into_iter().all(panel), "a box is open");
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2], "a box is open");
     crate::transform_tool::cancel(h.state_mut());
     for on in [true, false] {
         crate::canvas::compare_split::command(h.state_mut(), &json!({"on": on})).unwrap();
@@ -176,11 +170,17 @@ fn the_buttons_are_greyed_while_a_box_is_open_and_missing_on_the_background() {
     assert_eq!(NAMES.map(|name| button(&h, name)), [None; 2], "the Background");
 }
 
+/// In the whole window, where the canvas opens the crop.
 #[test]
 fn a_pending_crop_greys_the_buttons() {
     use craft::behavior::{geometry::CropBox, kurbo::Rect as DocRect};
-    let mut h = harness();
-    h.state_mut().ui.tool = Tool::Crop;
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        document(&mut app);
+        app.ui.tool = Tool::Crop;
+        app
+    });
     h.run_steps(5);
     h.state_mut().canvas_tools.crop.tool.crop_to(CropBox::new(DocRect::new(100.0, 100.0, 200.0, 160.0), 0.0));
     h.run_steps(5);

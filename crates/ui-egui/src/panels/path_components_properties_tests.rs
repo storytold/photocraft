@@ -77,19 +77,6 @@ fn steps(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
 
-#[test]
-fn without_a_selected_component_transform_shows_the_active_layer() {
-    let h = harness();
-    assert_eq!((field(&h, "Width"), field(&h, "Height"), field(&h, "X position"), field(&h, "Y position")), (200.0, 150.0, 100.0, 100.0));
-}
-
-#[test]
-fn a_selected_component_shows_its_box() {
-    let mut h = harness();
-    click(&mut h, [100.0, 400.0]);
-    assert_eq!((field(&h, "Width"), field(&h, "Height"), field(&h, "X position"), field(&h, "Y position")), (200.0, 200.0, 100.0, 300.0), "the square's box");
-}
-
 /// #25385: a pixel layer beside a type layer shows No Properties, but a selected component of the saved path keeps its box.
 #[test]
 fn a_selected_component_shows_its_box_on_a_no_properties_selection() {
@@ -109,9 +96,12 @@ fn a_selected_component_shows_its_box_on_a_no_properties_selection() {
 }
 
 #[test]
-fn editing_the_fields_moves_or_scales_only_the_selected_component_in_one_step() {
+fn a_selected_component_shows_its_box_and_the_fields_move_or_scale_only_it_in_one_step() {
     let mut h = harness();
+    let shown = |h: &H| ["Width", "Height", "X position", "Y position"].map(|label| field(h, label));
+    assert_eq!(shown(&h), [200.0, 150.0, 100.0, 100.0], "the active layer with no component selected");
     click(&mut h, [100.0, 400.0]);
+    assert_eq!(shown(&h), [200.0, 200.0, 100.0, 300.0], "the square's box");
     let (before_path, before_steps) = (saved(&h), steps(&h));
     let layer = h.state().session.active().unwrap().active_layer;
     type_into(&mut h, "X position", "150");
@@ -122,23 +112,18 @@ fn editing_the_fields_moves_or_scales_only_the_selected_component_in_one_step() 
     assert_eq!(h.state().session.active().unwrap().active_layer, layer, "the active layer stays");
     h.state_mut().ui.properties_linked = false;
     type_into(&mut h, "Width", "100");
+    assert_eq!(steps(&h), before_steps + 2, "one more step");
     let scaled = saved(&h);
     let xs: Vec<f64> = scaled.subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
     assert_eq!((xs.iter().copied().fold(f64::MAX, f64::min), xs.iter().copied().fold(f64::MIN, f64::max)), (150.0, 250.0), "W 100 from X 150");
     assert_eq!(scaled.subpaths[1], before_path.subpaths[1], "the triangle stays");
     assert_eq!((field(&h, "Width"), field(&h, "X position")), (100.0, 150.0), "the fields show the new box");
-}
 
-#[test]
-fn a_typed_width_of_zero_keeps_at_least_one_pixel() {
-    let mut h = harness();
-    click(&mut h, [100.0, 400.0]);
-    h.state_mut().ui.properties_linked = false;
     type_into(&mut h, "Width", "0");
     let xs: Vec<f64> = saved(&h).subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
     let span = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
-    assert!(span >= 1.0, "the square keeps a width: {span}");
-    assert!(field(&h, "Width") >= 1.0, "the field shows the kept width");
+    assert!((1.0..100.0).contains(&span), "a typed 0 narrows the square and keeps it a width: {span}");
+    assert!((field(&h, "Width") - span).abs() < 0.1, "the field shows the kept width");
 }
 
 /// A pixel layer whose vector mask is the square and the triangle, the mask targeted, with Path Selection.

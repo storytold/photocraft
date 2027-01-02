@@ -49,46 +49,43 @@ fn open(h: &H, name: &str) -> bool {
 
 fn toggle(h: &mut H, name: &str) {
     let header = h.query_all_by_role_and_label(Role::Button, name).find(|n| n.accesskit_node().data().is_expanded().is_some());
-    header.unwrap_or_else(|| panic!("no section {name}")).click();
-    h.run_steps(12);
+    header.unwrap_or_else(|| panic!("no section {name}")).click_accesskit();
+    h.run_steps(3);
 }
 
 #[test]
 fn a_section_closed_on_one_type_layer_is_closed_on_the_others() {
     let (mut h, [_, a, b]) = harness();
-    for name in SECTIONS {
-        assert!(open(&h, name), "{name} starts open");
+    let states = |h: &H| SECTIONS.map(|name| open(h, name));
+    assert_eq!(states(&h), [true; 5], "all start open");
+    // Each closes on the layer shown, and the other layer shows it closed, alone with those before it.
+    for (at, (name, other)) in SECTIONS.into_iter().zip([a, b, a, b, a]).enumerate() {
+        let expected = std::array::from_fn(|i| i > at);
         toggle(&mut h, name);
-        assert!(!open(&h, name), "{name}");
-        select(&mut h, a);
-        assert!(!open(&h, name), "{name} on the other layer");
-        for other in SECTIONS.iter().filter(|other| **other != name) {
-            assert!(open(&h, other), "{other} is its own section, not {name}");
-        }
-        toggle(&mut h, name);
-        select(&mut h, b);
-        assert!(open(&h, name), "{name} opened there is open here");
+        assert_eq!(states(&h), expected, "{name} closes alone");
+        select(&mut h, other);
+        assert_eq!(states(&h), expected, "{name} on the other layer");
     }
+    for name in SECTIONS {
+        toggle(&mut h, name);
+    }
+    select(&mut h, b);
+    assert_eq!(states(&h), [true; 5], "opened there, open here");
 }
 
+/// Another document's type layers share the state; another layer kind keeps its own Quick Actions (not measured, so as
+/// before).
 #[test]
-fn a_second_document_shares_the_state() {
-    let (mut h, _) = harness();
+fn a_second_document_shares_the_state_and_a_pixel_layer_does_not() {
+    let (mut h, [pixel, ..]) = harness();
     toggle(&mut h, "Paragraph");
     toggle(&mut h, "Quick Actions");
+    select(&mut h, pixel);
+    assert!(open(&h, "Quick Actions"), "a pixel layer");
     document(h.state_mut());
     h.state_mut().sync_views();
     h.run_steps(6);
     assert_eq!(SECTIONS.map(|name| open(&h, name)), [true, false, true, true, false]);
-}
-
-/// Not measured, so as before: another layer kind keeps its own Quick Actions.
-#[test]
-fn a_pixel_layer_keeps_its_own_quick_actions() {
-    let (mut h, [pixel, ..]) = harness();
-    toggle(&mut h, "Quick Actions");
-    select(&mut h, pixel);
-    assert!(open(&h, "Quick Actions"));
 }
 
 fn size_field(h: &H) -> egui_kittest::Node<'_> {

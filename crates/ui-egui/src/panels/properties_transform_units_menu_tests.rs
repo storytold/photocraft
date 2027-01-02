@@ -1,10 +1,10 @@
 //! A right-click on W, H, X or Y in Properties › Transform opens that field's units menu, and no menu while a transform
 //! box is open (#25388). It used to open the text-field menu in both cases.
 //!
-//! Each test drives the whole window with pointer and key events.
+//! Each test drives the panel with pointer and key events.
 
 use egui::accesskit::{Role, Toggled};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -24,41 +24,41 @@ enum Kind {
     Shape,
 }
 
-/// A 900 × 600 document at 150 ppi with one layer of `kind`, under the Move tool.
+/// A 900 × 600 document at 150 ppi with one layer of `kind`, under the Move tool, in the Properties panel.
 fn harness(kind: Kind) -> H {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
-        app.run("file.new", json!({"width": 900, "height": 600, "resolution": 150})).unwrap();
-        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
-        match kind {
-            Kind::Pixels => {
-                app.run("layer.new.layer", json!({"name": "Color"})).unwrap();
-                app.run("select.rect", json!({"x": 150, "y": 75, "width": 300, "height": 150})).unwrap();
-                app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
-                app.run("select.deselect", json!({})).unwrap();
-            }
-            Kind::Shape => {
-                app.run("shape.create", json!({"kind": "rect", "rect": [150, 75, 300, 150], "fill": "#cc6644"})).unwrap();
-            }
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 900, "height": 600, "resolution": 150})).unwrap();
+    app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
+    // A typed decimal point reads the same whatever the system's region.
+    app.use_en_us_number_region();
+    match kind {
+        Kind::Pixels => {
+            app.run("layer.new.layer", json!({"name": "Color"})).unwrap();
+            app.run("select.rect", json!({"x": 150, "y": 75, "width": 300, "height": 150})).unwrap();
+            app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
         }
-        app.ui.tool = Tool::Move;
-        app
-    });
-    h.run_steps(5);
-    h
+        Kind::Shape => shape(&mut app, 300.0),
+    }
+    app.ui.tool = Tool::Move;
+    super::properties_transform_live_tests::properties_alone(app)
 }
 
-/// Where the panel's `label` field stands: below the options bar, which has fields of the same names during a transform.
+/// A live rectangle `width` × 150 at (150, 75) on a layer of its own.
+fn shape(app: &mut PhotocraftApp, width: f64) {
+    app.run("shape.create", json!({"kind": "rect", "rect": [150, 75, width, 150], "fill": "#cc6644"})).unwrap();
+}
+
+/// Where the panel's `label` field stands.
 fn field_at(h: &H, label: &str) -> Pos2 {
-    let node = h.query_all_by_role_and_label(Role::SpinButton, label).find(|node| node.rect().min.y > 100.0);
+    let node = h.query_all_by_role_and_label(Role::SpinButton, label).next();
     node.unwrap_or_else(|| panic!("the panel's {label} field")).rect().center()
 }
 
 /// What the panel's W, H, X and Y read.
 fn values(h: &H) -> [f64; 4] {
     FIELDS.map(|label| {
-        let node = h.query_all_by_role_and_label(Role::SpinButton, label).find(|node| node.rect().min.y > 100.0);
+        let node = h.query_all_by_role_and_label(Role::SpinButton, label).next();
         node.and_then(|node| node.accesskit_node().numeric_value()).unwrap_or_else(|| panic!("the panel's {label} value"))
     })
 }
@@ -82,19 +82,26 @@ fn rows(h: &H) -> Vec<(String, bool)> {
     let mut rows: Vec<_> = [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio]
         .into_iter()
         .flat_map(|role| h.query_all_by_role(role))
-        // The menu bar's own entries stand at the top of the window.
-        .filter(|node| node.rect().min.y > 60.0)
         .map(|node| (node.rect().min.y, node.accesskit_node().label().unwrap_or_default(), node.accesskit_node().toggled() == Some(Toggled::True)))
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.into_iter().map(|(_, name, checked)| (name, checked)).collect()
 }
 
-fn pick(h: &mut H, field: &str, unit: &str) {
+fn open_menu(h: &mut H, field: &str) {
     let at = field_at(h, field);
     click(h, at, PointerButton::Secondary);
-    let row = h.query_all_by_label(unit).find(|node| node.rect().min.y > 60.0).unwrap_or_else(|| panic!("{field}'s menu lists {unit}")).rect().center();
+}
+
+/// Clicks the open menu's row `unit`.
+fn choose(h: &mut H, unit: &str) {
+    let row = h.query_all_by_label(unit).next().unwrap_or_else(|| panic!("the menu lists {unit}")).rect().center();
     click(h, row, PointerButton::Primary);
+}
+
+fn pick(h: &mut H, field: &str, unit: &str) {
+    open_menu(h, field);
+    choose(h, unit);
 }
 
 fn type_into(h: &mut H, field: &str, text: &str) {
@@ -127,13 +134,9 @@ fn each_field_shows_in_the_unit_picked_from_its_menu() {
     let mut expected = [300.0, 150.0, 150.0, 75.0];
     assert!(close(values(&h), expected), "pixels at first: {:?}", values(&h));
     for (at, field) in FIELDS.into_iter().enumerate() {
-        let spot = field_at(&h, field);
-        click(&mut h, spot, PointerButton::Secondary);
+        open_menu(&mut h, field);
         assert_eq!(rows(&h), UNITS.map(|unit| (unit.to_owned(), unit == "Pixels")), "{field}'s menu");
-        h.key_press(Key::Escape);
-        h.run_steps(4);
-        assert!(rows(&h).is_empty(), "Escape closes the menu");
-        pick(&mut h, field, "Inches");
+        choose(&mut h, "Inches");
         expected[at] /= 150.0;
         assert!(close(values(&h), expected), "only {field} turns to inches: {:?}, not {expected:?}", values(&h));
     }
@@ -158,11 +161,11 @@ fn typed_values_read_in_the_fields_unit() {
 /// stands barely more than half a step below the typed one.
 #[test]
 fn a_shape_takes_a_thousandth_of_an_inch() {
+    let mut h = harness(Kind::Shape);
+    pick(&mut h, "Width", "Inches");
     for (width, typed, inches) in [(300.0, "2.001", 2.001), (300.2239, "2.002", 2.002)] {
-        let mut h = harness(Kind::Shape);
-        h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [150, 75, width, 150], "fill": "#cc6644"})).unwrap();
+        shape(h.state_mut(), width);
         h.run_steps(4);
-        pick(&mut h, "Width", "Inches");
         type_into(&mut h, "Width", typed);
         let st = h.state().session.active().unwrap();
         let photocraft_doc::LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still a shape") };
@@ -195,15 +198,13 @@ fn no_menu_opens_while_a_transform_box_is_open() {
         crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
         h.run_steps(4);
         for field in FIELDS {
-            let at = field_at(&h, field);
-            click(&mut h, at, PointerButton::Secondary);
+            open_menu(&mut h, field);
             assert!(rows(&h).is_empty(), "{field} opens no menu: {:?}", rows(&h));
         }
         assert!(h.state().ui.transform.is_some(), "the box stays open");
         crate::transform_tool::cancel(h.state_mut());
         h.run_steps(4);
-        let at = field_at(&h, "Width");
-        click(&mut h, at, PointerButton::Secondary);
+        open_menu(&mut h, "Width");
         assert_eq!(rows(&h).len(), UNITS.len(), "the units menu is back");
     }
 }

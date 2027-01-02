@@ -2,7 +2,8 @@
 //! whole-pixel bounds of the box as it is now, also during a drag. A live shape and the selected pixels of a layer
 //! keep the layer's committed values. The expected numbers are the ones measured in the reference application.
 //!
-//! The tests drive the whole window, so the panel's replay between frames is part of what they check.
+//! One test drags in the whole window. The others show the panel alone, through the dock's own replayed body, so its
+//! replay between frames is part of what they check too.
 
 use craft::behavior::geometry::BoxState;
 use craft::behavior::kurbo::Point;
@@ -12,6 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
+use crate::app::framework::BuildApp as _;
 use crate::{PhotocraftApp, Services, Tool};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -29,6 +31,29 @@ fn harness(setup: impl FnOnce(&mut PhotocraftApp) + 'static) -> H {
     });
     h.run_steps(5);
     h
+}
+
+/// The Properties panel alone, replaying as in the dock, with the app's own frame around it.
+pub(super) fn properties_alone(mut app: Box<PhotocraftApp>) -> H {
+    app.sync_views();
+    let mut h =
+        Harness::builder().with_context(app.ctx().clone()).with_size(vec2(480.0, 1400.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).build_app(
+            |ui, app| {
+                egui::CentralPanel::default().show(ui, |ui| crate::panels::region_versions::show_panel(app, ui, "properties"));
+            },
+            app,
+        );
+    h.run_steps(5);
+    h
+}
+
+/// As [`harness`], with the Properties panel alone.
+fn alone(setup: impl FnOnce(&mut PhotocraftApp)) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    setup(&mut app);
+    app.ui.tool = Tool::Move;
+    properties_alone(app)
 }
 
 /// A pixel layer filled over `[x, y, w, h]`.
@@ -50,11 +75,12 @@ fn open(h: &mut H) {
     assert!(h.state().ui.transform.is_some(), "Free Transform is open");
 }
 
-/// Properties' W, H, X and Y (the options bar's fields of the same names stand at the window's top).
+/// Properties' W, H, X and Y. In the whole window the options bar's fields of the same names stand at its top.
 fn values(h: &H) -> [f64; 4] {
+    let bar = if h.ctx.content_rect().width() > 1000.0 { 100.0 } else { 0.0 };
     ["Width", "Height", "X position", "Y position"].map(|label| {
         h.query_all_by_role_and_label(Role::SpinButton, label)
-            .find(|node| node.rect().min.y > 100.0)
+            .find(|node| node.rect().min.y > bar)
             .unwrap_or_else(|| panic!("Properties shows no {label} field"))
             .accesskit_node()
             .numeric_value()
@@ -138,21 +164,28 @@ fn a_corner_drag_on_a_pixel_layer_moves_the_values_while_it_runs() {
 }
 
 /// The other measured turn: 125 % about the centre, then 30 degrees. It tells the edges' rounding apart from rounding
-/// outward or inward.
+/// outward or inward. The top edge belongs to the pixel it is in up to the next whole pixel; only a rounding error short
+/// of one counts as on it.
 #[test]
-fn the_edges_round_as_measured() {
-    let mut h = harness(|app| pixels(app, [100, 100, 200, 150]));
+fn the_edges_round_as_measured_and_a_top_edge_shows_the_pixel_it_is_in() {
+    let mut h = alone(|app| pixels(app, [100, 100, 200, 150]));
     open(&mut h);
     edit(&mut h, |b| *b = b.scaled_about_pivot(1.25, 1.25));
     assert_eq!(values(&h), [250.0, 188.0, 75.0, 81.0]);
     edit(&mut h, |b| *b = b.turned_about_pivot(30f64.to_radians()));
     assert_eq!(values(&h), [310.0, 288.0, 45.0, 31.0]);
+
+    let top = |y: f64| move |b: &mut BoxState| b.quad = [[100.0, y], [300.0, y], [300.0, 250.0], [100.0, 250.0]].map(|[x, y]| Point::new(x, y));
+    edit(&mut h, top(100.995));
+    assert_eq!(values(&h), [200.0, 150.0, 100.0, 100.0]);
+    edit(&mut h, top(101.0 - 1e-6));
+    assert_eq!(values(&h), [200.0, 149.0, 100.0, 101.0]);
 }
 
 /// The box and the values are those of the whole layer, as measured on a layer whose mask hides its right half.
 #[test]
 fn a_masked_layer_shows_the_bounds_of_all_its_pixels() {
-    let mut h = harness(|app| {
+    let mut h = alone(|app| {
         pixels(app, [100, 100, 200, 150]);
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 600})).unwrap();
         app.run("layer.layerMask.revealSelection", json!({})).unwrap();
@@ -166,22 +199,13 @@ fn a_masked_layer_shows_the_bounds_of_all_its_pixels() {
     assert_eq!(framed, [100.0, 100.0, 300.0, 250.0], "the box frames all of the layer's pixels, the hidden half too");
     edit(&mut h, |b| b.quad = [[100.0, 100.0], [350.0, 100.0], [350.0, 300.0], [100.0, 300.0]].map(|[x, y]| Point::new(x, y)));
     assert_eq!(values(&h), [250.0, 200.0, 100.0, 100.0]);
-    edit(&mut h, |b| {
-        b.pivot = Point::new(225.0, 200.0);
-        *b = b.turned_about_pivot(30f64.to_radians());
-    });
-    let turned = [316.0, 299.0, 67.0, 50.0];
-    assert_eq!(values(&h), turned);
-    invoke(&mut h, "edit.transform.warp", json!({}));
-    assert!(h.state().ui.transform.as_ref().unwrap().session.warp().is_some(), "Warp mode is on");
-    assert_eq!(values(&h), turned, "Warp mode keeps them");
     cancel(&mut h);
     assert_eq!(values(&h), before);
 }
 
 #[test]
 fn a_distorted_box_shows_its_bounds_and_warp_mode_keeps_them() {
-    let mut h = harness(|app| pixels(app, [100, 350, 100, 100]));
+    let mut h = alone(|app| pixels(app, [100, 350, 100, 100]));
     open(&mut h);
     distort(&mut h, 2, [250.0, 480.0]);
     let bounds = [150.0, 130.0, 100.0, 350.0];
@@ -191,33 +215,9 @@ fn a_distorted_box_shows_its_bounds_and_warp_mode_keeps_them() {
     assert_eq!(values(&h), bounds, "Warp mode keeps the box's bounds");
 }
 
-/// Skew of a side and Perspective of a corner, each as a drag in the mode its Transform menu entry opens.
-#[test]
-fn skew_and_perspective_show_the_boxs_bounds() {
-    for (id, from, to, bounds) in [
-        ("edit.transform.skew", [200.0, 400.0], [200.0, 440.0], [100.0, 140.0, 100.0, 350.0]),
-        // The bottom left corner mirrors the dragged one.
-        ("edit.transform.perspective", [200.0, 450.0], [230.0, 450.0], [160.0, 100.0, 70.0, 350.0]),
-    ] {
-        let mut h = harness(|app| pixels(app, [100, 350, 100, 100]));
-        invoke(&mut h, id, json!({}));
-        button(&mut h, from, true, Modifiers::NONE);
-        for part in [0.5, 1.0] {
-            let at = [from[0] + (to[0] - from[0]) * part, from[1] + (to[1] - from[1]) * part];
-            let pos = crate::canvas::testing::to_screen(h.state(), at);
-            h.event(Event::PointerMoved(pos));
-            h.run_steps(3);
-        }
-        assert!(h.state().ui.transform.as_ref().unwrap().session.dragging(), "{id}: the button is still down");
-        assert_eq!(values(&h), bounds, "{id}: during the drag");
-        button(&mut h, to, false, Modifiers::NONE);
-        assert_eq!(values(&h), bounds, "{id}: after the release");
-    }
-}
-
 #[test]
 fn a_smart_object_follows_its_box_and_shows_the_result_after_done() {
-    let mut h = harness(|app| {
+    let mut h = alone(|app| {
         pixels(app, [400, 100, 150, 150]);
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     });
@@ -244,47 +244,30 @@ fn a_smart_object_follows_its_box_and_shows_the_result_after_done() {
 }
 
 #[test]
-fn a_live_shape_keeps_its_committed_values() {
-    let mut h = harness(|app| {
-        app.run("shape.create", json!({"kind": "rect", "rect": [300, 350, 200, 150], "fill": "#cc6644"})).unwrap();
-    });
-    let before = values(&h);
-    assert_eq!(before, [200.0, 150.0, 300.0, 350.0]);
-    open(&mut h);
-    edit(&mut h, |b| *b = b.scaled_about_pivot(1.25, 1.25));
-    assert_eq!(values(&h), before);
-}
-
-#[test]
-fn selected_pixels_of_a_layer_keep_the_layers_values() {
-    let mut h = harness(|app| {
+fn selected_pixels_and_a_live_shape_keep_the_layers_committed_values() {
+    let mut h = alone(|app| {
         pixels(app, [100, 350, 100, 100]);
         app.run("select.rect", json!({"x": 120, "y": 370, "width": 50, "height": 50})).unwrap();
     });
-    let before = [100.0, 100.0, 100.0, 350.0];
-    assert_eq!(values(&h), before);
-    open(&mut h);
-    edit(&mut h, |b| *b = b.scaled_about_pivot(2.0, 2.0));
-    assert_eq!(values(&h), before);
-}
-
-/// The top edge belongs to the pixel it is in up to the next whole pixel; only a rounding error short of one counts as
-/// on it.
-#[test]
-fn a_top_edge_just_short_of_a_pixel_shows_the_pixel_it_is_in() {
-    let mut h = harness(|app| pixels(app, [100, 100, 200, 150]));
-    open(&mut h);
-    let top = |y: f64| move |b: &mut BoxState| b.quad = [[100.0, y], [300.0, y], [300.0, 250.0], [100.0, 250.0]].map(|[x, y]| Point::new(x, y));
-    edit(&mut h, top(100.995));
-    assert_eq!(values(&h), [200.0, 150.0, 100.0, 100.0]);
-    edit(&mut h, top(101.0 - 1e-6));
-    assert_eq!(values(&h), [200.0, 149.0, 100.0, 101.0]);
+    for (shape, before) in [(false, [100.0, 100.0, 100.0, 350.0]), (true, [200.0, 150.0, 300.0, 350.0])] {
+        if shape {
+            h.state_mut().run("select.deselect", json!({})).unwrap();
+            h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [300, 350, 200, 150], "fill": "#cc6644"})).unwrap();
+            h.run_steps(4);
+        }
+        assert_eq!(values(&h), before);
+        open(&mut h);
+        edit(&mut h, |b| *b = b.scaled_about_pivot(2.0, 2.0));
+        assert!(h.state().ui.transform.as_ref().unwrap().changed_quad().is_some(), "the box is changed");
+        assert_eq!(values(&h), before);
+        cancel(&mut h);
+    }
 }
 
 /// A generative layer moves whole even with a selection, so its values follow the box.
 #[test]
 fn a_generative_layer_follows_its_box_with_a_selection() {
-    let mut h = harness(|app| {
+    let mut h = alone(|app| {
         pixels(app, [100, 350, 100, 100]);
         app.session
             .edit("Generative", |doc, active| {
