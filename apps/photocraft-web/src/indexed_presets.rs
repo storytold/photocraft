@@ -285,7 +285,7 @@ async fn load_libraries(bridge: &Bridge, mut records: Vec<(String, Blob)>, unrea
     let deadline = js_sys::Date::now() + TIMEOUT_MS;
     let mut failure = None;
     for name in unreadable {
-        if let Err(error) = bridge.load(&name, Vec::new()) {
+        if let Err(error) = bridge.load_placeholder(&name) {
             failure.get_or_insert(error);
         }
     }
@@ -305,7 +305,7 @@ async fn load_libraries(bridge: &Bridge, mut records: Vec<(String, Blob)>, unrea
         if let Err(error) = loaded.await {
             left += 1;
             failure.get_or_insert(error);
-            bridge.load(&name, Vec::new()).ok();
+            bridge.load_placeholder(&name).ok();
         }
     }
     if let Some(error) = failure {

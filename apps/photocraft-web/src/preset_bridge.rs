@@ -126,6 +126,8 @@ struct State {
     bytes: u64,
     /// The bytes of the files of libraries among `bytes`.
     library_bytes: u64,
+    /// Library files that are stored in the browser but stand in `files` as empty placeholders: the start-up read left them out.
+    not_loaded: BTreeSet<String>,
     dirty: BTreeSet<String>,
     writing: bool,
     unavailable: bool,
@@ -221,6 +223,17 @@ impl Bridge {
         }
         s.files.insert(name.to_string(), Arc::from(bytes));
         s.bytes = size;
+        // New bytes replace the placeholder, whatever they are.
+        s.not_loaded.remove(name);
+        Ok(())
+    }
+
+    /// Lists a library file as empty that is stored in the browser but was not read this session. The engine does not remove
+    /// it, and says it could not be loaded.
+    pub fn load_placeholder(&self, name: &str) -> Result<(), String> {
+        let mut s = self.state();
+        Self::insert(&mut s, name, &[])?;
+        s.not_loaded.insert(name.to_string());
         Ok(())
     }
 
@@ -380,6 +393,10 @@ impl Bridge {
 }
 
 impl PresetBackend for Bridge {
+    fn not_loaded(&self, name: &str) -> bool {
+        self.state().not_loaded.contains(name)
+    }
+
     fn list(&self) -> Result<Vec<(String, u64)>, String> {
         Ok(self.state().files.iter().map(|(k, b)| (k.clone(), b.len() as u64)).collect())
     }
@@ -446,6 +463,7 @@ impl PresetBackend for Bridge {
             s.rejected.insert(name.to_string(), e.clone());
             return Err(e);
         }
+        s.not_loaded.remove(name);
         if let Some(bytes) = s.files.remove(name) {
             s.bytes = s.bytes.saturating_sub(bytes.len() as u64);
             if is_library_record(name) {
@@ -751,6 +769,23 @@ mod tests {
         assert!(b.has_room("index.json", 1).is_ok());
         // Replacing a file counts its old size out.
         assert!(b.has_room(first, preset_store::MAX_LIBRARY_RECORD_BYTES).is_ok());
+    }
+
+    /// A file left out of the start-up read is listed empty and known as not loaded, until bytes replace it or it goes.
+    #[test]
+    fn a_library_file_that_was_left_out_is_known_as_not_loaded() {
+        let b = Bridge::default();
+        let (first, second) = ("libraries/0123456789abcdef.0123456789abcdef.pcraft", "libraries/0123456789abcdef.fedcba9876543210.pcraft");
+        for name in [first, second] {
+            b.load_placeholder(name).unwrap();
+            assert!(b.not_loaded(name));
+            assert_eq!(b.read(name, 10).unwrap(), Vec::<u8>::new());
+        }
+        assert!(!b.not_loaded("libraries/fedcba9876543210.json"), "a file that is not there is not a placeholder");
+        b.write(first, b"layers").unwrap();
+        assert!(!b.not_loaded(first));
+        b.remove(second).unwrap();
+        assert!(!b.not_loaded(second));
     }
 
     #[test]

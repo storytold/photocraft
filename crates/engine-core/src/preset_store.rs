@@ -155,6 +155,11 @@ pub trait PresetBackend: Send {
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String>;
     /// Delete a file; deleting a missing file succeeds.
     fn remove(&self, name: &str) -> Result<(), String>;
+    /// Whether the file is stored but was left out of what this session read (the browser's store: too slow, too large). It
+    /// is listed as an empty file, and deleting it would delete what is stored.
+    fn not_loaded(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// Store file names are generated (`[A-Za-z0-9 _.-]`, optionally under `tips/` or `libraries/`); anything else

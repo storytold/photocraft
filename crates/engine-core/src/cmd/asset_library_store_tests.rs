@@ -464,6 +464,56 @@ fn an_item_that_was_removed_in_part_can_be_removed_again() {
     assert_eq!(files.list().unwrap().iter().filter(|(name, _)| name.contains(&item)).count(), 0);
 }
 
+/// Files where the documents are listed empty because this run did not read them (the web app's store, when the read of it ran
+/// out of time): they are still stored, and what is removed here is removed there.
+struct Unloaded {
+    files: MemBackend,
+    removed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl PresetBackend for Unloaded {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.files.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.files.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.files.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.removed.lock().unwrap().push(name.to_string());
+        self.files.remove(name)
+    }
+    fn not_loaded(&self, name: &str) -> bool {
+        name.ends_with(".pcraft")
+    }
+}
+
+/// A document that was only not read is not a broken one: it says so, and removing the item would delete it from the store.
+#[test]
+fn an_item_whose_document_was_not_loaded_says_so_and_is_not_removed() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    picture(&mut s);
+    let text = layer(&s, "Hello");
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+    let document = format!("{LIBRARIES_DIR}/{library}.{item}.pcraft");
+    files.write(&document, b"").unwrap();
+    let removed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(Unloaded { files: files.clone(), removed: removed.clone() })));
+    let problems = run(&mut s, "library.get", json!({"library": library}))["problems"].clone();
+    let problem = problems[0].as_str().unwrap();
+    assert!(problems.as_array().unwrap().len() == 1 && problem.contains("could not be loaded this time") && !problem.contains("missing"), "{problems}");
+    let error = s.execute("library.removeItem", json!({"library": library, "item": item})).unwrap_err().to_string();
+    assert!(error.contains("not loaded"), "{error}");
+    assert!(graphic_document(&s, &library, &item).unwrap_err().to_string().contains("could not be loaded this time"));
+    assert!(removed.lock().unwrap().is_empty(), "nothing was removed: {:?}", removed.lock().unwrap());
+    assert!(files.list().unwrap().iter().any(|(name, _)| *name == document));
+}
+
 /// The program ended between marking the library and removing its files.
 #[test]
 fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
