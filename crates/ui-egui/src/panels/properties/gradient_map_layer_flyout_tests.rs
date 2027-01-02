@@ -223,6 +223,28 @@ fn reset_is_offered_for_the_mode_default_when_reset_would_restore_the_foreground
     assert!(!state(&app, &reset()).is_enabled(), "greyed after the reset");
 }
 
+#[test]
+fn automation_refuses_reset_gradient_map_while_comparing_with_the_original() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut app, _, gm) = app();
+    app.run("layer.layerMask.delete", json!({"layer": gm.0})).unwrap();
+    app.ui.tool = crate::Tool::Hand;
+    let mut h = app_harness(app);
+    let ctx = h.ctx.clone();
+    // Edited after the panel recorded the layer's opening settings, so Reset has something to do.
+    h.state_mut().run("layer.setAdjustment", json!({"layer": gm.0, "reverse": true})).unwrap();
+    h.run_steps(4);
+    let edited = gradient_map(h.state(), gm);
+    assert!(state(h.state(), &reset()).is_enabled(), "Reset Gradient Map is enabled after the edit");
+    crate::menus::invoke(h.state_mut(), &ctx, crate::canvas::compare_split::COMMAND, json!({})).unwrap();
+    h.run_steps(4);
+    assert!(crate::canvas::compare_split::on(h.state()), "the comparison is on");
+
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, &reset().id, json!({}));
+    assert!(reply.as_ref().is_err_and(|why| why.contains("compare with the original")), "the reply refuses with the comparison's reason: {reply:?}");
+    assert_eq!(gradient_map(h.state(), gm), edited, "the layer is not reset");
+}
+
 /// Opens the Properties panel menu by keyboard (focus on Panel Menu button + Enter) and returns
 /// `(label, disabled, toggled)` for each menu item top to bottom.
 fn open_menu_by_keyboard(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, bool, Option<bool>)> {

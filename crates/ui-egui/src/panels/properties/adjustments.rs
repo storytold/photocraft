@@ -325,10 +325,21 @@ fn reset_values(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> Optio
 }
 
 /// Why the menu's `command` cannot run now, for a caller that has no disabled row to show (automation): Auto-Select
-/// Parameter while the panel shows a Gradient Map layer, whose behaviour is not yet available.
+/// Parameter while the panel shows a Gradient Map layer, whose behaviour is not yet available, and Reset Gradient Map
+/// while the comparison with the original holds back the `layer.setAdjustment` it runs.
 pub(crate) fn refusal(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
-    (PropertiesCommand::from_ref(command) == Some(PropertiesCommand::AutoSelectParameter) && gradient_map_layer(app).is_some())
-        .then(|| tl!("Auto-Select Parameter is not yet available for Gradient Map layers.").to_string())
+    match PropertiesCommand::from_ref(command)? {
+        PropertiesCommand::AutoSelectParameter if gradient_map_layer(app).is_some() => {
+            Some(tl!("Auto-Select Parameter is not yet available for Gradient Map layers.").to_string())
+        }
+        PropertiesCommand::ResetGradientMap
+            if gradient_map_layer(app).is_some_and(|(id, current)| gradient_map_changed(app, id, current))
+                && crate::canvas::compare_split::blocks(app, SET_ADJUSTMENT) =>
+        {
+            Some(crate::canvas::compare_split::refusal())
+        }
+        _ => None,
+    }
 }
 
 /// Runs a fired entry of the menu; `false` for another command. Reset runs the engine command when there is a value
