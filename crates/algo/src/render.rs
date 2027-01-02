@@ -9,12 +9,16 @@ use crate::{Ctx, Light, LightKind, TextureChannel};
 
 /// Smooth value noise in [0, 1).
 fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
-    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-    let (tx, ty) = (x - ix as f32, y - iy as f32);
+    // A fine octave can cross i32::MAX. Keep the fractional part separate
+    // and wrap lattice coordinates just like the hash itself.
+    let (u, v) = (x.floor(), y.floor());
+    let (ix, iy) = (u as i64 as i32, v as i64 as i32);
+    let (tx, ty) = (x - u, y - v);
     let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
     let h = |a: i32, b: i32| hash01(a, b, 0, seed);
-    let top = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * sx;
-    let bot = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * sx;
+    let (nx, ny) = (ix.wrapping_add(1), iy.wrapping_add(1));
+    let top = h(ix, iy) + (h(nx, iy) - h(ix, iy)) * sx;
+    let bot = h(ix, ny) + (h(nx, ny) - h(ix, ny)) * sx;
     top + (bot - top) * sy
 }
 
@@ -183,37 +187,56 @@ pub(crate) fn clouds(src: &Image, out: Rect, ctx: &Ctx, seed: u32, difference: b
     res
 }
 
-/// Fibers: vertical fibrous streaks between the foreground and background
-/// colours. Variance sets how quickly the colour varies across fibres (and
-/// how short they are); strength stretches each fibre vertically.
+/// Fibers: a seeded blend of foreground and background. Variance adds
+/// contrast and detail in both directions. Strength mostly narrows the fibres.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fibers(src: &Image, out: Rect, ctx: &Ctx, variance: f32, strength: f32, seed: u32, colours: ([f32; 4], [f32; 4])) -> Vec<f32> {
     let n = src.ch;
     let var = variance.clamp(1.0, 64.0);
     let st = strength.clamp(1.0, 64.0);
     let (fg, bg) = colours;
-    // Horizontal frequency rises with variance; vertical frequency falls with strength.
-    let fx = 0.08 + var / 64.0 * 0.6;
-    let fy = fx / (2.0 + st * 1.5) * (0.5 + var / 32.0);
+    // Continuous curves fitted to the patch statistics in #29837. Below the
+    // default, the texture gets lighter and softer. Above it, the frequency
+    // continues to rise while contrast grows more slowly.
+    let v = var / 16.0;
+    let scale = if v < 1.0 { v.powf(0.42) } else { v };
+    let base = if v < 1.0 { 1.56 * v.sqrt() + 0.56 * v * v } else { 2.12 + 0.15 * (v - 1.0).powf(1.5) };
+    let contrast = base * (1.0 + 0.0025 * (st - 4.0));
+    // Keep the coarsest octave below one lattice step per pixel. Where the
+    // cap would clip, share the headroom out over the whole Strength range
+    // (the same sqrt shape), so Strength keeps raising the frequency at every
+    // Variance. Reduce vertical frequency slightly to offset the contrast gain
+    // at high strength.
+    let fx_low = scale * (0.055 + 0.067);
+    let fx_high = (scale * (0.055 + 0.067 * 8.0)).min(0.875);
+    let fx = fx_low + (fx_high - fx_low) * ((st.sqrt() - 1.0) / 7.0);
+    let fy = 0.077 * scale * (st / 4.0).powf(-0.04) / (1.0 + 0.002 * (st - 4.0));
+    let center = 0.5 + 0.15 * (1.0 - v).max(0.0);
+    // Where an octave steps a whole number of lattice cells per pixel (for
+    // instance Variance 16, Strength 44), samples at the bounds' edge would
+    // sit on lattice points, where smoothstep gives them no blend. A
+    // quarter-cell phase keeps them off those points, but it does not remove
+    // the effect: an octave that steps about one cell per pixel is still
+    // nearly uncorrelated from pixel to pixel, so a small roughness bump
+    // remains at such Strengths on small layers.
+    const PHASE: f32 = 0.25;
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         // Anchored at the bounds' corner, so the fibres move with a smart object.
         let (x, y) = xy(out, i);
-        let (xf, yf) = ((x - ctx.bounds.x0) as f32, (y - ctx.bounds.y0) as f32);
+        let (xf, yf) = ((i64::from(x) - i64::from(ctx.bounds.x0)) as f32, (i64::from(y) - i64::from(ctx.bounds.y0)) as f32);
         let mut sum = 0.0;
         let mut amp = 1.0;
         let mut norm = 0.0;
         let (mut ax, mut ay) = (fx, fy);
         for o in 0..4u32 {
-            sum += value_noise(xf * ax, yf * ay, seed.wrapping_add(o * 977)) * amp;
+            sum += value_noise(xf * ax + PHASE, yf * ay + PHASE, seed.wrapping_add(o * 977)) * amp;
             norm += amp;
             amp *= 0.55;
             ax *= 2.0;
             ay *= 2.0;
         }
-        // Fine per-column grain gives the hairline texture.
-        let grain = value_noise(xf * 0.9, yf * fy * 0.25, seed ^ 0x5bd1) - 0.5;
-        let t = ((sum / norm - 0.5) * (1.6 + var / 40.0) + 0.5 + grain * 0.25).clamp(0.0, 1.0);
+        let t = ((sum / norm - 0.5) * contrast + center).clamp(0.0, 1.0);
         let c = [fg[0] + (bg[0] - fg[0]) * t, fg[1] + (bg[1] - fg[1]) * t, fg[2] + (bg[2] - fg[2]) * t, 1.0];
         set_rgba(ctx, px, c);
     }
