@@ -126,3 +126,43 @@ fn the_command_still_takes_every_parameter_with_every_type() {
         app.run(CMD, params).unwrap_or_else(|e| panic!("{flame_type}: {e}"));
     }
 }
+
+/// `ui.inspect` lists the same fields as greyed as the accessibility tree shows, for every type with Use Custom Color
+/// on and off.
+#[test]
+fn ui_inspect_lists_the_fields_the_accessibility_tree_shows_greyed() {
+    let mut h = harness();
+    let id = open(&mut h);
+    let keys = [
+        ("Length", "length"),
+        ("Randomize Length", "randomizeLength"),
+        ("Angle", "angle"),
+        ("Interval", "interval"),
+        ("Adjust Interval For Loops", "adjustIntervalForLoops"),
+        ("Color", "color"),
+    ];
+    let listed = |h: &H| -> Vec<String> {
+        let inspected = crate::control::inspect(h.state(), &h.ctx);
+        let entry = inspected["dialogs"].as_array().unwrap().iter().find(|d| d["key"] == CMD).expect("the Flame dialog is listed").clone();
+        let mut disabled: Vec<String> =
+            entry["disabled"].as_array().expect("the entry lists its greyed fields").iter().map(|k| k.as_str().unwrap().to_owned()).collect();
+        disabled.sort();
+        disabled
+    };
+    for flame_type in [
+        "oneFlameAlongPath",
+        "multipleFlamesAlongPath",
+        "multipleFlamesOneDirection",
+        "multipleFlamesPathDirections",
+        "multipleFlamesVariousLength",
+        "candleLight",
+    ] {
+        for custom in [false, true] {
+            set(&mut h, id, "flameType", json!(flame_type));
+            set(&mut h, id, "useCustomColor", json!(custom));
+            let mut shown: Vec<String> = keys.iter().filter(|(label, _)| !enabled(&h, label)).map(|(_, key)| (*key).to_owned()).collect();
+            shown.sort();
+            assert_eq!(listed(&h), shown, "{flame_type}, custom colour {custom}");
+        }
+    }
+}

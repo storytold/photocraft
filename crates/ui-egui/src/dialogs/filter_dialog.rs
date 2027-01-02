@@ -975,18 +975,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
         }
     }
-    // Flame: the fields that do nothing for the chosen type are greyed, and keep their values (#30280). One flame along the
-    // path and the candle ignore the length, interval and angle options; several flames along the path ignore Angle. The
-    // swatch is greyed while Use Custom Color is off.
-    if command == "filter.render.flame" {
-        const PLACED: [&str; 4] = ["multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
-        const DIRECTED: [&str; 3] = ["multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
+    // Flame: the fields that do nothing for the chosen type are greyed, and keep their values (#30280).
+    if command == FLAME {
         for param in &mut list {
-            match param.key.as_str() {
-                "length" | "randomizeLength" | "interval" | "adjustIntervalForLoops" => *param = param.clone().enabled_when_in("flameType", PLACED),
-                "angle" => *param = param.clone().enabled_when_in("flameType", DIRECTED),
-                "color" => *param = param.clone().enabled_when("useCustomColor", true),
-                _ => {}
+            if let Some((field, values)) = flame_condition(&param.key) {
+                *param = param.clone().enabled_when_in(field, values);
             }
         }
     }
@@ -1007,6 +1000,38 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     list
+}
+
+const FLAME: &str = "filter.render.flame";
+
+/// The Flame rows that can be greyed (#30280).
+const FLAME_CONDITIONAL: [&str; 6] = ["length", "randomizeLength", "interval", "adjustIntervalForLoops", "angle", "color"];
+
+/// What Flame's row `key` needs to take input: the field and the values it must hold, or `None` for a row that is always
+/// live. One flame along the path and the candle ignore the length, interval and angle options; several flames along the
+/// path ignore Angle; the swatch is greyed while Use Custom Color is off. The dialog's rows and `ui.inspect`
+/// ([`describe_disabled`]) both read this.
+fn flame_condition(key: &str) -> Option<(&'static str, Vec<FieldValue>)> {
+    const PLACED: [&str; 4] = ["multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
+    const DIRECTED: [&str; 3] = ["multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
+    match key {
+        "length" | "randomizeLength" | "interval" | "adjustIntervalForLoops" => Some(("flameType", PLACED.into_iter().map(FieldValue::from).collect())),
+        "angle" => Some(("flameType", DIRECTED.into_iter().map(FieldValue::from).collect())),
+        "color" => Some(("useCustomColor", vec![FieldValue::from(true)])),
+        _ => None,
+    }
+}
+
+/// Adds `disabled`, the keys of the fields the open Flame dialog greys now, to its entry of the `ui.inspect` listing
+/// `dialogs`: the framework's own listing carries values only, and an agent would take a greyed field for one that works.
+pub(crate) fn describe_disabled(app: &PhotocraftApp, dialogs: &mut Value) {
+    let Some(dialog) = app.framework.dialogs.get::<HostedParamDialog>().filter(|dialog| dialog.key() == Some(FLAME)) else { return };
+    let id = dialog.id().value().to_string();
+    let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|entry| entry["id"] == id.as_str())) else { return };
+    let fields = dialog.fields();
+    let held = |(field, values): (&str, Vec<FieldValue>)| fields.get(field).is_some_and(|held| values.contains(held));
+    let disabled: Vec<&str> = FLAME_CONDITIONAL.into_iter().filter(|key| flame_condition(key).is_some_and(|condition| !held(condition))).collect();
+    entry["disabled"] = json!(disabled);
 }
 
 /// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
