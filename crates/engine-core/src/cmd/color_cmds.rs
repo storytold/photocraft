@@ -1912,11 +1912,12 @@ fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
 /// (default relative), `bpc` (default true).
 pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    // Grayscale, CMYK and Lab flatten first when asked, as the menu's Flatten answer does (#23482, #28453).
+    // Grayscale, RGB, CMYK and Lab flatten first when asked, as the menu's Flatten answer does (#23482, #28453, #30422).
     // The choice is validated before any route, so a malformed value is refused from a
     // Multichannel source too.
     let flatten_command = match mode {
         ColorMode::Grayscale => Some("image.mode.grayscale"),
+        ColorMode::Rgb => Some("image.mode.rgb"),
         ColorMode::Cmyk => Some("image.mode.cmyk"),
         ColorMode::Lab => Some("image.mode.lab"),
         _ => None,
@@ -2009,8 +2010,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     let label = mode_step_label(mode);
     let reply = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
     if preserve_indexed_rgb {
-        s.edit(label, |doc, _| {
+        s.edit(label, |doc, active| {
             clear_indexed_only_locks(doc, mode);
+            if let Some(command) = flatten {
+                flatten_for_conversion(doc, active, command)?;
+            }
             doc.mode = ColorMode::Rgb;
             doc.color_table = None;
             doc.duotone = None;

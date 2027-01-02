@@ -1517,6 +1517,8 @@ pub(crate) mod match_font_ui;
 mod merge_channels_order_tests;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
+#[cfg(test)]
+mod mode_flatten_prompt_tests;
 pub(crate) mod move_background_prompt;
 #[cfg(test)]
 mod new_brush_empty_name_tests;
