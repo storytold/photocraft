@@ -16,6 +16,7 @@ use crate::state::Tool;
 fn bar() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
+    app.use_en_us_number_region_in_raw_ui();
     app.ui.tool = Tool::Gradient;
     app.ui.tool_options.gradient_classic = true;
     app.ui.tool_options.fill_opacity = 50.0;

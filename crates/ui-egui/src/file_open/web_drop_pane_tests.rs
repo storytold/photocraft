@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::file_open::CanvasDropFate;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -25,10 +26,10 @@ fn harness() -> H {
 }
 
 /// What `dropped_on_canvas` answers for one image dropped with the pointer at `at`.
-fn drop_at(h: &mut H, at: egui::Pos2) -> Vec<bool> {
+fn drop_at(h: &mut H, at: egui::Pos2) -> Vec<CanvasDropFate> {
     let ctx = h.ctx.clone();
     h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(at)));
-    h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()])
+    h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()]).0
 }
 
 #[test]
@@ -41,8 +42,26 @@ fn a_web_drop_on_another_arranged_pane_activates_that_pane_s_document() {
     let app = h.state();
     let cells = crate::canvas::arranged_cells(app, app.last_canvas_rect).expect("two documents are tiled");
     let first = cells.iter().find(|(d, _)| *d == 0).expect("the first document has a pane").1;
-    assert_eq!(drop_at(&mut h, first.center()), [true], "a canvas drop places the image");
+    assert_eq!(drop_at(&mut h, first.center()), [CanvasDropFate::Place], "a canvas drop places the image");
     assert_eq!(h.state().session.active_index(), Some(0), "the drop activates the pane's document, which the shell places in");
+}
+
+/// Two views of one document have their own zoom: the drop is read with the view under the pointer.
+#[test]
+fn a_web_drop_on_another_view_of_the_document_activates_that_view() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.tile", json!({})).unwrap();
+    h.run_steps(4);
+    let app = h.state();
+    let front = crate::canvas::document_windows::active_key(app).expect("a view is active");
+    let cells = crate::canvas::document_area::arranged_view_cells(app, app.last_canvas_rect).expect("the views are tiled");
+    let (host, _, cell) =
+        cells.into_iter().find(|(host, d, _)| app.session.documents()[*d].doc.id == front.doc && host.view != front.view).expect("the document's other view");
+    assert_eq!(drop_at(&mut h, cell.center()), [CanvasDropFate::Place]);
+    let now = crate::canvas::document_windows::active_key(h.state()).unwrap();
+    assert_eq!((now.doc, now.view), (front.doc, host.view), "the view under the pointer is active");
 }
 
 #[test]
@@ -59,7 +78,7 @@ fn a_web_drop_on_the_main_canvas_while_a_floating_document_is_active_activates_t
         .flat_map(|i| (1..10).map(move |j| canvas.lerp_inside(vec2(i as f32 / 10.0, j as f32 / 10.0))))
         .find(|&p| ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background))
         .expect("part of the main canvas is uncovered");
-    assert_eq!(drop_at(&mut h, at), [true], "a canvas drop places the image");
+    assert_eq!(drop_at(&mut h, at), [CanvasDropFate::Place], "a canvas drop places the image");
     assert_eq!(h.state().session.active_index(), Some(0), "the drop activates the document the canvas shows");
 }
 
@@ -85,7 +104,7 @@ fn a_web_drop_on_another_pane_keeps_the_file_placed_in_the_open_transform_of_the
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1);
     let cells = crate::canvas::arranged_cells(app, app.last_canvas_rect).expect("two documents are tiled");
     let first = cells.iter().find(|(d, _)| *d == 0).expect("the first document has a pane").1;
-    assert_eq!(drop_at(&mut h, first.center()), [true]);
+    assert_eq!(drop_at(&mut h, first.center()), [CanvasDropFate::Place]);
     let app = h.state();
     assert_eq!(app.session.active_index(), Some(0));
     assert_eq!(app.session.documents()[1].doc.layers.len(), layers + 1, "the file placed in the other pane stays");
@@ -103,4 +122,18 @@ fn a_web_drop_is_on_the_tab_strip_only_where_the_strip_shows() {
     assert!(h.state_mut().dropped_on_tab_strip(&ctx), "a point of the strip");
     h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(canvas.center())));
     assert!(!h.state_mut().dropped_on_tab_strip(&ctx), "a point of the canvas");
+}
+
+/// A drop over a frame carries that frame to the web shell, as a desktop drop fills it.
+#[test]
+fn a_web_drop_over_a_frame_carries_the_frame() {
+    let mut h = harness();
+    let frame = h.state_mut().run("layer.new.frame", json!({"x": 80, "y": 60, "width": 100, "height": 80})).unwrap()["layer"].as_u64().unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    for (at, want) in [([130.0, 100.0], Some(crate::file_open::CanvasDropTarget::Frame(photocraft_doc::LayerId(frame)))), ([20.0, 200.0], None)] {
+        let at = crate::canvas::testing::to_screen(h.state(), at);
+        h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(at)));
+        assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()]), (vec![CanvasDropFate::Place], want));
+    }
 }

@@ -386,6 +386,8 @@ fn mixer_brush_clean_brush_and_the_automatic_load_keep_the_foreground_out() {
 /// `section` selected.
 fn harness(panel: &'static str, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = app();
+    // The Move tool, the default, greys every page.
+    app.ui.tool = crate::state::Tool::Brush;
     app.ui.brush_section = section;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 900.0)).build_app(
         move |ui, app: &mut PhotocraftApp| {
@@ -410,9 +412,10 @@ fn checkbox_only_rows_cannot_restore_an_empty_properties_pane() {
     }
 }
 
+/// The Pencil's: the Brush's field is greyed while smoothing is off (#27463).
 #[test]
 fn editing_the_options_bar_amount_reenables_smoothing() {
-    let mut h = options_bar_harness(crate::state::Tool::Brush);
+    let mut h = options_bar_harness(crate::state::Tool::Pencil);
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();
@@ -832,8 +835,8 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     app.sync_views();
     app.ui.tool = crate::state::Tool::RectMarquee;
     let o = &mut app.ui.tool_options;
-    (o.marquee_style, o.marquee_width, o.marquee_height) = ("fixedSize".into(), 100.0, 50.0);
-    assert_eq!(o.marquee_unit, "pixels");
+    (o.rect_marquee.style, o.rect_marquee.width, o.rect_marquee.height) = ("fixedSize".into(), 100.0, 50.0);
+    assert_eq!(o.rect_marquee.unit, "pixels");
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 360.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -853,8 +856,8 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.get_by_label("Millimeters").click();
     h.run_steps(4);
     let o = &h.state().ui.tool_options;
-    assert_eq!(o.marquee_unit, "mm");
-    assert_eq!((o.marquee_width, o.marquee_height), (100.0, 50.0), "the size itself stays in pixels");
+    assert_eq!(o.rect_marquee.unit, "mm");
+    assert_eq!((o.rect_marquee.width, o.rect_marquee.height), (100.0, 50.0), "the size itself stays in pixels");
     assert!(has(&h, 10.0) && has(&h, 50.0), "100 px at 254 ppi is 10 mm; Height stays 50 px");
 
     // A number typed now is in mm.
@@ -867,7 +870,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_width, 200.0);
+    assert_eq!(h.state().ui.tool_options.rect_marquee.width, 200.0);
 
     // Entering and leaving a field without an edit keeps the pixels, even where the unit rounds
     // them (50 px at 254 ppi is 0.197 in, which reads back as 50.038 px).
@@ -880,8 +883,8 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_height_unit(), "inches");
-    assert_eq!(h.state().ui.tool_options.marquee_height, 50.0);
+    assert_eq!(h.state().ui.tool_options.rect_marquee.height_unit(), "inches");
+    assert_eq!(h.state().ui.tool_options.rect_marquee.height, 50.0);
 }
 
 #[test]
@@ -945,6 +948,33 @@ fn brush_settings_hamburger_menu_actions() {
     assert_eq!(scale(&app, crate::state::Tool::Eraser), 1.0, "a tool with Texture off keeps its own");
 }
 
+// #26185: the drawn Brush Settings panel menu enables the rows its states leave enabled, as the Tool Presets one does.
+#[test]
+fn the_drawn_brush_settings_menu_rows_are_live() {
+    use egui::accesskit::Role;
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
+    crate::panels::panel_docking::show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+    app.run("window.panel.move", json!({"panel": "brushSettings", "anchor": "layers", "zone": "tab"})).unwrap();
+    app.run("window.panel.activate", json!({"panel": "brushSettings"})).unwrap();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    h.run_steps(4);
+    let at = h.get_by_role_and_label(Role::TabPanel, "Brush Settings").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    for label in ["New Brush Preset…", "Clear Brush Controls"] {
+        assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{label} is enabled");
+    }
+    assert!(h.get_by_label("Reset All Locked Settings").accesskit_node().is_disabled(), "no section is locked");
+}
+
 /// Each event family of the section list, applied through the panel's own dispatch, runs its command
 /// and edits its state.
 #[test]
@@ -989,6 +1019,40 @@ fn panel_events_map_to_their_commands() {
     brush.locks.texture = true;
     apply_action(&mut app, &mut brush, BrushPanelAction::Reset);
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
+}
+
+/// A new preset's suggested name never matches an existing preset in another case: saving matches
+/// names case-insensitively, so "Brush 1" next to "brush 1" would replace that preset.
+#[test]
+fn new_preset_name_skips_names_taken_in_another_case() {
+    let presets = [kit("brush 1", "", &[]), kit("BRUSH 2", "", &[]), kit("Brush 4", "", &[])];
+    let name = new_preset_name(&presets);
+    assert_eq!(name, "Brush 3");
+    assert!(paint::presets::find(&presets, &name).is_none());
+}
+
+/// #20690: the row of a later preset of a shared name renames, moves, reorders and deletes that preset, not the first.
+#[test]
+fn a_namesakes_row_acts_on_its_own_preset() {
+    let twins = || {
+        let mut app = app();
+        *app.session.tools.presets =
+            std::sync::Arc::new(vec![kit("Twin", "One", &[]), kit("Twin", "Two", &[]), kit("Other", "Two", &[]), kit("End", "Three", &[])]);
+        app
+    };
+    let keys: Vec<BrushKey> = rows_of(twins(), PresetView::List).into_iter().map(|r| r.key).collect();
+    let second = BrushKey::preset("Twin", 1);
+    assert!(keys.contains(&second), "{keys:?}");
+    let run = |event| {
+        let mut app = twins();
+        apply_events(&mut app, vec![event], &keys);
+        app.session.tools.presets.iter().map(|p| format!("{}/{}", p.group, p.name)).collect::<Vec<_>>()
+    };
+    assert_eq!(run(PresetEvent::rename(second.clone(), "Mine")), ["One/Twin", "Two/Mine", "Two/Other", "Three/End"]);
+    assert_eq!(run(PresetEvent::Delete(second.clone())), ["One/Twin", "Two/Other", "Three/End"]);
+    assert_eq!(run(PresetEvent::move_to(second.clone(), folder("Three", &[]))), ["One/Twin", "Two/Other", "Three/End", "Three/Twin"]);
+    // Dropped below "Other", the last row of its group: the rows left are One, Twin, Two, Other, Three, End.
+    assert_eq!(run(reorder(second, 4, Some(folder("Two", &[])))), ["One/Twin", "Two/Other", "Two/Twin", "Three/End"]);
 }
 
 /// Every built-in preset and group has a translation key, and the rows keep the English name as

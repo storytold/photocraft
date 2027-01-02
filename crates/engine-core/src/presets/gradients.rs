@@ -8,7 +8,7 @@
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use photocraft_doc::effects::GradientInterpolation;
-use photocraft_doc::{BlendMode, Color, Document, Effect, Fill, Gradient, Knockout, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendMode, Color, DocId, Document, Effect, Fill, Gradient, Knockout, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -741,6 +741,25 @@ pub fn tool_fill_stops(s: &Session, p: &Value) -> Result<Option<FillStops>> {
     Ok(tool_preset(s, p)?.map(|g| g.fill_stops(s.tools.foreground, s.tools.background)))
 }
 
+/// Which of [`tool_fill_stops`]' colour stops, in their order, are the live foreground (`Some(0)`) or
+/// background (`Some(1)`), whose picked inks a CMYK document keeps (#28532); `None` for a fixed colour.
+pub fn tool_stop_roles(s: &Session, p: &Value) -> Result<Vec<Option<usize>>> {
+    if let Some(colors) = p.get("colors").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        return Ok(vec![None; colors.len()]);
+    }
+    let mut stops = tool_preset(s, p)?.map(|g| g.stops).unwrap_or_default();
+    if stops.is_empty() {
+        return Ok(vec![Some(0), Some(1)]);
+    }
+    stops.sort_by(|a, b| a.0.clamp(0.0, 1.0).total_cmp(&b.0.clamp(0.0, 1.0)));
+    let role = |c: StopColor| match c {
+        StopColor::Foreground => Some(0),
+        StopColor::Background => Some(1),
+        StopColor::Rgb(_) => None,
+    };
+    Ok(stops.into_iter().map(|(_, c)| role(c)).collect())
+}
+
 fn tool_preset(s: &Session, p: &Value) -> Result<Option<GradientPreset>> {
     const CMD: &str = "paint.gradient";
     if p.get("colors").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
@@ -844,7 +863,7 @@ fn active_shape(s: &Session) -> Option<photocraft_doc::LayerId> {
 
 /// A click in a document format the issue did not measure: as before, a selected shape takes the
 /// gradient, a selected Gradient Fill layer is changed, and any other layer leaves only the tool.
-fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool, gradient_fill: Option<photocraft_doc::LayerId>) -> Result<Value> {
+fn select_unmeasured(s: &mut Session, g: GradientPreset, row: Option<Row>, apply: bool, gradient_fill: Option<photocraft_doc::LayerId>) -> Result<Value> {
     let shape = active_shape(s).filter(|_| apply);
     // A locked shape refuses before anything changes, the Gradient tool's gradient included.
     if let (Some(id), Some(d)) = (shape, s.active()) {
@@ -854,6 +873,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool, gradient_f
         }
     }
     s.presets_mut().gradient = g.clone();
+    note_tool_row(s, &g, row.clone());
     presets_changed(s);
     let mut out = json!({"current": g.to_json()});
     // A gradient fill keeps its angle, style, scale and reverse (#5568).
@@ -864,6 +884,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool, gradient_f
     }
     if apply && let Some(id) = gradient_fill {
         let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+        let stops_new = crate::gradient_fill_cmds::DocTones::of(s).stops(stops_new);
         s.edit("Change Gradient Fill", |doc, _| {
             let mode = doc.mode;
             if let Some(l) = doc.layer_mut(id)
@@ -877,6 +898,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool, gradient_f
             }
             Ok(())
         })?;
+        note_given(s, id, &g, row);
         out["layer"] = json!(id.0);
     }
     Ok(out)
@@ -884,16 +906,19 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool, gradient_f
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let g = preset_param(s, p, CMD_SELECT)?;
+    let row = preset_row(s, p);
     let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
     let gradient_fill = gradient_fill_target(s, apply)?;
     if !click_measured(s) {
-        return select_unmeasured(s, g, apply, gradient_fill);
+        return select_unmeasured(s, g, row, apply, gradient_fill);
     }
     let click = if apply { click_target(s) } else { Click::ToolOnly };
     s.presets_mut().gradient = g.clone();
+    note_tool_row(s, &g, row.clone());
     presets_changed(s);
     let mut out = json!({"current": g.to_json()});
     let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let stops_new = crate::gradient_fill_cmds::DocTones::of(s).stops(stops_new);
     match click {
         Click::ToolOnly => {}
         // A click with a pixel layer or group active adds a clipped Gradient Fill layer above it.
@@ -914,7 +939,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
                     align: false,
                     interpolation: None,
                 };
-                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc.mode);
+                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc);
                 let mut layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
                 layer.clipped = true;
                 crate::commands::mask_new_layer(doc, &mut layer, &json!({}), CMD_SELECT, default_mask)?;
@@ -922,6 +947,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
                 *active = Some(id);
                 Ok(id)
             })?;
+            note_given(s, id, &g, row);
             out["layer"] = json!(id.0);
         }
         // A click with a Gradient Fill layer active changes that layer.
@@ -939,6 +965,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             })?;
+            note_given(s, id, &g, row);
             out["layer"] = json!(id.0);
         }
     }
@@ -962,8 +989,9 @@ fn apply_shape_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, his
     })
 }
 
-fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str) -> Result<()> {
+fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str, row: Option<Row>) -> Result<()> {
     let (stops_new, opacity_new) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    let stops_new = crate::gradient_fill_cmds::DocTones::of(s).stops(stops_new);
     s.edit(history, |doc, _| {
         let mode = doc.mode;
         if let Some(layer) = doc.layer_mut(id)
@@ -975,7 +1003,441 @@ fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientP
             *interpolation = None;
         }
         Ok(())
-    })
+    })?;
+    note_given(s, id, preset, row);
+    Ok(())
+}
+
+/// Which preset each Gradient Fill layer got, and at which history state. Presets can resolve to the same stops
+/// ("Foreground to Background" and "Black, White" with the default colours) and a layer keeps the colours it was made
+/// with, so its stops alone do not say which preset it has.
+#[derive(Default)]
+pub(crate) struct GivenPresets(Vec<GivenPreset>);
+
+impl GivenPresets {
+    /// A closed document's id can come back with the next open of its file.
+    pub(crate) fn forget_doc(&mut self, doc: DocId) {
+        self.0.retain(|given| given.doc != doc);
+    }
+}
+
+struct GivenPreset {
+    doc: DocId,
+    layer: LayerId,
+    /// The id of the history state the layer got the preset in, so an undo brings back the one before.
+    state: u64,
+    /// The preset the layer got; `None` for a note that says it is not known any more: a state that replaced the whole
+    /// document (a snapshot, Revert) holds layers whose presets the earlier notes cannot tell.
+    preset: Option<GradientPreset>,
+    /// Its row in the library when known: tells equal presets in two groups apart.
+    row: Option<Row>,
+    /// The stops as the layer got them.
+    stops: FillStops,
+}
+
+/// The most entries [`GivenPresets`] keeps; the oldest go first.
+const MAX_GIVEN: usize = 1024;
+
+/// The stops the gradient editor shows for a Gradient Fill layer, all-opaque transparency left out as in
+/// [`GradientPreset::fill_stops`].
+fn held_stops(doc: &Document, id: LayerId) -> Option<FillStops> {
+    let LayerContent::Fill(fill) = &doc.layer(id)?.content else { return None };
+    let Fill::Gradient { stops, mut opacity_stops, .. } = crate::gradient_fill_cmds::source_view(fill) else { return None };
+    if opacity_stops.iter().all(|o| (o.1 - 1.0).abs() < 1e-6) {
+        opacity_stops.clear();
+    }
+    Some((stops, opacity_stops))
+}
+
+/// Notes that the edit just made gave Gradient Fill layer `id` this preset.
+pub(crate) fn note_given(s: &mut Session, id: LayerId, preset: &GradientPreset, row: Option<Row>) {
+    let Some(d) = s.active() else { return };
+    let Some(stops) = held_stops(&d.doc, id) else { return };
+    let given = GivenPreset { doc: d.doc.id, layer: id, state: d.history.current_id(), preset: Some(preset.clone()), row, stops };
+    push_given(s, given);
+}
+
+fn push_given(s: &mut Session, given: GivenPreset) {
+    let list = &mut s.slot_or_default_mut::<GivenPresets>().0;
+    if list.len() >= MAX_GIVEN {
+        list.remove(0);
+    }
+    list.push(given);
+}
+
+/// Notes that the edit just made gave Gradient Fill layer `id` the preset `p` names (`preset`, with `group` or
+/// `presetPath`), for an edit that set the preset's stops through another command (the task bar's picker). A call
+/// without `preset` or `stops`, or one that names no preset, notes nothing.
+pub(crate) fn note_given_by_params(s: &mut Session, id: LayerId, p: &Value) {
+    if p.get("stops").is_none() {
+        return;
+    }
+    let groups = &s.presets().gradients;
+    let Some(target) = str_param(p, "preset").and_then(|name| super::find_param_loc(groups, name, p)).map(|loc| loc.item(groups)) else { return };
+    let (preset, row) = (target.clone(), row_of(groups, target));
+    note_given(s, id, &preset, row);
+}
+
+/// Notes that the edit just made replaced the whole active document (a snapshot, Revert): its Gradient Fill layers hold
+/// what that document had, which no earlier note describes. Each layer's preset is not known until a step or a click gives
+/// it one, and the step then finds it by its stops; an undo brings back the notes of the state before.
+pub(crate) fn note_document_replaced(s: &mut Session) {
+    let Some(d) = s.active() else { return };
+    let (doc, state) = (d.doc.id, d.history.current_id());
+    let notes: Vec<GivenPreset> = d
+        .doc
+        .walk()
+        .into_iter()
+        .filter_map(|(.., layer)| held_stops(&d.doc, layer.id).map(|stops| GivenPreset { doc, layer: layer.id, state, preset: None, row: None, stops }))
+        .collect();
+    notes.into_iter().for_each(|given| push_given(s, given));
+}
+
+/// The history states of document `doc`'s notes, for [`carry_given`].
+pub(crate) fn given_states(s: &Session, doc: DocId) -> Vec<u64> {
+    s.slot_or_default::<GivenPresets>().0.iter().filter(|given| given.doc == doc).map(|given| given.state).collect()
+}
+
+/// Moves the notes of document `doc` made at the history states `from` to the state `to`: an Action's steps fold into
+/// one state, which then holds what they gave their layers.
+pub(crate) fn carry_given(s: &mut Session, doc: DocId, from: &[u64], to: u64) {
+    for given in s.slot_or_default_mut::<GivenPresets>().0.iter_mut().filter(|given| given.doc == doc && from.contains(&given.state)) {
+        given.state = to;
+    }
+}
+
+/// The preset layer `id` got last on the way to the current history state, while it still has those stops. A note
+/// counts while the current state was made from its state (`History::derives_from`), whether or not History still
+/// holds that state: the layer keeps what it got when History trims the state. A state an undo left behind does not
+/// count after a new step discarded it, or moved it before the new step in non-linear history. A note that says the
+/// preset is not known ([`note_document_replaced`]) is the newest one then, and gives none.
+fn given_preset<'a>(s: &'a Session, id: LayerId, held: &FillStops) -> Option<(&'a GradientPreset, Option<&'a Row>)> {
+    let d = s.active()?;
+    let given = s.slot_or_default::<GivenPresets>().0.iter().rev().find(|g| (g.doc, g.layer) == (d.doc.id, id) && d.history.derives_from(g.state))?;
+    same_ramp(&given.stops, held).then_some(())?;
+    Some((given.preset.as_ref()?, given.row.as_ref()))
+}
+
+/// Whether two gradients have the same stops, within the rounding of a saved file.
+fn same_ramp(a: &FillStops, b: &FillStops) -> bool {
+    let near = |x: f32, y: f32| (x - y).abs() < 2e-3;
+    a.0.len() == b.0.len()
+        && a.1.len() == b.1.len()
+        && a.0
+            .iter()
+            .zip(&b.0)
+            .all(|((t, c), (u, d))| near(*t, *u) && c.mode == d.mode && near(c.alpha, d.alpha) && c.c.iter().zip(&d.c).all(|(x, y)| near(*x, *y)))
+        && a.1.iter().zip(&b.1).all(|((t, x), (u, y))| near(*t, *u) && near(*x, *y))
+}
+
+/// The presets of `group` and its subgroups in the Gradients panel's row order: the subgroups first, then the group's
+/// own presets under the folders of their paths (the panel sorts them by path, keeping the file order within one).
+fn panel_order(group: &Group<GradientPreset>) -> Vec<&GradientPreset> {
+    let mut out: Vec<&GradientPreset> = group.subgroups.iter().flat_map(panel_order).collect();
+    let mut own: Vec<&GradientPreset> = group.items.iter().collect();
+    own.sort_by(|a, b| a.folder.cmp(&b.folder));
+    out.extend(own);
+    out
+}
+
+/// The names of `group`'s presets in [`panel_order`], for tests.
+#[cfg(test)]
+pub(crate) fn panel_names(group: &Group<GradientPreset>) -> Vec<String> {
+    panel_order(group).into_iter().map(|g| g.name.clone()).collect()
+}
+
+/// Every preset of `groups` as the Gradients panel draws them: its top-level folders in `first` (library positions,
+/// the panel's folder order the user dragged them into) then the others in library order, as the panel completes a
+/// stored order; a repeated or out of range position is skipped. Each folder's presets are in [`panel_order`].
+fn shown_order<'a>(groups: &'a [Group<GradientPreset>], first: &[usize]) -> Vec<&'a GradientPreset> {
+    let mut seen = vec![false; groups.len()];
+    let mut out = Vec::new();
+    for at in first.iter().copied().chain(0..groups.len()) {
+        let Some(group) = groups.get(at) else { continue };
+        if seen.get_mut(at).map(|done| std::mem::replace(done, true)) == Some(false) {
+            out.extend(panel_order(group));
+        }
+    }
+    out
+}
+
+/// The `groupOrder` of a call: the library positions of the top-level groups in the order the Gradients panel draws
+/// them. Without it the groups stand in library order.
+fn group_order_param(p: &Value) -> Vec<usize> {
+    p.get("groupOrder").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_u64().and_then(|v| usize::try_from(v).ok())).collect()
+}
+
+/// Where a preset stands in the library, by name: the names of its groups from the top, its own name and the folders
+/// of its path, and which of the presets with those names it is (`occurrence`, counted in library order: two groups
+/// can have the same name, as when the Legacy Gradients are appended twice). Unlike a position it does not move when
+/// the user deletes, adds or moves another group, so a note can keep telling equal presets in two groups apart (the
+/// Basics "Black, White" and its Legacy copy). An edit that renames or moves the preset, or renames its group, takes
+/// the rows noted for it along ([`carry_rows`]); one that deletes it drops them, so a preset made later with the same
+/// names does not take its place.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Row {
+    groups: Vec<String>,
+    name: String,
+    folder: Vec<String>,
+    occurrence: usize,
+}
+
+impl Row {
+    /// Whether `other` has the same names, whichever of the presets with them it is.
+    fn same_names(&self, other: &Row) -> bool {
+        self.groups == other.groups && self.name == other.name && self.folder == other.folder
+    }
+}
+
+/// Every preset of `groups` with its row, in a fixed order that renaming a group or a preset does not change.
+fn rows_with(groups: &[Group<GradientPreset>]) -> Vec<(Row, &GradientPreset)> {
+    fn walk<'a>(group: &'a Group<GradientPreset>, path: &mut Vec<String>, out: &mut Vec<(Row, &'a GradientPreset)>) {
+        path.push(group.name.clone());
+        out.extend(group.items.iter().map(|g| (Row { groups: path.clone(), name: g.name.clone(), folder: g.folder.clone(), occurrence: 0 }, g)));
+        for sub in &group.subgroups {
+            walk(sub, path, out);
+        }
+        path.pop();
+    }
+    let mut out = Vec::new();
+    for group in groups {
+        walk(group, &mut Vec::new(), &mut out);
+    }
+    let mut seen: std::collections::HashMap<Row, usize> = std::collections::HashMap::new();
+    for (row, _) in &mut out {
+        let count = seen.entry(row.clone()).or_default();
+        row.occurrence = *count;
+        *count += 1;
+    }
+    out
+}
+
+/// The row of every preset of `groups`, in the order of [`rows_with`].
+fn rows_of(groups: &[Group<GradientPreset>]) -> Vec<Row> {
+    rows_with(groups).into_iter().map(|(row, _)| row).collect()
+}
+
+/// For a library edit, where each preset of `before` stands in `after` (both from [`rows_of`]), `None` for a preset the
+/// edit deleted: a rename of a preset or a group keeps every place; a move of one preset puts it where it went and
+/// shifts the ones between; one preset added or deleted shifts the ones after it. `None` as a whole when the edit
+/// changed the presets in another way (deleting a group, say): it pairs none.
+fn places_after(before: &[Row], after: &[Row]) -> Option<Vec<Option<usize>>> {
+    let same = |i: usize, j: usize| before[i].same_names(&after[j]);
+    if before.len() != after.len() {
+        // One preset more or fewer, the rest as they were. The first row that differs is the one added or deleted.
+        let at = (0..before.len().min(after.len())).find(|&i| !same(i, i)).unwrap_or(before.len().min(after.len()));
+        return if before.len() == after.len() + 1 && (at + 1..before.len()).all(|i| same(i, i - 1)) {
+            Some(
+                (0..before.len())
+                    .map(|i| match i.cmp(&at) {
+                        std::cmp::Ordering::Less => Some(i),
+                        std::cmp::Ordering::Equal => None,
+                        std::cmp::Ordering::Greater => Some(i - 1),
+                    })
+                    .collect(),
+            )
+        } else if after.len() == before.len() + 1 && (at..before.len()).all(|i| same(i, i + 1)) {
+            Some((0..before.len()).map(|i| Some(if i < at { i } else { i + 1 })).collect())
+        } else {
+            None
+        };
+    }
+    // The preset a move took to another group has the same name and folder, not the same groups.
+    let same_preset = |i: usize, j: usize| before[i].name == after[j].name && before[i].folder == after[j].folder;
+    let changed: Vec<usize> = (0..before.len()).filter(|&i| !same(i, i)).collect();
+    let (Some(&lo), Some(&hi)) = (changed.first(), changed.last()) else { return Some((0..before.len()).map(Some).collect()) };
+    let mut places: Vec<usize> = (0..before.len()).collect();
+    // The preset at `lo` went to `hi`, the ones after it one place back.
+    if lo < hi && same_preset(lo, hi) && (lo..hi).all(|i| same(i + 1, i)) {
+        places[lo] = hi;
+        (lo + 1..=hi).for_each(|i| places[i] = i - 1);
+    // The preset at `hi` went to `lo`, the ones before it one place on.
+    } else if lo < hi && same_preset(hi, lo) && (lo..hi).all(|i| same(i, i + 1)) {
+        places[hi] = lo;
+        (lo..hi).for_each(|i| places[i] = i + 1);
+    }
+    Some(places.into_iter().map(Some).collect())
+}
+
+/// After a library edit: the rows noted before it (`before`, from [`rows_of`]) that the edit renamed or moved are
+/// the ones now in their place ([`places_after`]). A row of a preset the edit deleted is dropped, so a preset made
+/// later with the same names is not taken for it; for an edit that changed the presets in another way, so is a row
+/// no preset of the library has the names of any more.
+fn carry_rows(s: &mut Session, before: &[Row]) {
+    let after = rows_of(&s.presets().gradients);
+    let places = places_after(before, &after);
+    let at: std::collections::HashMap<&Row, usize> = before.iter().enumerate().map(|(i, row)| (row, i)).collect();
+    let named: std::collections::HashSet<(&[String], &str, &[String])> = after.iter().map(|row| (&row.groups[..], &row.name[..], &row.folder[..])).collect();
+    // The row now, `None` for one with no preset.
+    let carried = |row: &Row| -> Option<Row> {
+        match &places {
+            Some(places) => match at.get(row) {
+                Some(i) => places.get(*i).copied().flatten().and_then(|j| after.get(j)).cloned(),
+                None => Some(row.clone()),
+            },
+            None => named.contains(&(&row.groups[..], &row.name[..], &row.folder[..])).then(|| row.clone()),
+        }
+    };
+    for given in s.slot_or_default_mut::<GivenPresets>().0.iter_mut() {
+        given.row = given.row.as_ref().and_then(carried);
+    }
+    let tool = &mut s.slot_or_default_mut::<ToolRow>().0;
+    *tool = tool.take().and_then(|(preset, row)| carried(&row).map(|row| (preset, row)));
+}
+
+/// Whether two presets are the same gradient, whatever they are called.
+fn same_gradient(a: &GradientPreset, b: &GradientPreset) -> bool {
+    a.stops == b.stops && a.opacity == b.opacity && a.color_midpoints == b.color_midpoints && a.opacity_midpoints == b.opacity_midpoints
+}
+
+/// The row of `target`, a preset of `groups` (the same object, not an equal one).
+fn row_of(groups: &[Group<GradientPreset>], target: &GradientPreset) -> Option<Row> {
+    rows_with(groups).into_iter().find(|(_, g)| std::ptr::eq(*g, target)).map(|(row, _)| row)
+}
+
+/// The preset at `row` in `groups` now: the one with its occurrence among those with the same names, or the last of
+/// them when there are fewer now. `None` once the library has none there (a row [`carry_rows`] keeps only while some
+/// preset has its names).
+fn row_preset<'a>(groups: &'a [Group<GradientPreset>], row: &Row) -> Option<&'a GradientPreset> {
+    let mut last = None;
+    for (found, preset) in rows_with(groups) {
+        if found.same_names(row) {
+            if found.occurrence == row.occurrence {
+                return Some(preset);
+            }
+            last = Some(preset);
+        }
+    }
+    last
+}
+
+/// The row of the preset a call names (`preset`, with `group` or `presetPath`), which tells equal presets in two
+/// groups apart. A call with neither `preset` nor `stops` uses the tool's gradient, so it keeps the row the tool's
+/// gradient was selected from ([`tool_row`]); explicit stops have none.
+fn preset_row(s: &Session, p: &Value) -> Option<Row> {
+    let groups = &s.presets().gradients;
+    let Some(name) = str_param(p, "preset") else {
+        return if p.get("stops").is_none() { tool_row(s, &s.presets().gradient) } else { None };
+    };
+    let target = super::find_param_loc(groups, name, p)?.item(groups);
+    row_of(groups, target)
+}
+
+/// Whether presets `a` and `b` give the same gradient to a layer made now: the same colour and transparency stops, for
+/// the current foreground and background colours.
+pub(crate) fn same_layer_ramp(s: &Session, a: &GradientPreset, b: &GradientPreset) -> bool {
+    same_ramp(&a.fill_stops(s.tools.foreground, s.tools.background), &b.fill_stops(s.tools.foreground, s.tools.background))
+}
+
+/// The row the Gradient tool's gradient was selected from, and the gradient it was.
+#[derive(Default)]
+pub(crate) struct ToolRow(Option<(GradientPreset, Row)>);
+
+/// Notes that `preset` became the tool's gradient from `row` (`None`: from no preset's row, such as explicit stops).
+fn note_tool_row(s: &mut Session, preset: &GradientPreset, row: Option<Row>) {
+    s.slot_or_default_mut::<ToolRow>().0 = row.map(|row| (preset.clone(), row));
+}
+
+/// The row of the tool's gradient `preset`, while the tool still holds the gradient that selection made: a drawn
+/// layer takes it as its preset's row, so a Legacy copy of a Basics preset is not mistaken for the Basics one.
+pub(crate) fn tool_row(s: &Session, preset: &GradientPreset) -> Option<Row> {
+    s.slot_or_default::<ToolRow>().0.as_ref().filter(|(tool, _)| tool == preset).map(|(_, row)| row.clone())
+}
+
+/// The id of the command that gives a Gradient Fill layer the next preset.
+pub(crate) const NEXT_PRESET: &str = "gradient.fill.nextPreset";
+
+/// What [`NEXT_PRESET`] does now: the layer, the preset it gets and the preset's row.
+#[derive(Clone)]
+struct NextStep {
+    layer: LayerId,
+    preset: GradientPreset,
+    row: Option<Row>,
+}
+
+/// The step [`NEXT_PRESET`] takes, without taking it: `None` when nothing changes (no Gradient Fill layer or a fully
+/// locked one, the last preset); a pixel lock is an error.
+fn plan_next_preset(s: &Session, p: &Value) -> Result<Option<NextStep>> {
+    let Some(id) = gradient_fill_target(s, true)? else { return Ok(None) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let Some(held) = held_stops(doc, id) else { return Ok(None) };
+    let (fg, bg) = (s.tools.foreground, s.tools.background);
+    let in_mode = |stops: Vec<(f32, Color)>| -> Vec<(f32, Color)> { stops.into_iter().map(|(t, c)| (t, c.in_mode(doc.mode))).collect() };
+    // A layer holds the stops its preset gave it in one of three forms: as they are (a drawn Smooth gradient keeps its
+    // source stops in RGB), converted to the document's mode (a click or a step), or with the transparency merged into
+    // the colours' alpha (a drop on the canvas). Each form is compared in the document's tones
+    // ([`DocTones`](crate::gradient_fill_cmds::DocTones), #32936) and also without them, as a Grayscale layer made
+    // before those tones holds its preset's colours.
+    let tones = crate::gradient_fill_cmds::DocTones::of(s);
+    let looks_held = |g: &GradientPreset| {
+        let (stops, opacity) = g.fill_stops(fg, bg);
+        let toned = tones.stops(stops.clone());
+        [stops, toned].into_iter().any(|stops| {
+            let converted = (in_mode(stops.clone()), opacity.clone());
+            let merged = (in_mode(merged_stops(stops.clone(), &opacity)), Vec::new());
+            same_ramp(&(stops, opacity.clone()), &held) || same_ramp(&converted, &held) || same_ramp(&merged, &held)
+        })
+    };
+    let presets = s.presets();
+    let order = shown_order(&presets.gradients, &group_order_param(p));
+    // Where `preset` stands in the panel's order: at its `row` while the library still has it there, else the first
+    // preset that looks the same.
+    let place = |preset: &GradientPreset, row: Option<&Row>| {
+        let at_row = row.and_then(|row| row_preset(&presets.gradients, row)).filter(|found| same_gradient(found, preset));
+        at_row.and_then(|found| order.iter().position(|g| std::ptr::eq(*g, found))).or_else(|| order.iter().position(|g| *g == preset))
+    };
+    let tool = &presets.gradient;
+    let tool_place = || place(tool, tool_row(s, tool).as_ref());
+    let current = given_preset(s, id, &held)
+        .and_then(|(preset, row)| place(preset, row))
+        .or_else(|| tool_place().filter(|_| looks_held(tool)))
+        .or_else(|| order.iter().position(|g| looks_held(g)))
+        .or_else(tool_place);
+    let next = order.get(current.map_or(0, |i| i + 1)).copied();
+    Ok(next.map(|next| NextStep { layer: id, preset: next.clone(), row: row_of(&presets.gradients, next) }))
+}
+
+/// The step the dispatcher planned for a [`NEXT_PRESET`] call that drops a floating selection first, and the document it
+/// is for. The drop is a History state of its own and the notes the step starts from follow History's chain of states,
+/// which the state can cut short: planning again after it could find no step, with the piece dropped and the layer
+/// unchanged. The call takes this plan instead ([`next_preset`]).
+#[derive(Default)]
+pub(crate) struct PlannedStep(Option<(DocId, NextStep)>);
+
+/// What the dispatcher asks before it runs [`NEXT_PRESET`]: whether the call would edit the document, a call that changes
+/// nothing leaving a floating selection floating, and a pixel lock refusing before the drop. `drops`: a floating
+/// selection drops before the call runs; its plan is kept for the call. A plan an earlier call left is forgotten.
+pub(crate) fn plan_next_preset_before_drop(s: &mut Session, p: &Value, drops: bool) -> Result<bool> {
+    s.slot_or_default_mut::<PlannedStep>().0 = None;
+    if !drops {
+        return Ok(true);
+    }
+    let plan = plan_next_preset(s, p)?;
+    let edits = plan.is_some();
+    let doc = s.active().map(|d| d.doc.id);
+    s.slot_or_default_mut::<PlannedStep>().0 = plan.zip(doc).map(|(step, doc)| (doc, step));
+    Ok(edits)
+}
+
+/// Gives the active Gradient Fill layer the preset after its own, in the Gradients panel's order (its folders as the
+/// call's `groupOrder` puts them), and leaves the
+/// Gradient tool's gradient alone (#32956). A layer whose gradient is no preset steps from the tool's, or gets the first
+/// preset when that is none either. Nothing changes on the last preset, without a gradient layer or on a fully locked one.
+fn next_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    // The plan the dispatcher made before it dropped a floating selection, while the layer is still the one it is for.
+    let planned =
+        s.slot_or_default_mut::<PlannedStep>().0.take().filter(|(doc, step)| {
+            s.active().is_some_and(|d| d.doc.id == *doc && held_stops(&d.doc, step.layer).is_some() && d.active_layer == Some(step.layer))
+        });
+    let step = match planned {
+        Some((_, step)) => step,
+        None => match plan_next_preset(s, p)? {
+            Some(step) => step,
+            None => return Ok(json!({"unchanged": true})),
+        },
+    };
+    replace_gradient_fill_preset(s, step.layer, &step.preset, "Change gradient preset", step.row)?;
+    Ok(json!({"layer": step.layer.0, "preset": step.preset.name}))
 }
 
 /// A preset stop colour: `"#rrggbb"`, `"foreground"` or `"background"`.
@@ -1148,9 +1610,22 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"current": s.presets().gradient.to_json()}))
 }
 
+/// Colour stops with the transparency stops merged into their alpha, as a drop on the canvas gives a layer.
+fn merged_stops(colors: Vec<(f32, Color)>, opacity: &[(f32, f32)]) -> Vec<(f32, Color)> {
+    let rgba: Stops = colors
+        .into_iter()
+        .map(|(t, c)| {
+            let [r, g, b] = c.to_rgb();
+            (t, [r, g, b, c.alpha])
+        })
+        .collect();
+    apply_opacity(rgba, opacity).into_iter().map(|(t, c)| (t, Color::rgba(c[0], c[1], c[2], c[3]))).collect()
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.apply";
     let g = preset_param(s, p, CMD)?;
+    let row = preset_row(s, p);
     let target = match (p.get("layer"), p.get("at")) {
         (Some(_), Some(_)) => return Err(bad(CMD, "use either layer or at for a canvas drop")),
         (Some(value), None) => Some(value.as_u64().map(LayerId).ok_or_else(|| bad(CMD, "layer must be a layer ID"))?),
@@ -1163,7 +1638,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             if !doc.bounds().contains(x, y) {
                 return Ok(json!({"layer": null}));
             }
-            gradient_drop_target(doc, x, y)
+            drop_target(doc, x, y)
         }
         (None, None) => None,
     };
@@ -1185,9 +1660,10 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                     return Err(bad(CMD, "the drop target fill is locked"));
                 }
                 if matches!(fill, Fill::Gradient { .. }) {
-                    replace_gradient_fill_preset(s, id, &g, "Change gradient preset")?;
+                    replace_gradient_fill_preset(s, id, &g, "Change gradient preset", row)?;
                 } else {
                     let (stops, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+                    let stops = crate::gradient_fill_cmds::DocTones::of(s).stops(stops);
                     s.edit("Change gradient preset", |doc, _| {
                         let mut fill = Fill::gradient(stops, 90.0, 1.0, photocraft_doc::GradientStyle::Linear, false).in_mode(doc.mode);
                         if let Fill::Gradient { opacity_stops, .. } = &mut fill {
@@ -1197,6 +1673,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                         layer.content = LayerContent::Fill(fill);
                         Ok(())
                     })?;
+                    note_given(s, id, &g, row);
                 }
                 return Ok(json!({"layer": id.0, "preset": g.name}));
             }
@@ -1211,7 +1688,11 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    let stops = g.doc_stops(s.tools.foreground, s.tools.background);
+    // The colours take the document's tones before the transparency stops are merged in, so a fade changes the
+    // opacity only, not the colour ramp.
+    let (colors, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let colors = crate::gradient_fill_cmds::DocTones::of(s).stops(colors);
+    let stops = merged_stops(colors, &opacity);
     let angle = crate::gradient_fill_cmds::angle_param(CMD, p, 90.0)?;
     let scale = crate::gradient_fill_cmds::clamp_scale(p.get("scale").and_then(Value::as_f64).unwrap_or(100.0) as f32 / 100.0);
     let style = crate::layer_style::gradient_style(p.get("style").and_then(Value::as_str).unwrap_or("linear"));
@@ -1234,18 +1715,19 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(id);
         Ok(id)
     })?;
+    note_given(s, id, &g, row);
     Ok(json!({"layer": id.0, "preset": g.name}))
 }
 
 /// An unclipped insert must go past the clipped rows above its slot to preserve their base.
-fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
+pub(super) fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
     let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
     let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
     siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
 }
 
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.
-fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+pub(super) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
     let canvas = doc.bounds();
     let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
     let rendered_alpha = |layer: &Layer| photocraft_compose::render_layer_in(doc, layer, at).get(x, y)[3];
@@ -1276,7 +1758,8 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
                 let frame = photocraft_compose::fill_frame(layer, canvas);
                 photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
             }
-            LayerContent::Fill(_) => rendered_alpha(layer) > 0.0,
+            // A shape with Fill 0 % shows only through its effects, so its drawing alone does not tell.
+            LayerContent::Fill(_) | LayerContent::Shape(_) => rendered_alpha(layer) > 0.0,
             // Effects can still paint at the drop point when Normal raster pixels have zero Fill.
             LayerContent::Raster(_) if layer.fill_opacity <= 0.0 && layer.blend == BlendMode::Normal && layer.advanced.knockout == Knockout::None => {
                 photocraft_compose::effects::has_effects(layer) && rendered_alpha(layer) > 0.0
@@ -1345,7 +1828,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", "gradient.presets.edit")?.to_string();
+    let rows = rows_of(&s.presets().gradients);
     let r = edit_groups(&mut s.presets_mut().gradients, &action, p, "gradient.presets.edit")?;
+    carry_rows(s, &rows);
     presets_changed(s);
     Ok(r)
 }
@@ -1416,6 +1901,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"preset":name?=current,"group":name?,"presetPath":[names]? (exact row path),"name":name? (inline gradient name),"stops":[[t,color],…]?,"transparency":[[t,opacity 0..100],…]?,"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)} → {layer}"##,
             enabled: super::has_doc,
             run: apply,
+            journal: true,
+        },
+        CommandSpec {
+            id: NEXT_PRESET,
+            label: "Next Gradient Preset",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"groupOrder":[int]? (library positions of the top-level groups in the order the Gradients panel draws them; default library order)} → {"layer","preset"} or {"unchanged":true} (the active Gradient Fill layer takes the preset after its own; the Gradient tool's gradient stays)"##,
+            enabled: super::has_doc,
+            run: next_preset,
             journal: true,
         },
         CommandSpec {

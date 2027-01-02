@@ -72,12 +72,10 @@ impl Fault {
     /// this session already did, `max_auto_retries` how many it may do. Pure, so the table of
     /// faults and actions is testable without a GPU.
     pub fn recovery(&self, auto_retries: u32, max_auto_retries: u32) -> Recovery {
-        if self.is_lost() {
-            Recovery::CpuForSession
-        } else if self.is_out_of_memory() && auto_retries < max_auto_retries {
-            Recovery::RebuildCanvas
-        } else {
-            Recovery::CpuUntilRetry
+        match self {
+            Fault::Lost(_) | Fault::Panicked(_) => Recovery::CpuForSession,
+            Fault::Error(_) if self.is_out_of_memory() && auto_retries < max_auto_retries => Recovery::RebuildCanvas,
+            Fault::Error(_) => Recovery::CpuUntilRetry,
         }
     }
 
@@ -124,9 +122,9 @@ pub enum Recovery {
     /// An error on a device that still works (validation, internal, or out of memory again):
     /// draw on the CPU and let the user choose Retry GPU (#6577).
     CpuUntilRetry,
-    /// The device is lost and can't be used again in this process: draw on the CPU for the rest
-    /// of the session. When the window is drawn with that same device, it can't be drawn any
-    /// more either (see [`DeviceHealth::device_lost`]).
+    /// The device is lost and can't be used again in this process, or GPU work panicked: draw on
+    /// the CPU for the rest of the session. When the window is drawn with a lost device, it can't
+    /// be drawn any more either (see [`DeviceHealth::device_lost`]).
     CpuForSession,
 }
 
@@ -680,10 +678,11 @@ mod tests {
         assert_eq!(oom.recovery(0, 0), Recovery::CpuUntilRetry, "a budget of none never retries");
         // Other errors are never retried by themselves.
         assert_eq!(validation.recovery(0, max), Recovery::CpuUntilRetry);
-        // A loss is final for the process, whatever the retry budget.
+        // A loss or panic is final for the process, whatever the retry budget.
         assert_eq!(lost.recovery(0, max), Recovery::CpuForSession);
         assert_eq!(Fault::Lost(String::new()).recovery(0, 0), Recovery::CpuForSession);
         assert_eq!(Fault::Lost(OUT_OF_MEMORY.into()).recovery(0, max), Recovery::CpuForSession, "an out-of-memory loss is not an out-of-memory error");
+        assert_eq!(Fault::Panicked("boom".into()).recovery(0, max), Recovery::CpuForSession);
     }
 
     /// A device-lost callback and an uncaptured error from the driver-fault path mark the same

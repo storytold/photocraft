@@ -399,6 +399,28 @@ fn zero_negative_or_no_number_changes_nothing() {
     }
 }
 
+/// #23414: a W under the arrowhead's minimum would drop the line's live controls: no edit, and the
+/// status line says how small the line can go (the 223.61 px line's 10 px long, 15 px wide head allows
+/// W 2.24; its H minimum of 0.1 is below the field's 1 px floor).
+#[test]
+fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
+    let (mut h, id) = arrow();
+    let before = (live(&h, id), steps(&h));
+    {
+        let (label, typed) = ("Width", "2");
+        h.state_mut().ui.status.clear();
+        h.state_mut().ui.status_error = false;
+        type_into(&mut h, label, typed);
+        assert_eq!((live(&h, id), steps(&h)), before, "{label} {typed}");
+        let app = h.state();
+        assert!(app.ui.status_error && app.ui.status.contains("2.24 px"), "{label}: {:?}", app.ui.status);
+    }
+    // A W the line can be drawn at still resizes it, and it stays live.
+    type_into(&mut h, "Width", "30");
+    assert!(near(shown(&h, "Width"), 30.0, 0.01));
+    assert_eq!(steps(&h), before.1 + 1);
+}
+
 #[test]
 fn a_rectangle_keeps_its_transform_section() {
     let mut app = doc();
@@ -436,7 +458,8 @@ fn a_pixel_layer_keeps_its_transform_section() {
     let h = panel(app);
     assert_eq!((shown(&h, "Width"), shown(&h, "Height"), shown(&h, "X position"), shown(&h, "Y position")), (100.0, 60.0, 10.0, 20.0));
     assert!(try_field(&h, "Angle").is_none(), "no angle field");
-    assert!(!has_button(&h, "Flip Horizontal") && !has_button(&h, "Flip Vertical"), "no flip buttons");
+    // It has the flip buttons too (#31696).
+    assert!(has_button(&h, "Flip Horizontal") && has_button(&h, "Flip Vertical"));
 }
 
 /// The exact numbers behind the rounded pixel fields: the row reads W 223.61, H 1 and 26.57°,

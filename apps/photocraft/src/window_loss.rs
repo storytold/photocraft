@@ -91,13 +91,16 @@ pub fn plain_launch(
 }
 
 /// The command line of the restarted process: only the files to reopen (`--` first, so a name that
-/// starts with `-` stays a file). The flags of the first launch aren't carried over; see the
-/// module docs for the launches that don't restart.
-pub fn arguments(reopen: &[String]) -> Vec<OsString> {
-    if reopen.is_empty() {
-        return Vec::new();
+/// starts with `-` stays a file). When this launch used a Nightly Launcher `--profile-root`, the
+/// launcher contract arguments are preserved so the restarted process stays in the same profile.
+/// The flags of the first launch aren't carried over; see the module docs for the launches that
+/// don't restart.
+pub fn arguments(profile_root: Option<&std::path::Path>, reopen: &[String]) -> Vec<OsString> {
+    let files: Vec<OsString> = if reopen.is_empty() { Vec::new() } else { std::iter::once("--".into()).chain(reopen.iter().map(OsString::from)).collect() };
+    match profile_root {
+        Some(root) => craft_nightly::launch_arguments(root, &files),
+        None => files,
     }
-    std::iter::once("--".into()).chain(reopen.iter().map(OsString::from)).collect()
 }
 
 /// One line of `reason` for an environment variable: no control characters, never empty.
@@ -108,7 +111,7 @@ pub fn env_reason(reason: &str) -> String {
 
 /// Start PhotoCraft again for `request`. Call after the event loop ended and the single-instance
 /// lock was released. `Err` says why nothing started; the app has closed either way.
-pub fn relaunch(request: &WindowRestart) -> Result<(), String> {
+pub fn relaunch(request: &WindowRestart, profile_root: Option<&std::path::Path>) -> Result<(), String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let restarts = std::env::var(RESTARTS).ok();
     if !may_relaunch(std::env::var(RELAUNCHED_AT).ok().as_deref(), restarts.as_deref(), now) {
@@ -117,7 +120,7 @@ pub fn relaunch(request: &WindowRestart) -> Result<(), String> {
     let restarts = restarts.and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0).saturating_add(1);
     let exe = std::env::current_exe().map_err(|e| format!("can't find the program: {e}"))?;
     std::process::Command::new(exe)
-        .args(arguments(&request.reopen))
+        .args(arguments(profile_root, &request.reopen))
         .env(RELAUNCHED_AT, now.to_string())
         .env(RESTARTS, restarts.to_string())
         .env(REASON, env_reason(&request.reason))
@@ -197,9 +200,23 @@ mod tests {
 
     #[test]
     fn the_new_process_gets_only_the_files_to_reopen() {
-        assert!(arguments(&[]).is_empty());
-        let args = arguments(&["C:/a.psd".into(), "-odd.psd".into()]);
+        assert!(arguments(None, &[]).is_empty());
+        let args = arguments(None, &["C:/a.psd".into(), "-odd.psd".into()]);
         assert_eq!(args, vec![OsString::from("--"), "C:/a.psd".into(), "-odd.psd".into()]);
+    }
+
+    #[test]
+    fn relaunch_arguments_preserve_nightly_profile_root_and_files() {
+        let root_str = if cfg!(windows) { r"C:\NightlyData\profiles\photocraft" } else { "/nightly-data/profiles/photocraft" };
+        let root = std::path::PathBuf::from(root_str);
+        let spec = crate::launch_profile::profile_spec_with_extra(Vec::new());
+        for reopen in [vec!["C:/a.psd".to_string(), "-odd.psd".to_string()], Vec::new()] {
+            let argv = arguments(Some(&root), &reopen);
+            let launch = craft_nightly::parse_startup(craft_nightly::BuildFlavor::NightlyV1, &spec, argv, &crate::launch_profile::startup_options()).unwrap();
+            assert_eq!(launch.profile, crate::launch_profile::Profile::NightlyV1(root.clone()));
+            let parsed = crate::launch_args::parse(crate::launch_args::command_for_profile(true), crate::launch_profile::app_args(launch)).unwrap();
+            assert_eq!(parsed.file_names().openable, reopen);
+        }
     }
 
     #[test]

@@ -58,3 +58,15 @@ fn package_skips_psd_embedded_sources_but_collects_external_links() {
     let (_, payload) = photocraft_io::linked::embedded_payload(&packaged.metadata, "embedded-uuid").expect("the embedded payload survives packaging");
     assert_eq!(payload, [1, 2, 3]);
 }
+
+/// A PSD package follows Preferences › File Handling › Disable Compression of PSD and PSB Files (#25917).
+#[test]
+fn a_psd_package_follows_disable_compression_of_psd_and_psb_files() {
+    let (_root, dir) = temp_dir();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "#336699"})).unwrap();
+    s.edit_prefs(|p| p.file_handling.disable_psd_compression = true);
+    let result = s.execute("file.package", json!({"dir": format!("{dir}/out"), "format": "psd"})).unwrap();
+    let file = craft_psd::PsdFile::from_bytes(&std::fs::read(result["document"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(file.image_data.compression, craft_psd::Compression::Raw, "the merged image is written raw");
+}

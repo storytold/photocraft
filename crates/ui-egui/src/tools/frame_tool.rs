@@ -23,12 +23,13 @@ use craft::draw::ui::{
 };
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
-use craft::ui::choice::Segmented;
+use craft::ui::canvas_controls::line_run;
+use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
-use craft::ui::primitives::Draw;
+use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft::ui::text::NumberField;
 use egui::{Pos2, Stroke, StrokeKind};
 use photocraft_doc::StrokeAlign;
@@ -44,6 +45,10 @@ mod content_drag_tests;
 #[cfg(test)]
 mod options_stroke_target_tests;
 mod properties;
+#[cfg(test)]
+mod properties_field_tooltip_tests;
+#[cfg(test)]
+mod properties_link_tests;
 #[cfg(test)]
 mod properties_stroke_picker_tests;
 #[cfg(test)]
@@ -87,6 +92,8 @@ pub struct FrameToolUi {
     pub radius: f32,
     /// A Polygon frame's star ratio in whole percents, 100 for a plain polygon (#13876).
     pub star_ratio: f32,
+    /// Smooth Star Indents: a star frame's inner points become curves (#33935).
+    pub smooth_indents: bool,
     /// The stroke new frames take: the options bar's, not the selected frame's (#13874).
     pub stroke: Option<photocraft_doc::ShapeStroke>,
     /// The options bar's stroke width, alignment and colour, kept while the stroke is off (No
@@ -111,6 +118,7 @@ impl Default for FrameToolUi {
             sides: 5,
             radius: 0.0,
             star_ratio: 100.0,
+            smooth_indents: false,
             stroke: None,
             stroke_style: default_stroke_style(),
             target: Target::Frame,
@@ -175,7 +183,7 @@ fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, mods: Mods
 }
 
 /// A press inside a frame that holds an image (#13878): a drag moves the image alone, one "Move" step on release,
-/// and leaves it the active layer; a click keeps frame and image selected. Without a frame, a shape lying above an
+/// and leaves it the active layer; a click keeps what the press selected. Without a frame, a shape lying above an
 /// empty frame under the press (#13882): a drag moves the shape and the frame stays.
 struct ImageMove {
     frame: Option<LayerId>,
@@ -209,13 +217,30 @@ pub(crate) struct FrameTool {
     image: Option<ImageMove>,
     content: Option<ContentPress>,
     next_gesture: GestureId,
+    /// The document point the press that draws a frame went down on, until the pointer has moved [`MIN_DRAG`] from it:
+    /// so long the gesture is a click that slipped.
+    slip: Option<KPoint>,
 }
 impl Default for FrameTool {
     fn default() -> Self {
-        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1) }
+        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1), slip: None }
     }
 }
+
+/// The shortest drag that makes a frame, in screen (device) pixels along either screen axis. The pointer's way counts,
+/// not the box: the shape drag has rounded that to document pixels, which are large in a magnified view.
+const MIN_DRAG: f32 = 4.0;
+
 impl FrameTool {
+    /// Takes the pointer at `pos` in `view`, on a screen of `ppp` device pixels per point. A view that scrolls under a
+    /// still pointer draws too.
+    fn moved_to(&mut self, pos: Pos2, view: &craft::behavior::CanvasView, ppp: f32) {
+        // A way of 4 pixels may come out a hair shorter in points.
+        if self.slip.is_some_and(|press| (pos - view.to_screen(press)).abs().max_elem() * ppp >= MIN_DRAG - 0.01) {
+            self.slip = None;
+        }
+    }
+
     #[cfg(test)]
     /// Whether a gesture of the tool runs.
     pub(crate) fn busy(&self) -> bool {
@@ -252,8 +277,7 @@ fn content_layer(app: &PhotocraftApp, r: [i64; 4]) -> Result<Option<u64>, String
             if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || st.doc.is_background(l.id) || !path_visible(&st.doc, &path) {
                 return None;
             }
-            let locks = st.doc.effective_locks(l.id);
-            if locks.position || locks.all || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
+            if photocraft_engine::frame_cmds::locked_out_of_new_frame(&st.doc, l.id) || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
                 return None;
             }
             let b = photocraft_engine::transform_cmds::transform_bounds(&st.doc, l);
@@ -299,9 +323,22 @@ pub(crate) fn select(app: &mut PhotocraftApp, id: LayerId, target: Target) {
         report(app, Err(e));
     }
 }
+/// The first child of frame `id`: its content, if it has any.
+fn content_of(app: &PhotocraftApp, id: LayerId) -> Option<LayerId> {
+    app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id)
+}
+/// The layer selecting `target` of frame `id` makes active.
+fn layer_for(app: &PhotocraftApp, id: LayerId, target: Target) -> LayerId {
+    if target == Target::Content { content_of(app, id).unwrap_or(id) } else { id }
+}
+/// The layer a `frameTarget` of `target` makes active when a frame is selected, and `None` when none is: then it
+/// only sets the tool's target and leaves the layer and the mask target as they are.
+pub(crate) fn selected_target_layer(app: &PhotocraftApp, target: Target) -> Option<LayerId> {
+    selected(app).map(|l| layer_for(app, l.id, target))
+}
 pub(crate) fn select_result(app: &mut PhotocraftApp, id: LayerId, target: Target) -> Result<(), String> {
-    let child = app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id);
-    let layer = if target == Target::Content { child.unwrap_or(id) } else { id };
+    let child = content_of(app, id);
+    let layer = layer_for(app, id, target);
     app.run("layer.select", json!({"layer":layer.0}))?;
     app.ui.frame_tool.target = if child.is_none() { Target::Frame } else { target };
     app.ui.frame_tool.selected = Some(id.0);
@@ -348,6 +385,9 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     }
     if let Some(percent) = star_percent(&app.ui.frame_tool) {
         p["starRatio"] = json!(percent);
+        if app.ui.frame_tool.smooth_indents {
+            p["smoothIndents"] = json!(true);
+        }
     }
     if shape == "custom"
         && let Some(sh) = crate::panels::preset_browser::chosen_shape(app)
@@ -557,12 +597,12 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
     }
     let zoom = f64::from(app.point_zoom());
     let active = selected(app).map(|l| (l.id, target(app, l)));
-    // A handle of the selected image's bounds reaches outside the frame.
-    let content_control = active.is_some_and(|(id, t)| {
+    let image_part = active.filter(|(_, t)| *t == Target::Content).and_then(|(id, _)| {
         let reference_point = app.session.prefs().tools.show_reference_point;
-        t == Target::Content
-            && child_box(app, id).is_some_and(|b| matches!(content_part(&b, at, reach, reference_point), BoxPart::Corner(_) | BoxPart::Edge(_)))
+        child_box(app, id).map(|b| content_part(&b, at, reach, reference_point))
     });
+    // A handle of the selected image's bounds reaches outside the frame.
+    let content_control = matches!(image_part, Some(BoxPart::Corner(_) | BoxPart::Edge(_)));
     let Some(id) = content_control.then(|| active.map(|(id, _)| id)).flatten().or_else(|| frame_at(app, p)) else { return Pressed::Draw };
     // A shape lying above an empty frame where the press is: the drag moves the shape, one "Move" step, and the
     // frame stays (#13882). The frame's bounds are no gesture for it, so it does not snap them.
@@ -591,8 +631,10 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
         (f, t, l.children().and_then(|c| c.first()).map(|c| c.id))
     };
     select(app, id, t);
-    // Inside a frame with an image: a drag moves the image alone and a click keeps both selected (#13878).
-    if t == Target::Both
+    // Inside a frame with an image: a drag moves the image alone and a click keeps the selection (#13878), also when
+    // the image is the selected one (#33936). Its handles, and a press beside it, open its transform box below.
+    let on_image = !content_control && image_part != Some(BoxPart::Outside);
+    if (t == Target::Both || (t == Target::Content && on_image))
         && let Some(image) = image
     {
         return Pressed::Image(ImageMove { frame: Some(id), image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
@@ -690,11 +732,10 @@ fn drag_content(app: &mut PhotocraftApp, c: &mut ContentPress, to: KPoint, mods:
 /// The release of a content press: the box's Commit (when it moved) and the automatic commit of the session.
 fn release_content(app: &mut PhotocraftApp, c: &ContentPress, to: KPoint, mods: Mods) {
     if !c.begun {
-        // A click moved nothing: the session its press opened ends with the press, as the release of any press that
-        // opened one. The untouched box closes without a step.
+        // A click moved nothing: the session its press opened ends with the press, without a step. A commit would add
+        // one, as it does for an untouched box on a smart object (#33936).
         if app.ui.frame_tool.auto_transform {
-            app.ui.frame_tool.auto_transform = false;
-            crate::transform_tool::commit(app);
+            crate::transform_tool::cancel(app);
         }
         return;
     }
@@ -725,7 +766,8 @@ fn release_image(app: &mut PhotocraftApp, m: ImageMove, at: KPoint, mods: Mods, 
     if let Some(frame) = frame {
         select(app, frame, Target::Content);
     }
-    let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy}));
+    // `nest`: a move by hand keeps a smart object's pixels, as the drag showed them (#28338).
+    let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy,"nest":false}));
     report(app, r);
 }
 
@@ -754,7 +796,7 @@ fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, mods: Mods, now: f64) -> boo
         f.transform = Affine::translate(dx, dy).mul(&f.transform);
         ("layer.frame.set", json!({"layer":id.0,"transform":f.transform.m}))
     } else {
-        ("layer.translate", json!({"layer":if t==Target::Content{child.unwrap_or(id).0}else{id.0},"dx":dx,"dy":dy}))
+        ("layer.translate", json!({"layer":if t==Target::Content{child.unwrap_or(id).0}else{id.0},"dx":dx,"dy":dy,"nest":false}))
     };
     let r = crate::nudge_bundle::run(app, "frame", command, params);
     report(app, r);
@@ -795,12 +837,15 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut FrameTool, _response: &
     }
 }
 
+/// The whole-pixel box both the live outline and the command use.
+fn rounded_frame_rect(b: KRect) -> Option<[i64; 4]> {
+    let r = [b.x0, b.y0, b.x1, b.y1].map(|v| v.round() as i64);
+    (r[2] > r[0] && r[3] > r[1]).then_some(r)
+}
+
 /// Makes a frame in the drawn box, around the active layer's image when the box overlaps it, and selects it.
 fn make_frame(app: &mut PhotocraftApp, b: KRect) {
-    let r = [b.x0, b.y0, b.x1, b.y1].map(|v| v.round() as i64);
-    if r[2] <= r[0] || r[3] <= r[1] {
-        return;
-    }
+    let Some(r) = rounded_frame_rect(b) else { return };
     let mut p = shape_params(app, r);
     match content_layer(app, r) {
         Ok(Some(id)) => p["layer"] = json!(id),
@@ -831,6 +876,7 @@ impl CanvasTool for FramePass<'_> {
         match scope.with_app(|app| press_rule(app, at, clicks, reach, &style, mods)) {
             Pressed::Draw => {
                 if self.scope.with_app(|app| app.session.is_enabled("layer.new.frame")) {
+                    self.state.slip = Some(at);
                     self.state.draw.press(pointer, cx)
                 } else {
                     // Bitmap and Indexed Color documents make no frame (#13886): no drag, preview or
@@ -863,7 +909,7 @@ impl CanvasTool for FramePass<'_> {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (scope, time) = (self.scope, cx.time);
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.as_mut() {
             scope.with_app(|app| drag_content(app, c, at, pointer.mods, time));
@@ -880,13 +926,14 @@ impl CanvasTool for FramePass<'_> {
                 scope.with_app(|app| update_preview(app, layer, proposed));
             }
         } else {
+            self.state.moved_to(pointer.pos, &view, ppp);
             self.state.draw.drag(pointer, cx);
         }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let scope = self.scope;
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.take() {
             scope.with_app(|app| release_content(app, &c, at, pointer.mods));
@@ -914,7 +961,12 @@ impl CanvasTool for FramePass<'_> {
                 }
             });
         } else {
-            self.state.draw.release(pointer, cx);
+            self.state.moved_to(pointer.pos, &view, ppp);
+            if self.state.slip.take().is_some() {
+                self.state.draw.cancel(CancelReason::Dismissed, cx);
+            } else {
+                self.state.draw.release(pointer, cx);
+            }
         }
     }
 
@@ -924,8 +976,9 @@ impl CanvasTool for FramePass<'_> {
         self.state.moving = None;
         self.state.image = None;
         // Escape while a frame is drawn makes it as drawn, as the reference application does (#13866); a drag still
-        // inside the click distance has no shape and makes nothing.
-        let drawn = (reason == CancelReason::Escape).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
+        // inside the click distance makes nothing.
+        let slipped = self.state.slip.take().is_some();
+        let drawn = (reason == CancelReason::Escape && !slipped).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
         scope.with_app(|app| {
             app.frame_preview = None;
             app.ui.frame_tool.moving = None;
@@ -956,7 +1009,23 @@ impl CanvasTool for FramePass<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        self.state.draw.paint(draw, cx);
+        if !self.scope.with_app(|app| current_shape(&app.ui.frame_tool) == "polygon") {
+            self.state.draw.paint(draw, cx);
+            return;
+        }
+        // Polygon and Star frames have their own outline and corner rules. Keep the framework's
+        // box drag, but use the very path the engine will create on release (#26358).
+        let (Some(shape), Some(space), Some(style)) = (self.state.draw.shape(), cx.space(), cx.style()) else { return };
+        let Some(rect) = rounded_frame_rect(shape.bounds()) else { return };
+        let Some(outline) = self.scope.with_app(|app| photocraft_engine::frame_cmds::preview_outline(&shape_params(app, rect)).ok()) else { return };
+        let overlay = &style.tokens.color.overlay;
+        for line in photocraft_vector::flatten::flatten_path(&outline, space.view.doc_len(0.25)) {
+            let points = line.pts.iter().map(|&(x, y)| space.view.to_screen(KPoint::new(x, y))).collect();
+            let (points, closed) = line_run(points, line.closed);
+            let shape = if closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) };
+            draw.stroke(&shape, StrokeWidth::Thick, style.color(overlay.halo));
+            draw.stroke(&shape, StrokeWidth::Medium, style.color(overlay.ghost));
+        }
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
@@ -1079,15 +1148,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         return false;
     }
     // An icon entry's label is its tooltip and accessible name.
+    // The ids are literals so the source scan in `icons.rs` checks that each one resolves (#33939).
     let entries: Vec<Entry<String>> = [
-        ("square", "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
-        ("circle", "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
-        ("triangle", "triangle", tl!("Use the mouse to create a new triangular Frame")),
-        ("pentagon", "polygon", tl!("Use the mouse to create a new polygonal Frame")),
-        ("shapes", "custom", tl!("Use the mouse to create a new custom Frame")),
+        (IconId::new("square"), "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
+        (IconId::new("circle"), "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
+        (IconId::new("triangle"), "triangle", tl!("Use the mouse to create a new triangular Frame")),
+        (IconId::new("pentagon"), "polygon", tl!("Use the mouse to create a new polygonal Frame")),
+        (IconId::new("cloud"), "custom", tl!("Use the mouse to create a new custom Frame")),
     ]
     .into_iter()
-    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(IconId::new(icon)))
+    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(icon))
     .collect();
     let current = current_shape(&app.ui.frame_tool).to_string();
     let mut shape = current.clone();
@@ -1125,6 +1195,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
         }
+        // Usable at every ratio, 100 % included, as in the reference application (#33935).
+        Checkbox::new(Bind::bound(&mut app.ui.frame_tool.smooth_indents)).label(tl!("Smooth Star Indents").to_owned()).show(ui);
     }
     if app.ui.frame_tool.shape == "custom" {
         crate::preset_panels::shape_picker(app, ui);
@@ -1175,7 +1247,8 @@ pub(crate) fn confirm_frame_stroke_color(app: &mut PhotocraftApp, document: DocI
         _ => 1.0,
     };
     s.paint = photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(color.r, color.g, color.b, alpha));
-    app.run("layer.frame.set", json!({"layer": layer.0, "stroke": stroke::json(&s)}))
+    // The page's stroke colour is a "Set Frame Stroke" step too (#31351).
+    app.run("layer.frame.set", json!({"layer": layer.0, "stroke": stroke::json(&s), "historyName": photocraft_engine::frame_cmds::SET_FRAME_STROKE}))
 }
 
 /// The Frame tool's options-bar stroke (#13873): the stroke swatch (No Color by default) with the recent colours and
@@ -1186,11 +1259,11 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     let stroke = app.ui.frame_tool.stroke.clone();
     let mut style = stroke.clone().unwrap_or_else(|| app.ui.frame_tool.stroke_style.clone());
     let mut changed: Option<Option<photocraft_doc::ShapeStroke>> = None;
-    let bg = app.session.tools.background;
     let recent: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
     let shown = crate::shape_paint_ui::paint_of(stroke.as_ref().map(|s| &s.paint));
-    let fallback = crate::shape_paint_ui::srgba(bg);
+    // Solid turns the stroke on in its own colour, kept while it is off (#33951).
+    let fallback = stroke::color_of(&style);
     // No gradient or pattern editor is supplied, so the chip offers only No Color and Solid Color.
     let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), fallback)
         .tooltip(tl!("Set Frame stroke type"))
@@ -1283,3 +1356,8 @@ pub(crate) fn transformed_frame(app: &PhotocraftApp, t: &FreeTransform) -> Resul
 
 #[cfg(test)]
 mod content_active_tests;
+
+#[cfg(test)]
+mod properties_history_tests;
+#[cfg(test)]
+mod properties_inset_image_tests;

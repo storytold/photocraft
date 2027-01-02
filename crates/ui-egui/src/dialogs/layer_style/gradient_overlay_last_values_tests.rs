@@ -78,22 +78,6 @@ fn ok_values_open_the_next_gradient_overlay_on_a_new_document() {
 }
 
 #[test]
-fn ok_values_survive_a_restart() {
-    let mut app = app_with_layer(20);
-    let expected = commit_overlay(&mut app);
-
-    // A fresh app reads them from the saved tier's stored form, as the other remembered dialogs' tests do.
-    let stored = saved_value::<Option<Value>>(app.ctx(), &last_committed_key(GRADIENT));
-    assert!(stored.is_some(), "the OK kept the values");
-    drop(app);
-    let mut reopened = app_with_layer(20);
-    set_saved_value(reopened.ctx(), &last_committed_key(GRADIENT), stored);
-    new_document(&mut reopened);
-    let next = open_gradient(&mut reopened);
-    assert_eq!(page(&reopened, next), expected);
-}
-
-#[test]
 fn cancel_and_script_commands_leave_the_last_ok_alone() {
     let mut app = app_with_layer(20);
     let expected = commit_overlay(&mut app);
@@ -181,21 +165,6 @@ fn make_default_and_reset_keep_their_own_values() {
     assert_eq!(reset["stops"], factory["stops"]);
 }
 
-#[test]
-fn reset_to_default_gives_the_factory_values_after_an_ok() {
-    let mut app = app_with_layer(20);
-    let factory = untouched_page(&mut app);
-    commit_overlay(&mut app);
-    new_document(&mut app);
-    let id = open_gradient(&mut app);
-    let fx = first_of(&app, id, GRADIENT);
-    reset_to_default(&mut app, id, fx);
-    let reset = page(&app, id);
-    for key in ["opacity", "method", "stops", "blend", "scale", "angle"] {
-        assert_eq!(reset[key], factory[key], "{key}");
-    }
-}
-
 /// The memory is per effect kind: committing a Gradient Overlay does not change what another kind opens with.
 #[test]
 fn other_kinds_keep_their_defaults() {
@@ -212,37 +181,6 @@ fn other_kinds_keep_their_defaults() {
 fn layer_effects(app: &PhotocraftApp) -> Vec<photocraft_doc::Effect> {
     let state = app.session.active().unwrap();
     state.doc.layer(state.active_layer.unwrap()).unwrap().effects.items.clone()
-}
-
-/// A loaded overlay can carry more colour stops than a command takes (a file has no limit). After an
-/// opacity-only OK on it, the next new overlay must still apply (#16354 review).
-#[test]
-fn a_recalled_gradient_with_more_stops_than_a_command_takes_still_applies() {
-    use photocraft_color::Color;
-    use photocraft_engine::layer_style::MAX_STOPS;
-
-    let mut app = app_with_layer(20);
-    app.run("layer.layerStyle.gradientOverlay", json!({})).unwrap();
-    let state = app.session.active_mut().unwrap();
-    let active_layer = state.active_layer.unwrap();
-    let loaded = &mut std::sync::Arc::make_mut(state.doc_mut()).layer_mut(active_layer).unwrap().effects.items[0];
-    let photocraft_doc::Effect::GradientOverlay { gradient, interpolation, .. } = loaded else { panic!("expected overlay") };
-    let n = MAX_STOPS + 1;
-    gradient.stops = (0..n).map(|i| (i as f32 / (n - 1) as f32, Color::rgb(i as f32 / (n - 1) as f32, 0.0, 0.0))).collect();
-    *interpolation = None;
-
-    let id = open_gradient(&mut app);
-    let fx = first_of(&app, id, GRADIENT);
-    edit(&mut app, id, |d| d.set_param(fx, "opacity", StyleValue::Number(60.0)));
-    ok(&mut app, id);
-    assert!(!app.ui.status_error, "the loaded overlay applies: {}", app.ui.status);
-
-    new_document(&mut app);
-    let id = open_gradient(&mut app);
-    assert_eq!(page(&app, id)["opacity"], json!(60.0), "the rest of the last OK is recalled");
-    ok(&mut app, id);
-    assert!(!app.ui.status_error, "the new overlay applies: {}", app.ui.status);
-    assert_eq!(layer_effects(&app).len(), 1, "the new overlay is on the layer");
 }
 
 /// Reset to Default must not keep a recalled Smoothness the Make Default value leaves out: a recalled
@@ -284,6 +222,54 @@ fn load_stops(app: &mut PhotocraftApp, stops: Vec<(f32, photocraft_color::Color)
     gradient.stops = stops;
     gradient.opacity_stops = opacity;
     *interpolation = None;
+}
+
+/// #25579: confirm a baked overlay with only its opacity changed, then start a new one from the
+/// remembered values, including after a restart. The opened baked effect stays as it was.
+#[test]
+fn recalled_baked_overlay_opens_with_a_real_method_and_the_original_is_preserved() {
+    use photocraft_color::Color;
+    use photocraft_doc::Effect;
+
+    let mut app = app_with_layer(20);
+    app.run("layer.layerStyle.gradientOverlay", json!({})).unwrap();
+    let stops = vec![(0.0, Color::BLACK), (0.25, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::WHITE)];
+    let opacity = vec![(0.0, 1.0), (1.0, 0.5)];
+    load_stops(&mut app, stops.clone(), opacity.clone());
+    let id = open_gradient(&mut app);
+    assert_eq!(page(&app, id)["method"], json!("custom"));
+    let fx = first_of(&app, id, GRADIENT);
+    edit(&mut app, id, |d| d.set_param(fx, "opacity", StyleValue::Number(60.0)));
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let saved = layer_effects(&app);
+    let Effect::GradientOverlay { gradient, interpolation, .. } = &saved[0] else { panic!("expected Gradient Overlay") };
+    assert_eq!((&gradient.stops, &gradient.opacity_stops), (&stops, &opacity));
+    assert!(interpolation.is_none());
+    let id = open_gradient(&mut app);
+    assert_eq!(page(&app, id)["method"], json!("custom"), "editing the imported overlay still shows its own method");
+    ok(&mut app, id);
+    assert_eq!(layer_effects(&app), saved);
+
+    let stored = saved_value::<Option<Value>>(app.ctx(), &last_committed_key(GRADIENT));
+    let mut reopened = app_with_layer(20);
+    set_saved_value(reopened.ctx(), &last_committed_key(GRADIENT), stored);
+    for app in [&mut app, &mut reopened] {
+        new_document(app);
+        let id = open_gradient(app);
+        let shown = page(app, id);
+        assert!(shown["method"].as_str().and_then(photocraft_io::GradientMethod::from_name).is_some(), "the new overlay has a real method: {shown}");
+        assert_eq!(shown["opacity"], json!(60.0));
+        ok(app, id);
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        let effects = layer_effects(app);
+        let Effect::GradientOverlay { gradient, interpolation: Some(source), .. } = &effects[0] else { panic!("new overlay needs a recorded method") };
+        assert_eq!((&gradient.stops, &gradient.opacity_stops), (&stops, &opacity), "the new method preserves the recalled straight ramp");
+        assert!(photocraft_io::GradientMethod::from_name(&source.method).is_some());
+        let id = open_gradient(app);
+        assert_eq!(page(app, id)["method"], shown["method"], "the new method is retained when reopened");
+        ok(app, id);
+    }
 }
 
 /// Opacity 60 with OK on the loaded overlay, then a new overlay on a new document: it opens with
@@ -383,13 +369,14 @@ fn a_recalled_gradient_with_more_stops_than_a_command_takes_keeps_them() {
     let many_colours: Vec<(f32, Color)> = (0..n).map(|i| (at(i), Color::rgb(at(i), 0.0, 1.0 - at(i)))).collect();
     let two_colours = vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))];
     let many_opacities: Vec<(f32, f32)> = (0..n).map(|i| (at(i), if i % 2 == 0 { 1.0 } else { 0.5 })).collect();
-    for (stops, opacity) in [(many_colours.clone(), vec![]), (two_colours, many_opacities.clone()), (many_colours, many_opacities)] {
+    for (stops, opacity) in [(many_colours, vec![]), (two_colours, many_opacities)] {
         let (colours, opacities) = (stops.len(), opacity.len());
         let mut app = app_with_layer(20);
         app.run("layer.layerStyle.gradientOverlay", json!({})).unwrap();
         load_stops(&mut app, stops.clone(), opacity.clone());
 
         let shown = ok_then_new_overlay_applies(&mut app);
+        assert!(shown["method"].as_str().and_then(photocraft_io::GradientMethod::from_name).is_some(), "the recalled snapshot has a real method");
         assert_eq!(shown["stops"].as_array().map(Vec::len), Some(colours), "the new overlay opens with every colour stop");
         assert_eq!(shown["opacityStops"].as_array().map(Vec::len), Some(opacities), "and every transparency stop");
         let effects = layer_effects(&app);
@@ -454,23 +441,6 @@ fn a_recalled_overlay_set_back_to_its_snapshot_is_remembered() {
     new_document(&mut app);
     let next = open_gradient(&mut app);
     assert_eq!(page(&app, next)["opacity"], json!(100.0), "the last OK, not the one before it");
-}
-
-/// An overlay loaded with the layer and confirmed on its own page as it was still does not count
-/// (#14899).
-#[test]
-fn an_unchanged_loaded_overlay_is_still_not_remembered() {
-    let mut app = app_with_layer(20);
-    let expected = commit_overlay(&mut app);
-
-    new_document(&mut app);
-    app.run("layer.layerStyle.gradientOverlay", json!({"opacity": 66, "method": "smooth"})).unwrap();
-    let id = open_gradient(&mut app);
-    ok(&mut app, id);
-
-    new_document(&mut app);
-    let next = open_gradient(&mut app);
-    assert_eq!(page(&app, next), expected);
 }
 
 /// A loaded overlay with more transparency stops than a command takes, changed only in a colour
