@@ -52,6 +52,25 @@ fn an_image_larger_than_the_file_keeps_the_dialog_until_it_fits() {
 }
 
 #[test]
+fn a_count_or_transparency_the_reader_refuses_keeps_the_dialog() {
+    let mut h = asked("refused-count", NOTES);
+    for count in [5, 15] {
+        set(&mut h, "channels", json!(count));
+        refused(&mut h, "Only a Count of 1, 2, 3, 4 or 16");
+    }
+    set(&mut h, "width", json!(1));
+    set(&mut h, "height", json!(1));
+    set(&mut h, "channels", json!(16));
+    set(&mut h, "transparency", json!(true));
+    refused(&mut h, "16 channels can't be read with Last Channel is Transparency");
+    // Corrected in the same dialog, OK opens the file.
+    set(&mut h, "transparency", json!(false));
+    ok(&mut h).unwrap();
+    assert!(dialog(&h).is_none());
+    assert_eq!(h.state().session.active().unwrap().doc.channels.len(), 13);
+}
+
+#[test]
 fn a_missing_width_or_height_keeps_the_dialog() {
     // No size is proposed for 17 bytes, and a side once set takes no 0 again, so each side starts from a new dialog.
     for only in ["width", "height"] {

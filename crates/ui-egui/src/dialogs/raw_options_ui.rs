@@ -8,9 +8,12 @@
 //! without the dialog; Cancel and Escape open nothing. Automation never sees the dialog: it passes
 //! the fields itself.
 //!
-//! Not measured, so not offered: what Swap and Guess do, and what the reader refuses (shown greyed
-//! out): 16 and 32 bits with their Byte Order, and Retain When Saving. Interleaved and Last Channel
-//! is Transparency are greyed and unticked while Count is 1.
+//! Not measured, so not offered: what Swap and Guess do, and what the reader refuses: 16 and 32
+//! bits with their Byte Order (shown greyed out), and Retain When Saving. Count takes any number a
+//! file can hold, but OK is held for the ones the reader refuses (anything but 1, 2, 3, 4 or 16, and
+//! 16 with Last Channel is Transparency), so no layout is sent that the reader turns down.
+//! Interleaved and Last Channel is Transparency are greyed and unticked while Count is 1. Raising
+//! Count to 2 or more ticks Interleaved, or puts back the choice made the last time it was 2 or more.
 //!
 //! Only a camera raw check can need more than the file's first bytes: a TIFF-structured file longer
 //! than [`HEAD`] is read off the UI thread ([`Check`]) and the dialog opens when that is done.
@@ -173,18 +176,44 @@ pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) 
         let kept: Vec<_> = start.iter().filter_map(|(key, _)| Some((key.to_owned(), last.get(key)?.clone()))).collect();
         kept.into_iter().for_each(|(key, value)| start.set(key, value));
     }
-    let prev_channels = std::sync::atomic::AtomicI64::new(start.int("channels").unwrap_or(1));
+    let opening = start.clone();
+    let opening_count = start.int("channels").unwrap_or(1);
+    let state = std::sync::Mutex::new(CountState { count: opening_count, interleaved: opening_count < 2 || start.bool("interleaved").unwrap_or(true) });
     params::open_param_unsaved(app, KIND, start, captured, move |fields: &mut DialogFields| {
-        let count = fields.int("channels").unwrap_or(1);
-        let prev = prev_channels.swap(count, std::sync::atomic::Ordering::Relaxed);
-        if count >= 2 && prev < 2 {
-            fields.set("interleaved", FieldValue::Bool(true));
-        } else if count < 2 && prev >= 2 {
-            fields.set("interleaved", FieldValue::Bool(false));
-            fields.set("transparency", FieldValue::Bool(false));
-        }
+        let count = {
+            let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            follow_count(fields, &opening, &mut state);
+            state.count
+        };
         ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len, count)).values(Bind::bound(fields))
     })
+}
+
+/// What the form remembers between passes to tell a raised Count from values put back.
+struct CountState {
+    /// Count as of the last pass.
+    count: i64,
+    /// Interleaved as last set while Count was 2 or more: the choice kept while Count passes through 1.
+    interleaved: bool,
+}
+
+/// One pass over the Count rules. Count rising from 1 to 2 or more ticks Interleaved, or puts back
+/// the choice made the last time Count was 2 or more (typing `16` over a `4` passes through `1`).
+/// Values put back whole leave it alone: Reset restores the opening values, and an Undo that
+/// restores Interleaved ticked is not a raised Count, which always arrives with it unticked.
+/// Count back at 1 greys and unticks Interleaved and Last Channel is Transparency.
+fn follow_count(fields: &mut DialogFields, opening: &DialogFields, state: &mut CountState) {
+    let count = fields.int("channels").unwrap_or(1);
+    let prev = std::mem::replace(&mut state.count, count);
+    if count >= 2 {
+        if prev < 2 && fields.bool("interleaved") != Some(true) && fields != opening {
+            fields.set("interleaved", FieldValue::Bool(state.interleaved));
+        }
+        state.interleaved = fields.bool("interleaved").unwrap_or(state.interleaved);
+    } else if prev >= 2 {
+        fields.set("interleaved", FieldValue::Bool(false));
+        fields.set("transparency", FieldValue::Bool(false));
+    }
 }
 
 /// The form's rows. Width, Height, Count and Header Size stop at what a file of `len` bytes can hold.
@@ -227,19 +256,43 @@ fn rows(describe: &str, layout: &RawLayout, len: u64, channels: i64) -> Vec<Para
     ]
 }
 
+/// Why the reader would refuse the Count, depth and Last Channel is Transparency of `params` (from [`answer`]),
+/// by the reader's own rule ([`RawLayout::supported`]); `None` when it opens them.
+fn unreadable(params: &Value) -> Option<String> {
+    let number = |key: &str| u32::try_from(params[key].as_u64().unwrap_or(0)).unwrap_or(u32::MAX);
+    let mut layout = RawLayout::defaults_for(0);
+    layout.channels = number("channels");
+    layout.depth = number("depth");
+    layout.transparency = params["transparency"].as_bool().unwrap_or(false);
+    layout.supported().err()?;
+    Some(if layout.depth != 8 {
+        tl!("Only 8 bits can be read so far").to_owned()
+    } else if layout.channels == 16 {
+        tl!("16 channels can't be read with Last Channel is Transparency.").to_owned()
+    } else if layout.channels == 1 {
+        tl!("Last Channel is Transparency needs a Count of 2 or more.").to_owned()
+    } else {
+        tl!("Only a Count of 1, 2, 3, 4 or 16 can be read so far.").to_owned()
+    })
+}
+
 /// The bytes the header and the image of `params` (from [`answer`]) take.
 fn needed(params: &Value) -> u128 {
     let value = |key: &str| u128::from(params[key].as_u64().unwrap_or(0));
     value("header") + value("width") * value("height") * value("channels") * (value("depth") / 8)
 }
 
-/// OK is held while the width or height is missing (0) or the image and its header take more bytes than the file has.
+/// OK is held while the width or height is missing (0), the Count or Last Channel is Transparency
+/// is one the reader refuses (see [`RawLayout::supported`]), or the image and its header take more bytes than the file has.
 /// An image smaller than the file is left to [`run`] (#29370).
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let opened = params::captured(app, &result.key);
     let layout = answer(&json!({}), &result.fields);
     if ["width", "height"].iter().any(|side| layout[*side].as_u64().unwrap_or(0) == 0) {
         return Err(Label::from(tl!("Enter both a width and a height.")));
+    }
+    if let Some(refusal) = unreadable(&layout) {
+        return Err(Label::from(refusal));
     }
     if opened["bytes"].as_u64().is_some_and(|len| needed(&layout) > u128::from(len)) {
         return Err(Label::from(tl!("The image is larger than the file. Enter a smaller size or header.")));

@@ -354,8 +354,9 @@ pub const RAW_LAYOUT_KEYS: &[&str] = &["width", "height", "channels", "depth", "
 
 /// Photoshop Raw's layout from `file.openAs`'s params (#14051): `None` unless `as` is `raw` and
 /// at least one of [`RAW_LAYOUT_KEYS`] is given, so a bare `raw` stays the camera raw type it was.
-/// `width` and `height` are required; the rest start at Raw Options' values (1 interleaved
-/// channel at 8 bits, Mac byte order, no transparency, no header). Only the value types are checked
+/// `width` and `height` are required; the rest default to 1 channel at 8 bits, Interleaved on
+/// (what Raw Options ticks once Count is 2 or more), Mac byte order, no transparency, no header.
+/// `transparency` needs at least 2 channels and is refused at 1. Only the value types are checked
 /// here: what a file can hold is [`photocraft_io::photoshop_raw::RawLayout::check`]'s to say.
 pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw::RawLayout>> {
     use photocraft_io::photoshop_raw::{ByteOrder, RawLayout};

@@ -13,8 +13,8 @@
 //! - 16 channels (`transparency` off): RGB, locked Background, plus 13 alpha channels (`Alpha 1`
 //!   to `Alpha 13`).
 //!
-//! Layouts whose result was not measured (5..=15 or > 16 channels, 16 channels with transparency,
-//! 16 or 32 bits) and sizes that don't match the file are refused with an error rather than
+//! Layouts whose result was not measured (5..=15 or > 16 channels, 1 or 16 channels with
+//! transparency, 16 or 32 bits) and sizes that don't match the file are refused with an error rather than
 //! guessed at.
 
 use photocraft_codecs::{ChannelLayout, Image};
@@ -102,7 +102,8 @@ impl RawLayout {
             )));
         }
         match (self.channels, self.transparency) {
-            (1, _) => Ok(RawKind::Grayscale),
+            (1, false) => Ok(RawKind::Grayscale),
+            (1, true) => Err(IoError::Unsupported("Last Channel is Transparency needs at least 2 channels".into())),
             (2, false) => Ok(RawKind::Multichannel),
             (2, true) => Ok(RawKind::GrayscaleAlpha),
             (3, false) => Ok(RawKind::Rgb),
@@ -113,6 +114,12 @@ impl RawLayout {
             (16, true) => Err(IoError::Unsupported("16 channels with Last Channel is Transparency cannot be read so far".into())),
             (c, _) => Err(IoError::Unsupported(format!("only 1, 2, 3, 4 or 16 channels at 8 bits can be read so far, not {c} channel(s)"))),
         }
+    }
+
+    /// Whether the reader opens this combination of depth, channel count and transparency at all,
+    /// whatever the size: the refusal [`RawLayout::check`] gives for an unmeasured one.
+    pub fn supported(&self) -> Result<(), IoError> {
+        self.kind().map(|_| ())
     }
 
     /// Whether this layout can be read from a file of `len` bytes, with the reason when it can't:
@@ -204,7 +211,7 @@ fn plane_surface(width: u32, height: u32, pixels: &[u8], channels: usize, channe
             strip.extend_from_slice(&pixels[plane_start..plane_start + len]);
         }
         let rect = Rect::new(0, y as i32, cw, bottom as i32);
-        surface.try_write_interleaved(rect, &strip).map_err(|e| IoError::OutOfMemory(format!("photoshop raw channel allocation: {e}")))?;
+        surface.try_write_interleaved(rect, &strip).map_err(|e| crate::flat::alloc_error(e, width, height))?;
     }
     surface.prune();
     Ok(surface)
@@ -215,6 +222,13 @@ fn plane_surface(width: u32, height: u32, pixels: &[u8], channels: usize, channe
 /// Raw writer, so Save never writes the document back over the file it came from. As for every
 /// other open, a scratch-disk failure while the tiles are built is an error, not a document.
 pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResult, IoError> {
+    import_with_memory(name, bytes, layout, crate::memory::available())
+}
+
+/// [`import`], with the memory the machine can still use given (see [`crate::memory::available`]):
+/// `None` when it isn't known. The channel planes built beside the file's bytes are checked
+/// against it before they exist, as a flat image's tiles are.
+fn import_with_memory(name: &str, bytes: &[u8], layout: &RawLayout, available: Option<u64>) -> Result<ImportResult, IoError> {
     let scratch_generation = photocraft_raster::spill::read_error_generation();
     layout.check(bytes.len() as u64)?;
     let kind = layout.kind()?;
@@ -233,6 +247,10 @@ pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResu
                 RawKind::Cmyk => (ChannelLayout::Cmyk, 4, true),
                 RawKind::Multichannel => return Err(IoError::Unsupported("unexpected multichannel layout".into())),
             };
+            if kind == RawKind::RgbWithAlphas {
+                // `image_to_document` checks the RGB layer; the 13 alpha planes come after it.
+                crate::flat::check_planes_fit(layout.width, layout.height, (in_ch - 3) as u64, available)?;
+            }
             let owned = pack_interleaved(pixels, n_px, in_ch, out_ch, layout.interleaved, invert)?;
             let img = Image::from_u8(layout.width, layout.height, ch_layout, owned)?;
             let mut r = crate::flat::image_to_document(name, &img)?;
@@ -245,6 +263,7 @@ pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResu
             r
         }
         RawKind::Multichannel => {
+            crate::flat::check_planes_fit(layout.width, layout.height, in_ch as u64, available)?;
             let mut doc = Document::new(name, Size::new(layout.width, layout.height), ColorMode::Multichannel, SampleType::U8);
             let mut background = Layer::raster("Background", doc.pixel_format());
             background.locks.transparency = true;

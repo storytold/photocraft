@@ -4,7 +4,7 @@
 use photocraft_color::{ColorMode, SampleType};
 
 use crate::IoError;
-use crate::photoshop_raw::{ByteOrder, RawLayout, import};
+use crate::photoshop_raw::{ByteOrder, RawLayout, import, import_with_memory};
 
 fn layout(width: u32, height: u32, channels: u32, interleaved: bool, transparency: bool) -> RawLayout {
     RawLayout { width, height, channels, depth: 8, byte_order: ByteOrder::Mac, interleaved, transparency, header: 0 }
@@ -196,12 +196,30 @@ fn unmeasured_channel_counts_depths_and_16_channel_transparency_are_refused() {
     let err = import("ch16-t.raw", &[0u8; 16], &layout(1, 1, 16, true, true)).unwrap_err();
     assert!(matches!(err, IoError::Unsupported(_)), "{err}");
 
+    // Last Channel is Transparency with one channel has no channel to take it from.
+    let err = import("gray-t.raw", &[0u8; 1], &layout(1, 1, 1, false, true)).unwrap_err();
+    assert!(matches!(err, IoError::Unsupported(_)), "{err}");
+
     // 16-bit and 32-bit stay refused for both 1 and several channels.
     for (depth, channels) in [(16, 1), (16, 3), (16, 4), (32, 1), (32, 4)] {
         let bytes = vec![0u8; (channels * (depth / 8)) as usize];
         let l = RawLayout { width: 1, height: 1, channels, depth, byte_order: ByteOrder::Mac, interleaved: true, transparency: false, header: 0 };
         let err = import("deep.raw", &bytes, &l).unwrap_err();
         assert!(matches!(err, IoError::Unsupported(_)), "depth={depth} channels={channels}: {err}");
+    }
+}
+
+#[test]
+fn channel_planes_that_do_not_fit_free_memory_are_refused_before_they_are_built() {
+    // Without enough free memory, both branches that build planes beside the file's bytes
+    // (Multichannel at 2 and 3 channels, and the 13 alpha planes of 16 channels) refuse the open,
+    // as a flat image does.
+    let cases = [(4096, 4096, 2, false), (4096, 4096, 3, true), (2048, 2048, 16, true)];
+    for (width, height, channels, interleaved) in cases {
+        let bytes = vec![7u8; width as usize * height as usize * channels as usize];
+        let l = layout(width, height, channels, interleaved, channels == 3);
+        let err = import_with_memory("big.raw", &bytes, &l, Some(1 << 20)).unwrap_err();
+        assert!(matches!(&err, IoError::Unsupported(m) if m.contains("not enough memory")), "{channels} channels: {err}");
     }
 }
 

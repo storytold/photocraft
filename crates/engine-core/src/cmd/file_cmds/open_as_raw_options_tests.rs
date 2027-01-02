@@ -144,6 +144,7 @@ fn layouts_whose_result_was_not_measured_are_refused_even_when_they_fit() {
         (json!({"width": 2, "height": 2, "depth": 32}), "only 8-bit Photoshop Raw files can be read so far"),
         (json!({"width": 2, "height": 2, "channels": 2, "depth": 16}), "only 8-bit Photoshop Raw files can be read so far"),
         (json!({"width": 1, "height": 1, "channels": 16, "transparency": true}), "16 channels with Last Channel is Transparency cannot be read so far"),
+        (json!({"width": 4, "height": 4, "transparency": true}), "Last Channel is Transparency needs at least 2 channels"),
     ] {
         let msg = refused(&mut s, &path, fields.clone());
         assert!(msg.contains(says), "{fields}: {msg}");
