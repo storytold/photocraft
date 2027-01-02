@@ -383,12 +383,12 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
     match version.0 {
         Some(1.0) => {
             return Mapped::UnsupportedReason {
-                reason: "Camera Raw Filter process version 1 (2003) uses legacy tone controls that PhotoCraft cannot play".into(),
+                reason: "RAW Develop Filter process version 1 (2003) uses legacy tone controls that PhotoCraft cannot play".into(),
             };
         }
         Some(2.0) => {
             return Mapped::UnsupportedReason {
-                reason: "Camera Raw Filter process version 2 (2010) uses legacy tone controls that PhotoCraft cannot play".into(),
+                reason: "RAW Develop Filter process version 2 (2010) uses legacy tone controls that PhotoCraft cannot play".into(),
             };
         }
         Some(v) if v.is_finite() && v.fract() == 0.0 && !(3.0..=6.0).contains(&v) => {
@@ -399,7 +399,7 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
                 Some(D::LargeInteger(i)) => i.to_string(),
                 _ => (v + 0.0).to_string(),
             };
-            return Mapped::UnsupportedReason { reason: format!("Camera Raw Filter process version {shown} is not supported by PhotoCraft") };
+            return Mapped::UnsupportedReason { reason: format!("RAW Develop Filter process version {shown} is not supported by PhotoCraft") };
         }
         _ => {}
     }
