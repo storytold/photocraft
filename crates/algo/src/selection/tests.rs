@@ -692,6 +692,29 @@ fn magic_wand_rejects_incomplete_and_overflowing_pixel_inputs() {
     assert!(wand_region(&short, valid, (0, 0), 0.0, false, false).is_some());
 }
 
+/// Seeds that find no room to wait are filled all the same.
+#[test]
+fn a_contiguous_fill_is_the_same_with_few_waiting_seeds() {
+    let (w, h) = (61, 47);
+    // Stripes between solid rows, a path that winds up and down, and scattered pixels.
+    let stripes = |x: usize, y: usize| y.is_multiple_of(2) || x.is_multiple_of(2);
+    let winding = |x: usize, y: usize| x.is_multiple_of(2) || y == if (x / 2).is_multiple_of(2) { h - 1 } else { 0 };
+    let scattered = |x: usize, y: usize| (x * x * 31 + y * y * 17 + x * y * 7) % 11 < 7;
+    let pictures: [&dyn Fn(usize, usize) -> bool; 3] = [&stripes, &winding, &scattered];
+    for (n, picture) in pictures.into_iter().enumerate() {
+        let fill = |seeds: usize| {
+            let mut marks = vec![0u8; w * h];
+            let bounds = span_fill(&mut marks, w, (30, 24), seeds, |i| picture(i % w, i / w));
+            (marks, bounds)
+        };
+        let all = fill(usize::MAX);
+        assert!(all.0.iter().filter(|m| **m != 0).count() > w * h / 3, "picture {n}");
+        for seeds in [0, 1, 5] {
+            assert!(fill(seeds) == all, "picture {n}, {seeds} seeds");
+        }
+    }
+}
+
 #[test]
 fn region_coverage_outside_a_short_mask_is_zero() {
     let region = Region { bbox: Rect::new(-2, -3, 1, -1), mask: vec![255, 128] };
