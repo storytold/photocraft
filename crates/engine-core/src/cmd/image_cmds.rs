@@ -156,10 +156,35 @@ pub fn for_each_layer(layers: &mut [Layer], f: &mut dyn FnMut(&mut Layer)) {
     }
 }
 
+/// Scales a layer's feathers by `k` as the pixels scale. Mask feather is drawn in document pixels,
+/// so its soft edge scales with them too, within the 0..1000 px the Properties panel allows.
+pub(crate) fn scale_feathers(l: &mut Layer, k: f32) {
+    let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
+    let content = match &mut l.content {
+        LayerContent::Shape(sh) => Some(&mut sh.feather),
+        LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
+        _ => None,
+    };
+    for feather in feathers.into_iter().chain([content]).flatten() {
+        *feather = (*feather * k).clamp(0.0, 1000.0);
+    }
+}
+
 /// Forgets the PSD layer-record rects of a layer tree: a change that moves or rescales the pixels
 /// other than by a plain shift leaves them in a coordinate system the document no longer uses.
 pub(crate) fn clear_psd_rects(layers: &mut [Layer]) {
     for_each_layer(layers, &mut |l| l.psd_rect = None);
+    forget_footage_places(layers);
+}
+
+/// Forgets how far video layers were moved, so Replace Footage puts footage at the origin again. Where it lands in a
+/// document that was cropped, resized or turned after the move was not measured in the reference application (#31784).
+fn forget_footage_places(layers: &mut [Layer]) {
+    for_each_layer(layers, &mut |l| {
+        if let Some(v) = &mut l.video {
+            v.moved = (0, 0);
+        }
+    });
 }
 
 /// Assign new layer ids to a copied document and update every saved layer reference.
@@ -592,6 +617,7 @@ pub(crate) fn resample_doc_with_noise(
         return Ok(());
     }
     check_hidden_resample_budget(cmd, doc, sx, sy, filter)?;
+    forget_footage_places(&mut doc.layers);
     // Content that reaches the canvas edge keeps it: a Background stays opaque to the border.
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
@@ -643,17 +669,7 @@ pub(crate) fn resample_doc_with_noise(
         {
             stroke.width *= k;
         }
-        // Mask feather is drawn in document pixels, so its soft edge scales with them too, within
-        // the 0..1000 px the Properties panel allows.
-        let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
-        let content = match &mut l.content {
-            LayerContent::Shape(sh) => Some(&mut sh.feather),
-            LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
-            _ => None,
-        };
-        for feather in feathers.into_iter().chain([content]).flatten() {
-            *feather = (*feather * k).clamp(0.0, 1000.0);
-        }
+        scale_feathers(l, k);
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = resize_surface_in_canvas(&ch.surface, sx, sy, Resample::Bilinear, canvas);
@@ -909,6 +925,9 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
     let canvas = doc.bounds();
     for_each_layer(&mut doc.layers, &mut |l| {
         l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy));
+        if let Some(v) = &mut l.video {
+            v.moved = (v.moved.0.saturating_add(dx), v.moved.1.saturating_add(dy));
+        }
         crate::smart_cmds::mockup::offset_calibration(l, canvas, dx, dy);
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
@@ -921,6 +940,14 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
     // are already translated exactly, so nothing needs re-rendering for the move itself).
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
     Ok(())
+}
+
+/// A crop or a new canvas size that moves the canvas corner by (`dx`, `dy`) starts the artboards' positions at the new one
+/// (#31362).
+fn artboards_count_from_the_corner(doc: &mut Document, by: (i32, i32)) {
+    if by != (0, 0) {
+        doc.artboard_origin = [0, 0];
+    }
 }
 
 /// Delete Cropped Pixels on a layer tree: crops pixel-layer data only to `r`. Type and smart
@@ -1011,6 +1038,11 @@ fn crop_doc_with_shape_paint(doc: &mut Document, cmd: &str, r: Rect, delete_pixe
         delete_cropped_pixels(&mut doc.layers, r);
     }
     translate_doc(doc, cmd, dx, dy)?;
+    // A Trim that finds nothing to cut also comes here, and moves nothing.
+    if r != old_canvas {
+        forget_footage_places(&mut doc.layers);
+    }
+    artboards_count_from_the_corner(doc, (dx, dy));
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
@@ -1232,6 +1264,8 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     s.set_canvas_step(CanvasStep::Canvas { offset: (dx, dy), size: Size::new(nw, nh), cut_background: cuts_background });
     s.edit("Canvas Size", |doc, _| {
         crate::canvas_geom::keeping_count_points(doc, |doc| translate_doc(doc, "image.canvasSize", dx, dy))?;
+        forget_footage_places(&mut doc.layers);
+        artboards_count_from_the_corner(doc, (dx, dy));
         // The reference application drops the selection when the canvas size changes (#14539);
         // a Canvas Size that keeps the size is not measured and keeps it.
         if (nw, nh) != (ow as u32, oh as u32) {
@@ -1282,13 +1316,13 @@ const MAX_CROP_SIDE: i32 = 300_000;
 
 /// Image → Crop (to the selection bounds).
 fn crop(s: &mut Session, p: &Value) -> Result<Value> {
-    crop_with(s, p, false)
+    crop_with(s, p, false, false, None)
 }
 
 /// Image › Reveal All's crop: as `image.crop` with Delete Cropped Pixels off, but the Background
 /// stays a Background and an RGB extension takes white (#30428).
 pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Value> {
-    crop_with(s, p, true)
+    crop_with(s, p, true, false, None)
 }
 
 /// A Delete Cropped Pixels off crop turns the Background into a normal layer ("Layer 0", as Layer ›
@@ -1307,7 +1341,11 @@ pub fn crop_deletes_always(mode: ColorMode) -> bool {
     matches!(mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
 }
 
-fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
+/// The crop behind `image.crop` and Reveal All. `turn_bitmap` lets a turned frame (`angle`) through in a Bitmap
+/// document: Crop and Straighten Photos sets it, as it turned Bitmap scans before it went through this crop, while
+/// the Crop tool's turned frame stays refused there (#17678). `exact_center` is the turned frame's centre when it sits
+/// between pixels (the photo Crop and Straighten found): the turn then lands the photo there, not on the rounded origin.
+pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool, turn_bitmap: bool, exact_center: Option<[f64; 2]>) -> Result<Value> {
     let delete = match p.get("deleteCroppedPixels") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(value)) => *value,
@@ -1361,7 +1399,12 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     }
     if let Some(a) = crop_angle(p)? {
         let rect = explicit.ok_or_else(|| bad("image.crop", "an `angle` needs an explicit `x`, `y`, `width` and `height`"))?;
-        return rotated_crop(s, rect, a, delete, content_aware, unlock, &target);
+        // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
+        // alert, and nothing changes.
+        if !turn_bitmap {
+            crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled("image.crop".into(), why))?;
+        }
+        return rotated_crop(s, TurnedFrame { rect, angle: a, center: exact_center }, delete, content_aware, unlock, &target);
     }
     // An explicit rectangle (the Crop tool) may extend past the canvas; a selection crop is clamped.
     let r = explicit
@@ -1542,6 +1585,15 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
     Ok((a.abs() >= 1e-9).then_some(a))
 }
 
+/// A turned crop's frame: `rect` (document px) turned by `angle` degrees about its centre, which is the middle of `rect`
+/// unless `center` gives a frame that sits between pixels (a photo the scan found). Then the turned image moves by the
+/// fraction the rounded origin leaves, so the photo is resampled once, at its exact place (#29935).
+struct TurnedFrame {
+    rect: Rect,
+    angle: f64,
+    center: Option<[f64; 2]>,
+}
+
 /// The Crop tool's rotated frame: `r` (document px) turned clockwise on screen by `angle` degrees
 /// about its centre. The document is rotated counter-clockwise by `angle` (Image Rotation ›
 /// Arbitrary: the canvas grows to fit, the Background fills what the rotation uncovers with the
@@ -1551,14 +1603,12 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
 /// rotated image) are then filled from their surroundings, in the same step (#3823). With `unlock`
 /// the Background becomes a normal layer before the turn, so it turns like the others, keeping its
 /// overhang and leaving the uncovered corners transparent (#10867), unless the fill goes to it.
-fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
+fn rotated_crop(s: &mut Session, frame: TurnedFrame, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
     const CMD: &str = "image.crop";
-    // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
-    // alert, and nothing changes.
-    crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled(CMD.into(), why))?;
+    let TurnedFrame { rect: r, angle, center } = frame;
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     let (w, h) = (f64::from(r.width()), f64::from(r.height()));
-    let (cx, cy) = (f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0);
+    let [cx, cy] = center.unwrap_or([f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0]);
     // Where the frame's centre lands: the rotation `image.rotation.arbitrary` applies, clockwise
     // by `-angle` (x' = c·x − s·y, y' = s·x + c·y) about the old and new canvas centres.
     let new = crate::mode_cmds::rotated_size(size, -angle);
@@ -1566,6 +1616,8 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
     let (dx, dy) = (cx - f64::from(size.width) / 2.0, cy - f64::from(size.height) / 2.0);
     let (ncx, ncy) = (f64::from(new.width) / 2.0 + cs * dx - sn * dy, f64::from(new.height) / 2.0 + sn * dx + cs * dy);
     let (x, y) = ((ncx - w / 2.0).round(), (ncy - h / 2.0).round());
+    // An exact centre keeps what the rounded origin took off it, as a move of the turned image.
+    let shift = if center.is_some() && x.is_finite() && y.is_finite() { [x + w / 2.0 - ncx, y + h / 2.0 - ncy] } else { [0.0; 2] };
     let far = || bad(CMD, "the rotated frame is outside the 32-bit coordinate range");
     let limit = f64::from(i32::MAX / 2);
     if !(x.is_finite() && y.is_finite()) || x.abs() > limit || y.abs() > limit {
@@ -1577,7 +1629,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
     let target = Rect::new(x, y, x1, y1);
     // The cropped canvas back to the original document: undo the crop's offset, then the rotation
     // (x = c·(x' − nx) + s·(y' − ny) + cx, y = −s·(x' − nx) + c·(y' − ny) + cy).
-    let (ox, oy) = (f64::from(target.x0) - f64::from(new.width) / 2.0, f64::from(target.y0) - f64::from(new.height) / 2.0);
+    let (ox, oy) = (f64::from(target.x0) - f64::from(new.width) / 2.0 - shift[0], f64::from(target.y0) - f64::from(new.height) / 2.0 - shift[1]);
     let (ocx, ocy) = (f64::from(size.width) / 2.0, f64::from(size.height) / 2.0);
     let coverage = crate::crop_fill::Coverage {
         map: [cs, sn, -sn, cs, cs * ox + sn * oy + ocx, -sn * ox + cs * oy + ocy],
@@ -1602,7 +1654,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         // makes the rotation cost the frame's size, not the canvas's (a small turned crop of a
         // 10 MP photo took over half a second).
         if delete {
-            let keep = turned_crop_source(size, new, angle, target);
+            let keep = turned_crop_source(size, new, angle, target, shift);
             s.set_canvas_step(CanvasStep::Keep(keep));
             s.edit("Crop", |doc, _| {
                 keep_area(doc, keep);
@@ -1618,7 +1670,8 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
         let interpolation = if indexed { "nearest" } else { "bicubic" };
         let background = std::mem::replace(&mut s.tools.background, extension);
-        let turned = crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw", "interpolation": interpolation}), false, false);
+        let turned =
+            crate::mode_cmds::rotate_arbitrary_shifted(s, &json!({"angle": angle, "direction": "ccw", "interpolation": interpolation}), false, false, shift);
         s.tools.background = background;
         turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
@@ -1657,8 +1710,8 @@ fn crop_extension(s: &Session) -> [f32; 4] {
 
 /// The pixels a turned crop reads, in document coordinates before the turn: the source of the
 /// `target` frame (on the `new` canvas the rotation by `-angle` makes of `old`), grown by the widest
-/// interpolation kernel's reach so every sample the frame's pixels take is kept.
-fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
+/// interpolation kernel's reach so every sample the frame's pixels take is kept. `shift`: the turned image's move.
+fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect, shift: [f64; 2]) -> Rect {
     const KERNEL_REACH: f64 = 4.0;
     // The inverse of `rotate_arbitrary`'s map: x = c·u + s·v + cx, y = −s·u + c·v + cy, where
     // (u, v) is the point relative to the new canvas's centre.
@@ -1667,7 +1720,7 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
     let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
     let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (px, py) in [(target.x0, target.y0), (target.x1, target.y0), (target.x0, target.y1), (target.x1, target.y1)] {
-        let (u, v) = (f64::from(px) - nx, f64::from(py) - ny);
+        let (u, v) = (f64::from(px) - nx - shift[0], f64::from(py) - ny - shift[1]);
         let (x, y) = (cs * u + sn * v + cx, -sn * u + cs * v + cy);
         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
     }
@@ -2430,6 +2483,8 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         merged.locks.transparency = has_background;
         merged.locks.position = has_background;
         doc.layers = vec![merged].into();
+        // The copy has no artboards, so none of their shift either (#31362).
+        doc.artboard_origin = [0, 0];
         // A merged-only copy has no original layers for saved comps to restore.
         // Don't carry dangling comp state into a single-layer flattened document.
         doc.layer_comps.clear();
@@ -2459,7 +2514,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 /// document in [`crate::DocState`].
 /// A wrapper, so the pin stays out of `duplicate`: main's #14680 fix ends that function, and a line
 /// inside it would conflict when main is merged in.
-fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
     let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
     let slices_locked = s.slices_locked();
     let out = duplicate(s, p)?;
@@ -2527,7 +2582,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)} (with one alpha or spot channel targeted in RGB, CMYK, Lab or Indexed, or one colour channel in RGB, CMYK or Lab, that channel becomes the flat grey picture, everything else is discarded and the reply names it in `extracted`; other targets, other modes and Quick Mask convert the picture, so target the composite first for that)"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting),"ratio":1..16=1 (Bitmap only: averages each ratio x ratio block into one pixel; a ratio that does not divide both the width and the height keeps the size)} (with one alpha or spot channel targeted in RGB, CMYK, Lab or Indexed, or one colour channel in RGB, CMYK or Lab, that channel becomes the flat grey picture, everything else is discarded and the reply names it in `extracted`; other targets, other modes and Quick Mask convert the picture, so target the composite first for that)"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),

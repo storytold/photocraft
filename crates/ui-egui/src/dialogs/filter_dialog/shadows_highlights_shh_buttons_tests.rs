@@ -168,3 +168,35 @@ fn an_oversized_file_is_refused_by_name_and_leaves_the_fields() {
     assert_eq!(fields(&h, id), before, "the fields keep their values");
     assert!(h.state().ui.status_error && h.state().ui.status.contains("big.SHH"), "the refusal names the file: {:?}", h.state().ui.status);
 }
+
+/// #26563: Load… replaces a smart filter's scripted values, also where the file holds the value a row already shows.
+#[test]
+fn save_keeps_scripted_values_and_load_replaces_them() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, first) = open(files.clone());
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.cancel_by_id(&ctx, first);
+    let recorded = json!({"color": -300, "midtone": 300, "blackClip": 70, "whiteClip": -3});
+    let id = super::open_smart_edit(h.state_mut(), SHADOWS_HIGHLIGHTS, recorded.as_object().unwrap(), Value::Null).unwrap();
+    h.run_steps(4);
+
+    // The file holds what the rows show for those values.
+    let shown = json!({"color": -100, "midtone": 100, "blackClip": 50, "whiteClip": 0});
+    let made = photocraft_engine::Session::new().execute("shadowsHighlights.presets.save", shown.clone()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let preset = dir.path().join("shown.SHH");
+    let before = fields(&h, id);
+    super::shadows_highlights_presets(h.state_mut(), &ctx, id, "save");
+    answer(&mut h, &files, &preset);
+    assert_eq!(std::fs::read(&preset).unwrap(), photocraft_engine::paint::tile::b64_decode(made["data"].as_str().unwrap()).unwrap());
+    assert_eq!(fields(&h, id), before);
+
+    super::shadows_highlights_presets(h.state_mut(), &ctx, id, "load");
+    answer(&mut h, &files, &preset);
+
+    let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog");
+    let sent = super::command_params(SHADOWS_HIGHLIGHTS, dialog.fields());
+    for key in ["color", "midtone", "blackClip", "whiteClip"] {
+        assert_eq!(sent[key].as_f64(), shown[key].as_f64(), "{key}: {sent}");
+    }
+}

@@ -8,6 +8,7 @@ mod color_settings_presets;
 mod color_settings_text_gamma;
 mod content_aware_scale_selection_scratch;
 mod define_brush_scratch;
+mod delete_snapshot_scratch;
 mod haze_release;
 mod image_assets_scratch;
 mod lut_row_cache_purge;
