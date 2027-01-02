@@ -402,9 +402,15 @@ fn menu_control(app: &mut PhotocraftApp, menu: &Value) -> Result<Value, String> 
 fn pin_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, output: &PinWarpOutput) {
     let response = output.response();
     let frame = craft::ui::runtime::pointer::frame(ui.ctx());
-    let right = ui
-        .input(|i| if i.pointer.secondary_clicked() { i.pointer.interact_pos() } else { None })
-        .or_else(|| (frame.release == Some(craft::behavior::PointerButton::Secondary)).then_some(frame.pick_pos).flatten());
+    let right = ui.input(|i| {
+        if i.pointer.secondary_clicked() {
+            i.pointer.interact_pos()
+        } else if i.pointer.button_released(egui::PointerButton::Secondary) {
+            None
+        } else {
+            (frame.release == Some(craft::behavior::PointerButton::Secondary)).then_some(frame.pick_pos).flatten()
+        }
+    });
     if let (Some(pos), Some(at)) = (right, output.pointer)
         && let Some(s) = app.distort.puppet.as_ref()
     {

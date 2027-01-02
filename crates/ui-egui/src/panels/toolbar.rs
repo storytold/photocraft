@@ -367,8 +367,11 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
     // The button only senses the primary button; the right click reads the runtime pointer (which maps pen barrel presses)
     // and egui's pointer state.
     let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
-    let right =
-        button.contains_pointer() && (pointer.release == Some(craft::behavior::PointerButton::Secondary) || ui.input(|i| i.pointer.secondary_clicked()));
+    let right = button.contains_pointer()
+        && ui.input(|i| {
+            i.pointer.secondary_clicked()
+                || (!i.pointer.button_released(egui::PointerButton::Secondary) && pointer.release == Some(craft::behavior::PointerButton::Secondary))
+        });
     let click = clicked(&button);
     let mut step = None;
     if opens_on_hover(app) {

@@ -364,11 +364,8 @@ pub(crate) fn previews_layer(app: &PhotocraftApp) -> bool {
 pub(crate) fn commit_on_panel_press(app: &mut PhotocraftApp, ui: &egui::Ui) -> bool {
     let hold = egui::Id::unique("crop-commit-holds-menu");
     let frame = craft::ui::runtime::pointer::frame(ui.ctx());
-    let sec_down = frame.buttons.contains(craft::behavior::Buttons::SECONDARY);
-    let sec_was_down = ui.ctx().data(|d| d.get_temp::<bool>(hold.with("sec")).unwrap_or(false));
-    ui.ctx().data_mut(|d| d.insert_temp(hold.with("sec"), sec_down));
-    let sec_pressed = sec_down && !sec_was_down;
-    let secondary_held = sec_down || frame.release == Some(craft::behavior::PointerButton::Secondary);
+    let sec_pressed = frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Secondary);
+    let secondary_held = frame.buttons.contains(craft::behavior::Buttons::SECONDARY) || frame.release == Some(craft::behavior::PointerButton::Secondary);
     let pressed = ui.input(|i| {
         let at = (i.pointer.primary_pressed() || i.pointer.secondary_pressed() || sec_pressed).then(|| i.pointer.press_origin().or(frame.pos)).flatten();
         at.map(|at| (at, i.pointer.secondary_pressed() || sec_pressed))
