@@ -10,11 +10,14 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::sections::Section;
 use craft::ui::text::{LinkedFields, LinkedLayout, NumberField};
 use photocraft_doc::{ColorMode, Document, Layer, LayerId, SampleType};
 use serde_json::{Value, json};
+
+use photocraft_engine::prefs::GuideLineStyle;
 
 use crate::PhotocraftApp;
 
@@ -192,11 +195,69 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     });
 }
 
-/// A group of icon toggles for view commands, each named and enabled by its command. An icon-only button's
-/// tooltip is the caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
-fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'static str)]) {
-    for &(id, icon, label) in toggles {
-        ToggleButton::command(CommandRef::new(id)).label(label).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
+/// The guide style dropdown's entries: Preferences' names (`Lines`, `Dashed Lines`) are what the entries are called, a
+/// drawn line is what they show.
+fn guide_styles() -> [Entry<GuideLineStyle>; 2] {
+    [Entry::new(GuideLineStyle::Lines, tl!("Lines")), Entry::new(GuideLineStyle::Dashed, tl!("Dashed Lines"))]
+}
+
+/// The segments of one guide style as a short horizontal line in `rect`: one for solid, a run of dashes for dashed.
+fn guide_style_segments(style: GuideLineStyle, rect: egui::Rect) -> Vec<[egui::Pos2; 2]> {
+    if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return Vec::new();
+    }
+    let y = rect.center().y;
+    let (x0, x1) = (rect.left() + 2.0, rect.right() - 2.0);
+    match style {
+        _ if x1 <= x0 => Vec::new(),
+        GuideLineStyle::Lines => vec![[egui::pos2(x0, y), egui::pos2(x1, y)]],
+        GuideLineStyle::Dashed => {
+            const DASH: f32 = 4.0;
+            let mut segments = Vec::new();
+            let mut x = x0;
+            while x < x1 {
+                segments.push([egui::pos2(x, y), egui::pos2((x + DASH).min(x1), y)]);
+                x += DASH * 2.0;
+            }
+            segments
+        }
+    }
+}
+
+/// One guide style as a short horizontal line, solid or dashed, in the panel ink.
+fn paint_guide_style(style: GuideLineStyle, cx: &ContentPainterCx, rect: egui::Rect) {
+    let stroke = egui::Stroke::new(1.5, cx.ink());
+    for segment in guide_style_segments(style, rect) {
+        cx.painter.line_segment(segment, stroke);
+    }
+}
+
+/// One icon toggle for a view command: its id, icon, label, and the command's menu check, read from the app before the
+/// panel draws. The toggles stay enabled as they were: View › Show › Guides is greyed while no guide shows, and this
+/// panel's Guides toggle still runs the command then.
+struct ViewToggle {
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    on: bool,
+}
+
+impl ViewToggle {
+    fn of(app: &PhotocraftApp, (id, icon, label): (&'static str, &'static str, &'static str)) -> Self {
+        let on = crate::menus::checked(app, id).unwrap_or(false);
+        ViewToggle { id, icon, label, on }
+    }
+}
+
+/// A group of icon toggles for view commands. Each draws its command's menu check (the view commands publish no checked
+/// state a command-bound toggle could read) and runs the command when clicked. An icon-only button's tooltip is the
+/// caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
+fn command_toggles(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, toggles: &[ViewToggle]) {
+    for t in toggles {
+        let clicked = ToggleButton::new(t.label, Bind::given(t.on)).icon(IconId::new(t.icon)).icon_only().tooltip(t.label).show(ui);
+        if clicked.events.committed().is_some() {
+            run.push((t.id.to_string(), Value::Null));
+        }
     }
 }
 
@@ -225,6 +286,16 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     let ruler = app.session.prefs().units_and_rulers.rulers.name().to_string();
     let kind = ruler_kind(&ruler);
+    let guide_style = app.session.prefs().guides_grid_and_slices.guide_style;
+    let rulers_and_grids =
+        [("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))]
+            .map(|t| ViewToggle::of(app, t));
+    let guides = [
+        ("view.show.guides", "layout_grid", tl!("Guides")),
+        ("view.lockGuides", "lock", tl!("Lock Guides")),
+        ("view.show.smartGuides", "align_edge_hcenter", tl!("Smart Guides")),
+    ]
+    .map(|t| ViewToggle::of(app, t));
     let mut run: Vec<(String, Value)> = Vec::new();
     Section::new(tl!("Canvas")).show(ui, |ui, _| {
         FieldGroup::new(tl!("Canvas")).labels(LabelScheme::Inspector).gap(Gap::Item).show(ui, |ui, _| canvas_section(ui, &mut run, &facts, kind));
@@ -232,10 +303,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Rulers & Grids")).show(ui, |ui, _| {
         let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), crate::i18n::t(label))).collect();
         Row::new().fill_width().show(ui, |ui, _| {
-            command_toggles(
-                ui,
-                &[("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))],
-            );
+            command_toggles(ui, &mut run, &rulers_and_grids);
             let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).tooltip(tl!("Units the rulers use").to_owned()).show(ui);
             if let Some(unit) = picked.events.committed().cloned() {
                 run.push(("prefs.set".into(), json!({"path": "unitsAndRulers.rulers", "value": unit})));
@@ -244,7 +312,17 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     Section::new(tl!("Guides")).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            command_toggles(ui, &[("view.show.guides", "layout_grid", tl!("Guides")), ("view.lockGuides", "lock", tl!("Lock Guides"))]);
+            command_toggles(ui, &mut run, &guides);
+            let styles = guide_styles();
+            let picked = Select::new(tl!("Guide Style"), Bind::given(guide_style), &styles)
+                .tooltip(tl!("Style in which to draw guides").to_owned())
+                .picture(|style: &GuideLineStyle, cx: &ContentPainterCx, rect: egui::Rect| paint_guide_style(*style, cx, rect))
+                .picture_only()
+                .picture_aspect(craft::ui::list::ThumbAspect::new(3, 1))
+                .show(ui);
+            if let Some(style) = picked.events.committed() {
+                run.push(("prefs.set".into(), json!({"path": "guidesGridAndSlices.guideStyle", "value": style.name()})));
+            }
             IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).label(tl!("New Guide…")).tooltip(tl!("New Guide…")).show(ui);
             IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).label(tl!("Clear Guides")).tooltip(tl!("Clear Guides")).show(ui);
         });
@@ -376,3 +454,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "document_guides_tests.rs"]
+mod document_guides_tests;
