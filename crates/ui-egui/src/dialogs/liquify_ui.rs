@@ -590,10 +590,13 @@ impl Engine {
                     } else {
                         [0; 4]
                     }
-                } else if pw == 0 || ph == 0 {
+                } else if pw == 0 || ph == 0 || x < self.view.x0 || x >= self.view.x1 || y < self.view.y0 || y >= self.view.y1 {
+                    // Outside the shown box is transparent, as in the full-resolution branch.
                     [0; 4]
                 } else {
-                    let (yc, xc) = (y + factor / 2, x + factor / 2);
+                    // The texel's centre, kept inside the shown box: the proxy covers the whole canvas.
+                    let yc = (y + factor / 2).clamp(self.view.y0, self.view.y1 - 1);
+                    let xc = (x + factor / 2).clamp(self.view.x0, self.view.x1 - 1);
                     let py = (f64::from(yc - self.proxy.bounds.y0) / scale).floor().clamp(0.0, f64::from(ph - 1)) as usize;
                     let px = (f64::from(xc - self.proxy.bounds.x0) / scale).floor().clamp(0.0, f64::from(pw - 1)) as usize;
                     self.out.get(py * self.proxy.w + px).copied().unwrap_or([0; 4])
@@ -652,7 +655,7 @@ struct Backdrop {
     revision: u64,
 }
 
-/// Show Backdrop's picture over the canvas, premultiplied, as levels: the first at document resolution, each next one
+/// Show Backdrop's picture over the workspace's picture (the shown box), premultiplied, as levels: the first at document resolution, each next one
 /// box-averaged by 2 from the one before. A read at factor 2^n with a region on that level's grid is a copy of
 /// level n's rows, so the backdrop costs no more to draw than a point-sampled copy while every texel stays the
 /// average of the pixels it covers.
@@ -749,7 +752,7 @@ impl BackdropPixels {
         Some(BackdropPixels { levels })
     }
 
-    /// Writes `region` (document pixels, relative to the canvas's corner) into `out`, one texel per `factor`
+    /// Writes `region` (picture pixels, relative to the corner of `Engine::view`) into `out`, one texel per `factor`
     /// pixels, each the average of the pixels it covers.
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let factor = factor.clamp(1, 1 << 30);
@@ -857,7 +860,7 @@ impl RasterSource for MaskView {
     }
 }
 
-/// The backdrop image over the document's area.
+/// The backdrop image over the workspace's picture (the shown box).
 struct BackdropView(Arc<Mutex<Backdrop>>);
 
 impl RasterSource for BackdropView {
