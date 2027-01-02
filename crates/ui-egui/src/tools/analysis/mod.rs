@@ -71,6 +71,9 @@ mod scale_submenu_tests;
 mod log_delete_confirm_tests;
 
 #[cfg(test)]
+mod log_export_selection_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
 
@@ -529,8 +532,12 @@ pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
 }
 
 /// Export the Measurement Log (or the given rows) as tab-delimited text through the save picker, with the histogram files in
-/// a folder `<export name> Data` beside it (#30804).
+/// a folder `<export name> Data` beside it (#30804). Given rows of which the log has none, as with nothing selected in the
+/// panel, open no picker and write no file (#30810).
 pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Result<Value, String> {
+    if rows.as_ref().is_some_and(|rows| !app.session.analysis.log.iter().any(|row| rows.contains(&row.id))) {
+        return Ok(json!({"rows": 0}));
+    }
     let decimal = if crate::i18n::decimal_separator() == Some(',') { "," } else { "." };
     let mut p = json!({"format": "text", "decimal": decimal});
     if let Some(rows) = rows {
