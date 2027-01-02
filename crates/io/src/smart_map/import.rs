@@ -750,7 +750,7 @@ fn blur_filter_params(class: &str, f: &Descriptor) -> Option<J> {
                 Some(Value::Boolean(b)) => *b,
                 _ => return None,
             };
-            json!({"amount": px(f, "Nose")?, "distribution": dist, "monochromatic": mono, "seed": int(f, "FlRs").unwrap_or(0)})
+            json!({"amount": px(f, "Nose")?, "distribution": dist, "monochromatic": mono, "seed": int(f, "FlRs").unwrap_or(0) as u32})
         }
         ("surfaceBlur", Some(f)) if only_keys(f, &["Rds ", "Thsh"]) => json!({
             "radius": unit_in(f, "Rds ", b"#Pxl", 1.0, 100.0)?,

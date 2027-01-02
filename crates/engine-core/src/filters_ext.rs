@@ -33,14 +33,36 @@ fn b(p: &Value, k: &str, d: bool) -> bool {
 fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
     p.get(k).and_then(Value::as_str).unwrap_or(d)
 }
-fn seed(p: &Value) -> u32 {
+pub(crate) fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
 /// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
-/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872). Other
-/// seeded filters keep seed 0 as a seed.
-fn draws_new_pattern(id: &str) -> bool {
-    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872),
+/// Add Noise (#27281), Diffuse (#29471), Extrude (#29801), Tiles (#32167), Wind (#32459) and four of the
+/// Filter Gallery's (`GalleryFilter::draws_new_pattern`). Other seeded filters keep seed 0 as a seed.
+pub fn draws_new_pattern(id: &str) -> bool {
+    matches!(
+        id,
+        "filter.render.clouds"
+            | "filter.render.differenceClouds"
+            | "filter.pixelate.crystallize"
+            | "filter.pixelate.mezzotint"
+            | "filter.noise.addNoise"
+            | "filter.stylize.diffuse"
+            | "filter.stylize.extrude"
+            | "filter.stylize.tiles"
+            | "filter.stylize.wind"
+    ) || crate::gallery_cmds::draws_new_pattern(id)
+}
+
+/// Whether the settings `p` of a [`draws_new_pattern`] filter are random: Anisotropic Diffuse and Level-based Extrude
+/// give the same result on every run.
+fn has_random_settings(id: &str, p: &Value) -> bool {
+    match id {
+        "filter.stylize.diffuse" => s(p, "mode", "normal") != "anisotropic",
+        "filter.stylize.extrude" => s(p, "depthMode", "random") != "levelBased",
+        _ => true,
+    }
 }
 
 /// Draws the seed for a run on every ink of a Multichannel document, so that the inks share its pattern as the
@@ -73,14 +95,18 @@ fn drawn_seed(p: &Value) -> Option<u32> {
 /// is saved without a seed), while a smart filter keeps the drawn seed in its params and re-renders
 /// the same pattern. An explicit seed is kept, so it stays reproducible.
 pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
+    if id == crate::gallery_cmds::GALLERY {
+        crate::gallery_cmds::resolve_seeds(p);
+        return;
+    }
     if !draws_new_pattern(id) {
         return;
     }
-    let explicit = seed(p) != 0;
+    let draw = seed(p) == 0 && has_random_settings(id, p);
     let drawn = drawn_seed(p);
     if let Value::Object(m) = p {
         m.remove(DRAWN_SEED);
-        if !explicit {
+        if draw {
             m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
         }
     }
@@ -89,7 +115,9 @@ pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
 /// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the step without the seed
 /// its dialog drew, so a repeat draws a new pattern (#27685).
 pub(crate) fn journal_drawn_seed(_: &Session, id: &str, p: &mut Value) {
-    if draws_new_pattern(id)
+    if id == crate::gallery_cmds::GALLERY {
+        crate::gallery_cmds::forget_drawn_seeds(p);
+    } else if draws_new_pattern(id)
         && let Value::Object(m) = p
     {
         m.remove(DRAWN_SEED);

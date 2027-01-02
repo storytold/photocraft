@@ -58,13 +58,13 @@ gallery! {
     Crosshatch = "crosshatch", "Crosshatch", "Brush Strokes", r#"{"strokeLength":3..50=9,"sharpness":0..20=6,"strength":1..3=1}"#;
     DarkStrokes = "darkStrokes", "Dark Strokes", "Brush Strokes", r#"{"balance":0..10=5,"blackIntensity":0..10=6,"whiteIntensity":0..10=2}"#;
     InkOutlines = "inkOutlines", "Ink Outlines", "Brush Strokes", r#"{"strokeLength":1..50=4,"darkIntensity":0..50=20,"lightIntensity":0..50=10}"#;
-    Spatter = "spatter", "Spatter", "Brush Strokes", r#"{"sprayRadius":0..25=10,"smoothness":1..15=5}"#;
-    SprayedStrokes = "sprayedStrokes", "Sprayed Strokes", "Brush Strokes", r#"{"strokeLength":0..20=12,"sprayRadius":0..25=7,"strokeDirection":"rightDiagonal|horizontal|leftDiagonal|vertical"}"#;
+    Spatter = "spatter", "Spatter", "Brush Strokes", r#"{"sprayRadius":0..25=10,"smoothness":1..15=5,"seed":u32=0}"#;
+    SprayedStrokes = "sprayedStrokes", "Sprayed Strokes", "Brush Strokes", r#"{"strokeLength":0..20=12,"sprayRadius":0..25=7,"strokeDirection":"rightDiagonal|horizontal|leftDiagonal|vertical","seed":u32=0}"#;
     SumiE = "sumiE", "Sumi-e", "Brush Strokes", r#"{"strokeWidth":3..15=10,"strokePressure":0..15=2,"contrast":0..40=16}"#;
     // ---- Distort ----
-    DiffuseGlow = "diffuseGlow", "Diffuse Glow", "Distort", r#"{"graininess":0..10=6,"glowAmount":0..20=10,"clearAmount":0..20=15,"background":json}"#;
+    DiffuseGlow = "diffuseGlow", "Diffuse Glow", "Distort", r#"{"graininess":0..10=6,"glowAmount":0..20=10,"clearAmount":0..20=15,"background":json,"seed":u32=0}"#;
     Glass = "glass", "Glass", "Distort", r#"{"distortion":0..20=5,"smoothness":1..15=3,"texture":"blocks|canvas|frosted|tinyLens"="frosted","scaling":50..200=100,"invert":bool}"#;
-    OceanRipple = "oceanRipple", "Ocean Ripple", "Distort", r#"{"rippleSize":1..15=9,"rippleMagnitude":0..20=9}"#;
+    OceanRipple = "oceanRipple", "Ocean Ripple", "Distort", r#"{"rippleSize":1..15=9,"rippleMagnitude":0..20=9,"seed":u32=0}"#;
     // ---- Sketch (foreground = ink, background = paper) ----
     BasRelief = "basRelief", "Bas Relief", "Sketch", r#"{"detail":1..15=13,"smoothness":1..15=3,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight","foreground":json,"background":json}"#;
     ChalkCharcoal = "chalkCharcoal", "Chalk & Charcoal", "Sketch", r#"{"charcoalArea":0..20=6,"chalkArea":0..20=6,"strokePressure":0..5=1,"foreground":json,"background":json}"#;
@@ -134,7 +134,12 @@ impl GalleryFilter {
         Self::ALL.iter().copied().find(|f| f.key() == k || f.name().eq_ignore_ascii_case(k))
     }
 
-    /// The numeric / choice / bool parameters (colours are not listed; they are fields of
+    /// Whether the filter draws a new random pattern on every run, as in the reference application (#28574, #28770).
+    pub fn draws_new_pattern(self) -> bool {
+        matches!(self, Self::Spatter | Self::SprayedStrokes | Self::DiffuseGlow | Self::OceanRipple)
+    }
+
+    /// The numeric / choice / bool parameters (colours and the seed are not listed; they are fields of
     /// [`GalleryEffect`]).
     pub fn params(self) -> Vec<GalleryParam> {
         let doc = self.params_doc();
@@ -144,6 +149,9 @@ impl GalleryFilter {
             let Some((k, v)) = part.split_once(':') else { continue };
             let key = k.trim().trim_matches('"');
             let v = v.trim();
+            if key == "seed" {
+                continue;
+            }
             let mut default_choice = 0;
             let kind = if let Some((names, default)) = v.strip_prefix('"').and_then(|body| body.split_once('"')) {
                 let names: Vec<&'static str> = names.split('|').collect();
@@ -190,6 +198,14 @@ pub struct GalleryEffect {
     pub background: [f32; 4],
     #[serde(default = "neon")]
     pub color: [f32; 4],
+    /// The random pattern of a filter that [draws one](GalleryFilter::draws_new_pattern). 0 is the fixed pattern of
+    /// effects stored before there was a seed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seed: u32,
+}
+
+fn is_zero(seed: &u32) -> bool {
+    *seed == 0
 }
 
 fn black() -> [f32; 4] {
@@ -209,7 +225,7 @@ impl GalleryEffect {
         for p in filter.params() {
             values.insert(p.key.to_string(), p.default_value());
         }
-        GalleryEffect { filter, values, foreground: black(), background: white(), color: neon() }
+        GalleryEffect { filter, values, foreground: black(), background: white(), color: neon(), seed: 0 }
     }
 
     /// Sets a numeric value (clamped to its range), a choice by index, or a bool.
@@ -255,6 +271,11 @@ impl GalleryEffect {
             }
         }
         out
+    }
+
+    /// The seed of one of the filter's noises, whose own number is `noise`.
+    pub(crate) fn noise_seed(&self, noise: u32) -> u32 {
+        noise.wrapping_add(self.seed.wrapping_mul(0x9E37_79B9))
     }
 
     /// A bool value.

@@ -1377,13 +1377,13 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
     for (cmd, p) in [
         ("filter.distort.ripple", json!({"amount": 300.0, "size": "large"})),
         ("filter.distort.wave", json!({})),
-        ("filter.stylize.diffuse", json!({"mode": "normal"})),
+        ("filter.stylize.diffuse", json!({"mode": "normal", "seed": 37})),
         ("filter.stylize.oilPaint", json!({})),
-        ("filter.stylize.tiles", json!({})),
+        ("filter.stylize.tiles", json!({"seed": 37})),
         ("filter.render.flame", json!({})),
         ("filter.render.fibers", json!({})),
         ("filter.pixelate.mezzotint", json!({"type": "mediumDots", "seed": 7})),
-        ("filter.noise.addNoise", json!({"amount": 12.5})),
+        ("filter.noise.addNoise", json!({"amount": 12.5, "seed": 37})),
         ("filter.noise.dustAndScratches", json!({"radius": 4.0, "threshold": 0.0})),
         ("filter.noise.reduceNoise", json!({})),
         ("filter.other.custom", json!({"kernel": edge})),
@@ -1396,8 +1396,8 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.other.maximum", json!({"radius": 1.5, "preserve": "roundness"})),
         ("filter.video.deInterlace", json!({})),
         ("filter.stylize.traceContour", json!({})),
-        ("filter.stylize.wind", json!({"method": "blast"})),
-        ("filter.stylize.extrude", json!({})),
+        ("filter.stylize.wind", json!({"method": "blast", "seed": 37})),
+        ("filter.stylize.extrude", json!({"seed": 37})),
         ("filter.render.tree", json!({"baseTreeType": 1})),
         ("filter.sharpen.sharpen", json!({})),
         ("filter.sharpen.sharpenMore", json!({})),
@@ -2232,39 +2232,48 @@ fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
     }
 }
 
-/// #27685, #30872: Crystallize and Mezzotint draw a new pattern on every run and still need their preview, so the dialog
-/// draws one seed when it opens: OK applies the previewed pattern, while the Seed field, Last Filter and the next opening
-/// don't keep that seed.
+/// #27685, #30872, #27281, #29471, #29801, #32167, #32459: these filters draw a new pattern on every run and still need their
+/// preview, so their dialog draws one seed when it opens: OK applies the previewed pattern, while the Seed field, Last
+/// Filter and the next opening don't keep that seed.
 #[test]
-fn a_random_filter_applies_the_previewed_pattern_and_draws_a_new_one_next_time() {
-    for name in ["filter.pixelate.crystallize", "filter.pixelate.mezzotint"] {
-        let pixels = |doc: &Document| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 48, 32));
-        let previewed = |app: &mut PhotocraftApp| {
-            let id = open(app, name).unwrap();
-            passes(app, 2);
-            assert_eq!(field_json(app, id, "seed").as_f64(), Some(0.0), "the Seed field shows no drawn seed");
-            let ctx = app.ctx().clone();
-            crate::canvas::ensure_filter_preview(app, 0, &ctx);
-            let preview = app.filter_preview.as_ref().expect("the live preview ran");
-            assert_eq!(preview.key.k, 1, "a small document previews at full size");
-            (id, pixels(preview.result.as_ref().expect("the live preview has a result")))
-        };
+fn a_random_filter_applies_the_previewed_pattern_and_draws_another_next_time() {
+    let pixels = |doc: &Document| doc.layers[0].surface().unwrap().read_region(doc.bounds());
+    let previewed = |app: &mut PhotocraftApp, command: &str| {
+        let id = open(app, command).unwrap();
+        passes(app, 2);
+        assert_eq!(field_json(app, id, "seed").as_f64(), Some(0.0), "{command}: the Seed field shows no drawn seed");
+        let ctx = app.ctx().clone();
+        crate::canvas::ensure_filter_preview(app, 0, &ctx);
+        let preview = app.filter_preview.as_ref().expect("the live preview ran");
+        assert_eq!(preview.key.k, 1, "{command}: a small document previews at full size");
+        (id, pixels(preview.result.as_ref().expect("the live preview has a result")))
+    };
+    for command in [
+        "filter.pixelate.crystallize",
+        "filter.pixelate.mezzotint",
+        "filter.noise.addNoise",
+        "filter.stylize.diffuse",
+        "filter.stylize.extrude",
+        "filter.stylize.tiles",
+        "filter.stylize.wind",
+    ] {
         let mut app = new_app();
-        app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
+        // Large enough for tiles that can move by a pixel.
+        app.run("file.new", json!({"width": 256, "height": 192})).unwrap();
         app.run("filter.render.clouds", json!({"seed": 7})).unwrap();
         let original = pixels(&app.session.active().unwrap().doc);
-        let (id, shown) = previewed(&mut app);
-        assert_ne!(shown, original, "{name}");
-        assert!(ok(&mut app, id));
-        assert_eq!(pixels(&app.session.active().unwrap().doc), shown, "{name}: OK applies the previewed pattern");
-        let (_, params) = app.session.journal.iter().rfind(|(command, _)| command == name).cloned().unwrap();
-        assert_eq!(params["seed"].as_f64(), Some(0.0), "a recorded step stays random: {name} {params}");
+        let (id, shown) = previewed(&mut app, command);
+        assert!(shown != original, "{command}");
+        assert!(ok(&mut app, id), "{command}");
+        assert!(pixels(&app.session.active().unwrap().doc) == shown, "{command}: OK applies the previewed pattern");
+        let (_, params) = app.session.journal.iter().rfind(|(id, _)| id == command).cloned().unwrap();
+        assert_eq!(params["seed"].as_f64(), Some(0.0), "{command}: a recorded step stays random: {params}");
         app.run("edit.undo", json!({})).unwrap();
         app.run("filter.lastFilter", json!({})).unwrap();
-        assert_ne!(pixels(&app.session.active().unwrap().doc), shown, "{name}: Last Filter draws a new pattern");
+        assert!(pixels(&app.session.active().unwrap().doc) != shown, "{command}: Last Filter draws another pattern");
         app.run("edit.undo", json!({})).unwrap();
-        let (_, again) = previewed(&mut app);
-        assert_ne!(again, shown, "{name}: the next opening draws a new pattern");
+        let (_, again) = previewed(&mut app, command);
+        assert!(again != shown, "{command}: the next opening draws another pattern");
     }
 }
 

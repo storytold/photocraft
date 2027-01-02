@@ -29,7 +29,8 @@ fn ui(app: &mut PhotocraftApp, v: Value) -> Result<Value, String> {
 
 /// The open gallery's stack as the workspace holds it.
 fn effects_of(app: &PhotocraftApp) -> Vec<EffectLayer> {
-    serde_json::from_value(describe(app).unwrap()["effects"].clone()).unwrap()
+    let id = app.gallery.as_ref().expect("the gallery is open").id;
+    app.framework.dialogs.get_by_id::<Hosted>(id).expect("the gallery dialog").workspace().session().effects.clone()
 }
 
 fn source_of(app: &PhotocraftApp) -> Arc<PcGallerySource> {
@@ -670,4 +671,166 @@ fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
     take(&mut app, &ctx);
     assert_ne!(plane(&app), before);
     assert!(app.session.active().unwrap().doc.layers == layers, "the layers are untouched");
+}
+
+/// The filters that draw a new pattern on every run (#28574, #28770).
+const RANDOM: [&str; 4] = ["spatter", "sprayedStrokes", "diffuseGlow", "oceanRipple"];
+
+fn active_pixels(app: &PhotocraftApp) -> Vec<f32> {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+}
+
+/// Opens the gallery, draws the preview of its whole stack and returns it with the pixels OK gives.
+fn previewed_and_applied(app: &mut PhotocraftApp, filter: Option<&str>) -> (egui::ColorImage, egui::ColorImage, Vec<f32>) {
+    let ctx = app.ctx().clone();
+    crate::distort_ui::menu(app, &ctx, KEY, &json!({})).unwrap().unwrap();
+    if let Some(filter) = filter {
+        ui(app, json!({"filter": filter})).unwrap();
+    }
+    let source = source_of(app);
+    let canvas = source.canvas;
+    let preview = preview_pixels(&source.src, canvas, &source.command_params(&effects_of(app)), canvas, 1, &Interrupt::NONE).unwrap();
+    let preview = image(&preview, 90, 60);
+    ui(app, json!({"commit": true})).unwrap();
+    take(app, &ctx);
+    let st = app.session.active().unwrap();
+    let applied = image(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap(), 90, 60);
+    (preview, applied, active_pixels(app))
+}
+
+#[test]
+fn ok_applies_the_previewed_pattern_and_the_next_window_draws_another() {
+    for filter in RANDOM {
+        let mut app = app();
+        let (preview, applied, first) = previewed_and_applied(&mut app, Some(filter));
+        assert!(preview == applied, "{filter}: OK applies what the preview showed");
+        app.session.execute("edit.undo", json!({})).unwrap();
+        let (preview, applied, second) = previewed_and_applied(&mut app, None);
+        assert!(preview == applied, "{filter}: the second window");
+        assert!(first != second, "{filter}: a second run draws another pattern");
+        app.session.execute("edit.undo", json!({})).unwrap();
+        app.session.execute("filter.lastFilter", json!({})).unwrap();
+        assert!(active_pixels(&app) != second, "{filter}: Last Filter draws another pattern");
+    }
+}
+
+#[test]
+fn the_window_shows_no_seed_and_does_not_keep_a_scripts() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    for filter in RANDOM {
+        assert!(PcCatalog.filter(filter).unwrap().params.iter().all(|param| param.key != "seed"), "{filter}");
+        app.run(KEY, json!({"effects": [{"filter": filter, "params": {"seed": 5}}]})).unwrap();
+        crate::distort_ui::menu(&mut app, &ctx, KEY, &json!({})).unwrap().unwrap();
+        let effects = effects_of(&app);
+        assert_eq!((effects[0].filter.as_str(), effects[0].fields.contains("seed")), (filter, false));
+        ui(&mut app, json!({"cancel": true})).unwrap();
+        take(&mut app, &ctx);
+    }
+}
+
+#[test]
+fn editing_a_smart_filter_keeps_its_pattern() {
+    for (filter, seed) in RANDOM.iter().flat_map(|filter| [(filter, None), (filter, Some(5))]) {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let params = seed.map_or(json!({}), |seed| json!({"seed": seed}));
+        app.run(KEY, json!({"effects": [{"filter": filter, "params": params}]})).unwrap();
+        let before = active_pixels(&app);
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        ui(&mut app, json!({"commit": true})).unwrap();
+        take(&mut app, &ctx);
+        assert!(app.session.journal.last().unwrap().0 == "layer.smartFilter.setParams");
+        assert!(active_pixels(&app) == before, "{filter}, seed {seed:?}");
+    }
+}
+
+/// The seed each effect of the open window's stack would run with, in list order.
+fn seeds_of(app: &PhotocraftApp) -> Vec<Option<u64>> {
+    let params = source_of(app).command_params(&effects_of(app));
+    let seed = |e: &Value| e["params"].get("seed").or_else(|| e["params"].get(DRAWN_SEED)).and_then(Value::as_u64);
+    params["effects"].as_array().unwrap().iter().map(seed).collect()
+}
+
+#[test]
+fn an_effect_keeps_its_pattern_while_other_layers_move() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::distort_ui::menu(&mut app, &ctx, KEY, &json!({})).unwrap().unwrap();
+    for step in [json!({"filter": "cutout"}), json!({"add": true}), json!({"filter": "spatter"}), json!({"add": true})] {
+        ui(&mut app, step).unwrap();
+    }
+    let of = |app: &PhotocraftApp| -> Vec<(String, Option<u64>)> {
+        let mut seeds: Vec<_> = effects_of(app).into_iter().map(|e| e.filter).zip(seeds_of(app)).collect();
+        seeds.sort();
+        seeds
+    };
+    let before = of(&app);
+    let random: Vec<Option<u64>> = before.iter().filter(|(filter, _)| filter == "spatter").map(|(_, seed)| *seed).collect();
+    assert!(random.len() == 2 && random[0].is_some() && random[0] != random[1], "two Spatter layers have their own patterns: {before:?}");
+    ui(&mut app, json!({"move": {"from": 0, "to": 2}})).unwrap();
+    assert_eq!(of(&app), before);
+}
+
+/// The window opens on the last stack used: its effects draw their own patterns, as those of a new stack do.
+#[test]
+fn each_effect_of_a_reopened_stack_has_its_own_pattern() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run(KEY, json!({"effects": [{"filter": "spatter", "params": {}}, {"filter": "spatter", "params": {"sprayRadius": 9}}]})).unwrap();
+    crate::distort_ui::menu(&mut app, &ctx, KEY, &json!({})).unwrap().unwrap();
+    let seeds = seeds_of(&app);
+    assert!(seeds.len() == 2 && seeds[0].is_some() && seeds[1].is_some() && seeds[0] != seeds[1], "{seeds:?}");
+    let params = source_of(&app).command_params(&effects_of(&app));
+    assert_eq!(params["effects"][1]["params"]["sprayRadius"].as_f64(), Some(9.0), "the stack is the last one");
+}
+
+/// New effect layer copies the selected effect, but not the pattern that the smart filter stored for it.
+#[test]
+fn a_copy_of_a_stored_effect_draws_its_own_pattern() {
+    for stored in [json!({}), json!({"seed": 7})] {
+        let mut app = app();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.run(KEY, json!({"effects": [{"filter": "cutout"}]})).unwrap();
+        let effects = json!([{"filter": "spatter", "params": stored}, {"filter": "spatter", "params": stored}]);
+        app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": 0, "params": {"effects": effects}})).unwrap();
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        let kept = Some(stored["seed"].as_u64().unwrap_or(0));
+        assert_eq!(seeds_of(&app), [kept, kept], "stored effects keep their pattern");
+        ui(&mut app, json!({"select": 0})).unwrap();
+        ui(&mut app, json!({"add": true})).unwrap();
+        let seeds = seeds_of(&app);
+        assert_eq!((seeds[0], seeds[2]), (kept, kept));
+        let copy = seeds[1];
+        assert!(copy.is_some() && copy != kept, "{seeds:?}");
+        ui(&mut app, json!({"select": 0})).unwrap();
+        ui(&mut app, json!({"delete": true})).unwrap();
+        assert_eq!(seeds_of(&app), [copy, kept], "the copy's pattern stays without the original");
+    }
+}
+
+#[test]
+fn only_an_effect_changed_in_a_smart_filter_draws_a_new_pattern() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run(KEY, json!({"effects": [{"filter": "cutout"}]})).unwrap();
+    // As a file from before there was a seed holds it.
+    app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": 0, "params": {"effects": [{"filter": "oceanRipple", "params": {}}]}})).unwrap();
+    let before = active_pixels(&app);
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    assert_eq!(seeds_of(&app), [Some(0)], "the stored effect keeps the fixed pattern");
+    ui(&mut app, json!({"filter": "spatter"})).unwrap();
+    let drawn = seeds_of(&app);
+    assert!(drawn[0].is_some_and(|seed| seed != 0), "{drawn:?}");
+    ui(&mut app, json!({"commit": true})).unwrap();
+    take(&mut app, &ctx);
+    assert!(active_pixels(&app) != before);
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    assert_eq!(seeds_of(&app), drawn, "the smart filter stored the seed");
 }

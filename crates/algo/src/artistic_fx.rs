@@ -1783,11 +1783,11 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> boo
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / feature, y as f32 / feature);
-                let dx = (fbm(fx, fy, 91) - 0.5) * 3.0 * reach;
-                let dy = (fbm(fx, fy, 92) - 0.5) * 3.0 * reach;
+                let dx = (fbm(fx, fy, e.noise_seed(91)) - 0.5) * 3.0 * reach;
+                let dy = (fbm(fx, fy, e.noise_seed(92)) - 0.5) * 3.0 * reach;
                 // Pick one neighbour with the bilinear weights. Fractional shifts still move
                 // some pixels at radius one, and document coordinates keep the choice tile-independent.
-                let offset = |delta: f32, axis| (delta + hash01(x, y, axis, 93)).floor() as i32;
+                let offset = |delta: f32, axis| (delta + hash01(x, y, axis, e.noise_seed(93))).floor() as i32;
                 win.c[i] = src.at(x.saturating_add(offset(dx, 0)), y.saturating_add(offset(dy, 1)));
             }
         }
@@ -1799,8 +1799,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> boo
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let nx = ((strokes(x, y, d, len_s, wid_s, 91) - 0.5) * 2.6).clamp(-1.0, 1.0);
-                let ny = ((strokes(x, y, d, len_s, wid_s, 92) - 0.5) * 2.6).clamp(-1.0, 1.0);
+                let nx = ((strokes(x, y, d, len_s, wid_s, e.noise_seed(91)) - 0.5) * 2.6).clamp(-1.0, 1.0);
+                let ny = ((strokes(x, y, d, len_s, wid_s, e.noise_seed(92)) - 0.5) * 2.6).clamp(-1.0, 1.0);
                 let dx = (nx.abs().powf(2.1) * amp).copysign(nx).round() as i32;
                 let dy = (ny.abs().powf(2.1) * amp).copysign(ny).round() as i32;
                 win.c[i] = src.at(x.saturating_add(dx), y.saturating_add(dy));
@@ -2094,7 +2094,7 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let share = glow_share(tone[i], amount, clear).max(spread[i]);
-                win.c[i] = mix(win.c[i], bg, clamp01(share + (hash01(x, y, 0, 101) * 2.0 - 1.0) * grain));
+                win.c[i] = mix(win.c[i], bg, clamp01(share + (hash01(x, y, 0, e.noise_seed(101)) * 2.0 - 1.0) * grain));
             }
         }
         F::Glass => {
@@ -2118,8 +2118,8 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
-                let dx = shift(vnoise(fx, fy, 111));
-                let dy = shift(vnoise(fx, fy, 112));
+                let dx = shift(vnoise(fx, fy, e.noise_seed(111)));
+                let dy = shift(vnoise(fx, fy, e.noise_seed(112)));
                 win.c[i] = displaced(&src, x, y, dx, dy);
             }
         }
