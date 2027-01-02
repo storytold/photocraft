@@ -311,7 +311,14 @@ fn brush_settings_are_remembered_between_uses() {
     assert_eq!(serde_json::to_value(ws(&mut app).settings()).unwrap(), changed, "Cancel keeps the settings");
     // OK and Esc keep the latest settings too.
     ctl(&mut app, json!({"density": 90})).unwrap();
+    // A brush setting alone is not a warp. Refusing an empty OK must not
+    // discard the density, and a real stroke must still be possible.
+    assert!(ctl(&mut app, json!({"commit": true})).is_err());
+    assert!(is_open(&app));
+    assert_eq!(ws(&mut app).settings().brush.density, 90.0);
+    sweep(&mut app, 35.0);
     ctl(&mut app, json!({"commit": true})).unwrap();
+    assert!(!is_open(&app));
     open_ws(&mut app).unwrap();
     assert_eq!(ws(&mut app).settings().brush.density, 90.0);
     ctl(&mut app, json!({"density": 70})).unwrap();
@@ -1186,4 +1193,15 @@ fn liquify_commits_to_original_pixels_after_switching_to_another_layers_mask() {
     assert!(after.layer(other) == before.layer(other));
     assert_eq!(app.session.active().unwrap().active_layer, Some(other));
     assert!(!is_open(&app));
+}
+
+#[test]
+fn enter_before_the_first_warp_keeps_the_workspace_open() {
+    let mut app = app_with_layer();
+    let past = app.session.active().unwrap().history.past_len();
+    open_ws(&mut app).unwrap();
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+    crate::canvas::testing::frame(&mut app);
+    assert!(is_open(&app));
+    assert_eq!(app.session.active().unwrap().history.past_len(), past);
 }
