@@ -317,6 +317,12 @@ fn nothing_to_rasterize(doc: &Document) -> bool {
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
+    if only_background && matches!(id, "select.allLayers" | "select.deselectLayers" | "select.findLayers" | "select.isolateLayers") {
+        return true;
+    }
+    if active.is_some_and(Layer::is_group) && (matches!(id, "select.subject" | "select.sky") || (id == "select.loadSelection" && doc.channels.is_empty())) {
+        return true;
+    }
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
         return true;
     }
@@ -687,6 +693,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     if opens_session && path_blocks(app, id) {
         return Some(tl!("This command works on the layer's pixels. Deselect the path in the Paths panel first.").into());
     }
+    if matches!(id, "select.allLayers" | "select.deselectLayers" | "select.findLayers" | "select.isolateLayers") && disabled_for(&st.doc, None, id) {
+        return Some(tl!("Add a layer above the Background to use this command.").into());
+    }
     // Quick Mask refuses what `disabled_for` greys in it.
     if quick_mask_blocks(&st.doc, id) {
         return Some(if id.starts_with("select.") {
@@ -694,6 +703,13 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         } else {
             tl!("This command isn't available in Quick Mask mode. Leave Quick Mask first.").into()
         });
+    }
+    if matches!(id, "select.subject" | "select.sky" | "select.loadSelection")
+        && let Some(layer) = st.active_layer.and_then(|key| st.doc.layer(key))
+        && layer.is_group()
+        && disabled_for(&st.doc, Some(layer), id)
+    {
+        return Some(tl!("Select a layer inside the group to use this command.").into());
     }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
@@ -1383,6 +1399,13 @@ mod quick_export_adjustment_tests;
 #[cfg(test)]
 #[path = "layer_style_multi_select_tests.rs"]
 mod layer_style_multi_select_tests;
+#[cfg(test)]
+#[path = "select_background_only_tests.rs"]
+mod select_background_only_tests;
+
+#[cfg(test)]
+#[path = "select_group_active_tests.rs"]
+mod select_group_active_tests;
 
 #[cfg(test)]
 #[path = "select_menu_multichannel_tests.rs"]
