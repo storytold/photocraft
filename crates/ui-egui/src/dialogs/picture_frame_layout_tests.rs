@@ -35,8 +35,8 @@ fn the_reset_button_restores_both_tabs_and_keeps_the_dialog_open() {
 }
 
 #[test]
-fn alt_on_cancel_still_cancels() {
-    testing::alt_on_cancel_still_cancels(&case());
+fn alt_cancel_resets_both_tabs_and_shows_basic() {
+    testing::alt_cancel_resets_both_tabs_and_shows_basic(&case());
 }
 
 #[test]

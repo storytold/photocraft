@@ -284,14 +284,34 @@ pub(crate) fn the_reset_button_restores_both_tabs_and_keeps_the_dialog_open(case
     assert_eq!((state.session.journal.len(), state.session.active().unwrap().history.past_len()), (journal, history), "Reset runs no command");
 }
 
-/// The visible Reset is the only Reset: Alt held on Cancel does not name a second one, and a click on it cancels.
-pub(crate) fn alt_on_cancel_still_cancels(case: &Case) {
+/// Alt+Cancel is still Reset: it sets the fields of both tabs back to their defaults and shows the Basic tab again; the
+/// dialog stays open.
+pub(crate) fn alt_cancel_resets_both_tabs_and_shows_basic(case: &Case) {
     let (mut h, id) = open(case.command);
-    let resets = h.query_all_by_role_and_label(Role::Button, "Reset").count();
-    assert_eq!(resets, 1, "one Reset button");
+    let rows = rows(&mut h, case.command);
+    let defaults = defaults(&rows);
+    for (key, value) in &case.edits {
+        set(&mut h, id, key, value.clone());
+    }
+    set(&mut h, id, "seed", json!(7));
+    // The form's own Reset restores every row, so unlike the visible Reset it takes New Layer back too.
+    set(&mut h, id, "newLayer", json!(true));
+    click_tab(&mut h, "Advanced");
+    assert_eq!(tab(&h, id), ADVANCED);
+    let before = fields(&h, id);
+    for (key, value) in case.edits.iter().chain([&("seed", json!(7))]) {
+        assert!(near(&before[*key], value), "{key} took {value}: {}", before[*key]);
+    }
+    assert_eq!(before["newLayer"], json!(true));
     h.get_by_role_and_label(Role::Button, "Cancel").click_modifiers(egui::Modifiers::ALT);
     h.run_steps(4);
-    assert!(!is_open(&h, id), "Alt+Cancel cancels the dialog");
+    assert!(is_open(&h, id), "Alt+Cancel keeps the dialog open");
+    let after = fields(&h, id);
+    for key in case.edits.iter().map(|(key, _)| *key).chain(["seed"]) {
+        assert!(near(&after[key], &defaults[key]), "{key} is back at its default: {}", after[key]);
+    }
+    assert_eq!(after["newLayer"], json!(false), "Alt+Cancel also resets New Layer");
+    assert_eq!(after[TAB], json!(BASIC), "the Basic tab shows again");
 }
 
 /// Done when 3: the dialog reopens on Basic, whichever tab was used last, after Cancel and after OK.
