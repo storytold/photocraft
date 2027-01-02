@@ -1304,6 +1304,12 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             {
                 return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
             }
+            // A Reset entry the comparison with the original (or an open question) holds back is refused as the edit is.
+            if photocraft_engine::commands::find(id).is_none()
+                && let Some(error) = crate::panels::properties::refused(app, &CommandRef::with_params(id, params.clone()))
+            {
+                return Err(error);
+            }
             if photocraft_engine::commands::find(id).is_none() && crate::app::framework::run_command(app, ctx, &CommandRef::with_params(id, params.clone())) {
                 return Ok(Value::Null);
             }

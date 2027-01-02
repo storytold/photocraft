@@ -284,6 +284,29 @@ pub(crate) fn unavailable(app: &PhotocraftApp, command: &CommandRef) -> Option<S
     }
 }
 
+/// The refusal `layer.setAdjustment` would give a fired Reset entry of the menu now (the comparison with the original,
+/// an open live-shape question), so automation is told the edit did not run instead of getting success. `None` for
+/// any other command, and when nothing holds the edit back.
+pub(crate) fn refused(app: &PhotocraftApp, command: &CommandRef) -> Option<photocraft_engine::EngineError> {
+    use photocraft_engine::EngineError;
+    use photocraft_engine::error::AutomationErrorCode;
+    if !matches!(
+        PropertiesCommand::from_ref(command)?,
+        PropertiesCommand::ResetBlackWhite
+            | PropertiesCommand::ResetColorBalance
+            | PropertiesCommand::ResetPhotoFilters
+            | PropertiesCommand::ResetPosterize
+            | PropertiesCommand::ResetThreshold
+    ) {
+        return None;
+    }
+    if let Some(why) = crate::dialogs::live_shape_prompt::refusal(app, SET_ADJUSTMENT) {
+        return Some(EngineError::Other(why));
+    }
+    crate::canvas::compare_split::blocks(app, SET_ADJUSTMENT)
+        .then(|| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() })
+}
+
 /// The Properties menu's command states, derived together so the key includes the current mask and adjustment facts.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let mask = super::masks_flyout::mask_layer(app).is_some();

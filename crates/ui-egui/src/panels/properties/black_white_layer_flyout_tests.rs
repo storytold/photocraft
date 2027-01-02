@@ -235,6 +235,25 @@ fn type_reds(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, reds: &str) 
     h.run_steps(4);
 }
 
+#[test]
+fn automation_is_refused_a_reset_the_comparison_with_the_original_holds_back() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut app, layer) = app();
+    app.run("layer.setAdjustment", json!({"layer": layer.0, "reds": 120})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, crate::canvas::compare_split::COMMAND, json!({})).unwrap();
+    assert!(crate::canvas::compare_split::on(&app));
+    let edited = black_white(&app, layer);
+    let before = history(&app);
+
+    let refused = crate::menus::invoke::invoke_typed(&mut app, &ctx, &cmd(PropertiesCommand::ResetBlackWhite), json!({}));
+    assert!(
+        matches!(&refused, Err(photocraft_engine::EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, .. })),
+        "{refused:?}"
+    );
+    assert_eq!((black_white(&app, layer), history(&app)), (edited, before), "the layer is as it was");
+}
+
 /// Whether `layer`'s Properties editor holds a Custom mark of the layer's current value.
 fn has_custom(app: &PhotocraftApp, layer: LayerId) -> bool {
     let doc = app.session.active().unwrap().doc.id;

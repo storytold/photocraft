@@ -77,6 +77,11 @@ pub(crate) fn unavailable(app: &PhotocraftApp, command: &CommandRef) -> Option<S
     adjustments::unavailable(app, command)
 }
 
+/// What `layer.setAdjustment` would refuse a fired Reset entry of the menu with now: automation gets it as the result.
+pub(crate) fn refused(app: &PhotocraftApp, command: &CommandRef) -> Option<photocraft_engine::EngineError> {
+    adjustments::refused(app, command)
+}
+
 #[cfg(test)]
 mod combine_shapes_tests;
 #[cfg(test)]
