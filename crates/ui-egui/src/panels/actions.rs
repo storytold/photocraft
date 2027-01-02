@@ -30,6 +30,7 @@ mod host;
 pub(crate) mod library;
 pub(crate) mod menu;
 pub(crate) mod menu_item;
+pub(crate) mod pdf_password;
 pub(crate) mod playback;
 pub(crate) mod record_again;
 pub(crate) mod runner;
@@ -58,6 +59,8 @@ mod menu_tests;
 mod missing_layer_tests;
 #[cfg(test)]
 mod panel_menu_tests;
+#[cfg(test)]
+mod pdf_password_tests;
 #[cfg(test)]
 mod playback_tests;
 #[cfg(test)]

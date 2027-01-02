@@ -249,6 +249,7 @@ pub use dialogs::palette;
 pub use dialogs::paragraph_text_size;
 pub use dialogs::paste_vector_ui;
 pub(crate) use dialogs::pattern_fill_ui;
+pub use dialogs::pdf_import_ui;
 pub use dialogs::pdf_options_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
@@ -340,7 +341,7 @@ pub use services::{
     PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn,
     TabletPollFn, TrashFn, TypeClipboard, WindowFrameFn, WriteFn,
 };
-pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
+pub use services::{AutomationReadResult, AutomationSaveFn, TypedImportFn};
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
 pub use text::direction;
@@ -721,6 +722,8 @@ pub struct PhotocraftApp {
     pub(crate) kept: background_redraw::KeptComposites,
     /// Select › Color Range dialog preview (proxy document + mask / image textures).
     pub(crate) color_range: Option<color_range_ui::Preview>,
+    /// The PDFs whose Import PDF dialogs are up, one per dialog (`pdf_import_ui`).
+    pub(crate) pdf_import: Vec<pdf_import_ui::PdfImport>,
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
     /// The background job, and the dialog, an adjustment dialog's OK holds its CPU proxy preview (`filter_preview`) for,

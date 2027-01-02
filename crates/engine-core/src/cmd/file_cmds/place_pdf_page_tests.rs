@@ -116,6 +116,10 @@ fn a_placed_path_takes_the_page_once_the_job_reads_it() {
 /// A PDF with one page per `(width, height)` in points, each painted black all over, so a render
 /// of it has pixels where the page is.
 fn painted_pdf(pages: &[(u32, u32)]) -> Vec<u8> {
+    pdf_with_content(pages, |w, h| format!("0 0 0 rg 0 0 {w} {h} re f"))
+}
+
+fn pdf_with_content(pages: &[(u32, u32)], content: impl Fn(u32, u32) -> String) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     let mut object = |out: &mut Vec<u8>, n: usize, body: String| {
@@ -130,7 +134,7 @@ fn painted_pdf(pages: &[(u32, u32)]) -> Vec<u8> {
         object(&mut out, 3 + i, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << >> /Contents {} 0 R >>", 3 + n + i));
     }
     for (i, (w, h)) in pages.iter().enumerate() {
-        let paint = format!("0 0 0 rg 0 0 {w} {h} re f");
+        let paint = content(*w, *h);
         object(&mut out, 3 + n + i, format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len()));
     }
     offsets.sort();
@@ -141,6 +145,15 @@ fn painted_pdf(pages: &[(u32, u32)]) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
     out
+}
+
+#[test]
+fn placing_a_scan_keeps_the_page_margins() {
+    // A square inline image on a landscape page.
+    let bytes = pdf_with_content(&[(72, 36)], |_, _| "q 18 0 0 18 9 9 cm BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q".into());
+    let mut s = session();
+    let r = place_bytes(&mut s, "scan.pdf", bytes, None, &json!({"fit": false})).unwrap();
+    assert!((aspect(&r) - 2.0).abs() < 0.02, "place the whole page, not just the square image");
 }
 
 /// Width over height of what the smart object `layer` (from a place's result) shows when it is

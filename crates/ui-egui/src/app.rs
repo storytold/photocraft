@@ -191,6 +191,7 @@ impl PhotocraftApp {
             drag_picture: None,
             kept: Default::default(),
             color_range: None,
+            pdf_import: Vec::new(),
             adjust_preview: None,
             adjust_cpu_job: None,
             live_adjust_preview: None,

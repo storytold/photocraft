@@ -71,7 +71,7 @@ mod pcraft_cache;
 pub mod pdf;
 #[cfg(all(feature = "pdf-editable", not(target_arch = "wasm32")))]
 mod pdf_editable;
-mod pdf_import;
+pub mod pdf_import;
 mod pdn;
 pub use pcraft_cache::PcraftExportCache;
 pub mod photoshop_raw;
@@ -182,6 +182,12 @@ pub enum IoError {
     /// An SVG that does not parse (or is too large to rasterise).
     #[error("SVG: {0}")]
     Svg(String),
+    /// A PDF that can't be read or rasterised (see [`pdf_import`]).
+    #[error("PDF: {0}")]
+    Pdf(String),
+    /// An interactive file open paused before decoding to ask for page or image choices.
+    #[error("PDF import options required")]
+    PdfOptionsRequired(Box<pdf_import::PdfSnapshot>),
     /// The file could not be read.
     #[error("{0}")]
     Read(String),
@@ -688,12 +694,13 @@ pub fn import_preflight(name: &str, bytes: &[u8]) -> ImportPreflight {
             | photocraft_formats::Format::Eps
             | photocraft_formats::Format::Illustrator,
         ) => ImportPreflight::Unbounded,
+        _ if is_pdf_input(name, bytes) => ImportPreflight::Unbounded,
         _ => ImportPreflight::Flat,
     }
 }
 
-/// Imports a file. PSD/PSB, Affinity containers and camera raws are detected by magic; everything
-/// else is decoded with `photocraft-codecs`.
+/// Imports a file. PSD/PSB, Affinity containers, PDFs and camera raws are detected by magic;
+/// everything else is decoded with `photocraft-codecs`.
 pub fn import(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
     import_with_svg_group_depth(name, bytes, photocraft_doc::MAX_GROUP_DEPTH)
 }
@@ -771,15 +778,32 @@ pub struct ImportOptions {
     /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
     /// as it always did.
     pub ignore_rotation: bool,
+    /// Explicit Import PDF page or image choices. Without them, open as artboards or,
+    /// for a single scan with no page settings, as the original image.
+    pub pdf: Option<pdf_import::PdfOpenOptions>,
+    /// An interactive open can pause at Import PDF instead of decoding artboards.
+    pub ask_pdf: bool,
     /// Import an SVG with one pixel to each unit of the drawing, also when its page is given in inches or another
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
-    /// Open a one-page flat PDF that PhotoCraft saved at its saved pixel size, resolution and colour mode
-    /// instead of rendering the page at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
+    /// Open a scan at its native pixel size or a flat PhotoCraft PDF at its saved size, resolution
+    /// and colour mode instead of rendering at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
     /// smart object or is placed into another document: those measure a PDF by its page at the import
     /// resolution, as for a PDF from any other program. On by default (File › Open, Revert).
     pub pdf_own_flat: bool,
+}
+
+impl ImportOptions {
+    /// Only a plain open can extract a scan. PhotoCraft's own flat files have a separate reader.
+    pub fn opens_pdf_as_image(&self, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> bool {
+        self.pdf_own_flat
+            && self.pdf.is_none()
+            && self.pdf_pages.is_none()
+            && !self.pdf_editable
+            && self.pdf_dpi == pdf_import::DEFAULT_RESOLUTION
+            && pdf_import::opens_as_scan(bytes, ctl)
+    }
 }
 
 impl Default for ImportOptions {
@@ -791,13 +815,15 @@ impl Default for ImportOptions {
             camera_matching: None,
             psd_max_pixel_bytes: 0,
             flat_max_pixel_bytes: 0,
-            pdf_dpi: 300.0,
+            pdf_dpi: pdf_import::DEFAULT_RESOLUTION,
             pdf_pages: None,
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
             svg_scale: 1.0,
             ignore_rotation: false,
+            pdf: None,
+            ask_pdf: false,
             svg_unit_pixels: false,
             pdf_own_flat: true,
         }
@@ -1083,6 +1109,23 @@ struct FileImportReadback<'a> {
     raw_source: Option<&'a mut Option<Vec<u8>>>,
 }
 
+/// Keep the bounded file reader's allocation policy, checking cancellation between reads.
+#[cfg(any(unix, windows))]
+struct OpenReader<'a, 'b> {
+    file: &'a std::fs::File,
+    ctl: &'a photocraft_raster::Interrupt<'b>,
+}
+
+#[cfg(any(unix, windows))]
+impl std::io::Read for OpenReader<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.ctl.cancelled() {
+            return Err(std::io::Error::other("open cancelled"));
+        }
+        self.file.read(buf)
+    }
+}
+
 #[cfg(any(unix, windows))]
 fn import_verified_file(
     name: &str,
@@ -1143,20 +1186,30 @@ fn import_verified_file(
         match streamed {
             Some(result) => Ok((result, false)),
             None => {
-                let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
-                let result = import_for_open_with(name, &bytes, opts, ctl);
-                if let Some(raw_source) = raw_source
-                    && result.as_ref().is_ok_and(|(imported, _)| imported.warnings.iter().any(|warning| warning.contains(raw::DEVELOPED_NOTE)))
-                {
-                    *raw_source = Some(bytes);
+                let read = photocraft_format::read::read_all(&mut OpenReader { file, ctl }, craft_psd::ReadAt::len(&source));
+                ctl.check().map_err(|_| IoError::Cancelled)?;
+                let bytes = read.map_err(read_failed)?;
+                if opts.ask_pdf && opts.pdf.is_none() && imports_as_pdf(name, &bytes) {
+                    let bytes = std::sync::Arc::new(bytes);
+                    match pdf_import::dialog_snapshot(&bytes, ctl)? {
+                        Some(file) => Err(IoError::PdfOptionsRequired(Box::new(file))),
+                        None => import_for_open_with(name, &bytes, opts, ctl),
+                    }
+                } else {
+                    let result = import_for_open_with(name, &bytes, opts, ctl);
+                    if let Some(raw_source) = raw_source
+                        && result.as_ref().is_ok_and(|(imported, _)| imported.warnings.iter().any(|warning| warning.contains(raw::DEVELOPED_NOTE)))
+                    {
+                        *raw_source = Some(bytes);
+                    }
+                    result
                 }
-                result
             }
         }
     };
     // An approval pause must describe a file that still has the identity it was estimated with;
     // an approved resume must have decoded that file, not a rewrite that raced the decode.
-    if expected.is_some() || matches!(&result, Err(IoError::PsdApprovalRequired { .. })) {
+    if expected.is_some() || matches!(&result, Err(IoError::PsdApprovalRequired { .. } | IoError::PdfOptionsRequired(_))) {
         let after = FileIdentity::of_handle(&watch).map_err(read_failed)?;
         if after != identity {
             return Err(IoError::SourceChanged);
@@ -1225,6 +1278,8 @@ pub(crate) enum Route {
     GzippedXcf,
     Pdn,
     Raw,
+    /// A PDF, through the Import PDF options.
+    Pdf,
     Svg,
     /// A `.psd`/`.psb`/`.psdt` with no raster signature.
     NamedPsd,
@@ -1234,7 +1289,11 @@ pub(crate) enum Route {
 
 /// Which importer takes the file `name` holding `bytes`. The checks run in this order.
 pub(crate) fn route(name: &str, bytes: &[u8]) -> Route {
-    match photocraft_formats::detect(name, bytes) {
+    detected_route(name, bytes, photocraft_formats::detect(name, bytes))
+}
+
+fn detected_route(name: &str, bytes: &[u8], format: Option<photocraft_formats::Format>) -> Route {
+    match format {
         Some(photocraft_formats::Format::Pcraft) => Route::Pcraft,
         Some(photocraft_formats::Format::Psd) if is_psd(bytes) => Route::Psd,
         Some(photocraft_formats::Format::Psd) => Route::NamedPsd,
@@ -1245,7 +1304,9 @@ pub(crate) fn route(name: &str, bytes: &[u8]) -> Route {
         Some(photocraft_formats::Format::Xcf) => Route::Xcf,
         Some(photocraft_formats::Format::Pdn) => Route::Pdn,
         Some(photocraft_formats::Format::Raw) => Route::Raw,
+        Some(photocraft_formats::Format::Pdf) => Route::Pdf,
         Some(photocraft_formats::Format::Svg | photocraft_formats::Format::Svgz) => Route::Svg,
+        _ if is_pdf_input(name, bytes) => Route::Pdf,
         _ => Route::Flat,
     }
 }
@@ -1270,6 +1331,8 @@ fn route_forced(ext: &str) -> Route {
         Route::Pdn
     } else if ext == "raw" || raw::EXTENSIONS.contains(&ext.as_str()) {
         Route::Raw
+    } else if matches!(ext.as_str(), "pdf" | "ai") {
+        Route::Pdf
     } else if matches!(ext.as_str(), "svg" | "svgz") {
         Route::Svg
     } else {
@@ -1293,27 +1356,12 @@ fn import_stages(
         if ext == "eps" || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
             return eps_import::import(name, bytes, opts, ctl);
         }
-        if matches!(ext.as_str(), "pdf" | "ai") {
-            return pdf_import::import(name, bytes, opts, ctl);
-        }
         route_forced(&ext)
     } else {
-        // SVG content wins over a misleading `.pdf` suffix, matching the preflight (which checks SVG
-        // before PDF).
-        if is_svg_input(name, bytes) {
-            return svg::import_svg_with_options(name, bytes, opts);
+        match open_route(name, bytes) {
+            Some(route) => route,
+            None => return eps_import::import(name, bytes, opts, ctl),
         }
-        // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
-        // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
-        // raster signature wins over a misleading `.pdf` suffix. [`imports_as_pdf`] makes the same
-        // choice; keep the two in step.
-        match photocraft_formats::detect(name, bytes) {
-            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
-            Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
-            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => return eps_import::import(name, bytes, opts, ctl),
-            _ => {}
-        }
-        route(name, bytes)
     };
     match selected {
         Route::Pcraft => {
@@ -1333,11 +1381,37 @@ fn import_stages(
         Route::GzippedXcf => xcf::import(name, &xcf::gunzip(bytes)?, ctl),
         Route::Pdn => pdn::import(name, bytes, ctl),
         Route::Raw => raw::import_raw_matching(name, bytes, opts.demosaic, opts.keep_raw, opts.camera_matching.as_deref()),
+        Route::Pdf => {
+            // Explicit Import PDF answers always take precedence over both direct image paths.
+            let Some(chosen) = opts.pdf.as_ref() else {
+                if opts.opens_pdf_as_image(bytes, ctl) {
+                    return pdf_import::import_pdf(name, bytes, &pdf_import::PdfOpenOptions::default(), ctl);
+                }
+                // Rasterised pages stay untitled, so Save can't replace the PDF with them, and
+                // are named after the file (`name` may be its path).
+                let mut r = pdf_import::import(name, bytes, opts, ctl)?;
+                if r.source_read_only {
+                    r.document.name = pdf_import::page_name(name, None, 1, 1);
+                }
+                return Ok(r);
+            };
+            pdf_import::import_pdf_inner(name, bytes, chosen, ctl, false)
+        }
         Route::Svg => svg::import_svg_with_options(name, bytes, opts),
         // A `.tx` texture opens as its first MIP level, read-only.
         Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
         Route::Flat => flat::import_flat_with_options(name, bytes, opts, ctl),
     }
+}
+
+/// Whether `name`'s `bytes` open as a PDF: a file that starts with `%PDF-`, or one with the marker
+/// later in its first kilobyte (after a byte-order mark or a shell line, as the specification
+/// allows) that the SVG and raster importers don't take (an SVG may mention `%PDF-1.4` in a
+/// comment near its start). A `.pdf` name with no other signature is a PDF too, so a damaged one
+/// gets the PDF importer's error. `.ai` files that start with `%PDF-` are PDFs.
+pub fn is_pdf_input(name: &str, bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF-")
+        || ((pdf_import::is_pdf(bytes) || has_extension(name, "pdf")) && !is_svg_input(name, bytes) && photocraft_codecs::detect(bytes).is_none())
 }
 
 /// Decode Smart Object contents without silently accepting omitted SVG images.
@@ -1393,10 +1467,15 @@ pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels:
 /// (the PDF reader finds a header that is not at the very start), and an `.ai` that starts with
 /// `%PDF-`. A raster or SVG signature wins over a `.pdf` name.
 pub fn imports_as_pdf(name: &str, bytes: &[u8]) -> bool {
+    (pdf_import::is_pdf(bytes) || has_extension(name, "pdf")) && open_route(name, bytes) == Some(Route::Pdf)
+}
+
+/// Normal open, placement and the Import PDF dialog must agree. `None` selects PostScript.
+fn open_route(name: &str, bytes: &[u8]) -> Option<Route> {
     match photocraft_formats::detect(name, bytes) {
-        Some(photocraft_formats::Format::Pdf) => true,
-        Some(photocraft_formats::Format::Illustrator) => bytes.starts_with(b"%PDF-"),
-        _ => false,
+        Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => Some(Route::Pdf),
+        Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => None,
+        format => Some(detected_route(name, bytes, format)),
     }
 }
 
@@ -1975,6 +2054,7 @@ mod tests {
         assert_eq!(import_preflight("x.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), ImportPreflight::Unbounded);
         assert_eq!(import_preflight("x.pcraft", b"PCF1"), ImportPreflight::Unbounded);
         assert_eq!(import_preflight("x.afphoto", b"Affinity"), ImportPreflight::Unbounded);
+        assert_eq!(import_preflight("x.pdf", b"%PDF-1.7"), ImportPreflight::Unbounded);
         // A Photoshop extension whose bytes are a readable flat image follows the image.
         assert_eq!(import_preflight("misnamed.psd", png), ImportPreflight::Flat);
     }
@@ -2192,7 +2272,7 @@ mod tests {
         assert!(!is_svg_input("drawing.svg", pdf));
         assert!(!is_svg_input("drawing.svgz", pdf));
         assert!(is_svg_input("drawing.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"));
-        assert_eq!(crate::route("drawing.svg", pdf), crate::Route::Flat);
+        assert_eq!(crate::route("drawing.svg", pdf), crate::Route::Pdf);
     }
 
     /// `.ai` files that start with `%PDF-` are PDFs: both preflight and dispatch send them to the

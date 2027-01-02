@@ -180,6 +180,16 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     view.pattern_preview = crate::view_cmds::pattern_preview_on(app);
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
+    // The host serializes even masked fields. Never expose a password to an inspecting client.
+    if let Some(list) = dialogs.as_array_mut() {
+        for dialog in list {
+            if dialog.get("key").and_then(Value::as_str).is_some_and(crate::pdf_import_ui::owns_password)
+                && let Some(fields) = dialog.get_mut("fields").and_then(Value::as_object_mut)
+            {
+                fields.remove("password");
+            }
+        }
+    }
     crate::layer_style::describe_params(app, &mut dialogs);
     crate::layers_panel_ui::describe_locks(&mut dialogs);
     describe_prompt(app, &mut dialogs);

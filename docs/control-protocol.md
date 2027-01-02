@@ -218,6 +218,13 @@ Change the UI language without restarting with `prefs.set`:
 are documented in [UI localisation](localization.md). `prefs.get` and the existing preference
 store expose and persist the same setting; scripts keep using canonical command IDs.
 
+In native engine sessions, `file.openAs` with `"as":"pdf"` forces PDF decoding, retaining
+Import PDF's `page`, `resolution`, `crop`, `mode` and `depth` answers. `"as":"ai"` does the
+same for PDF-based Illustrator files; legacy PostScript AI files use the EPS importer and
+ignore PDF options. Neither mode falls back to a detected raster format. This does not
+grant ambient-path Open As to automation: desktop control still uses `app.open`, and headless
+automation uses `doc.open` beneath its read roots.
+
 `engine.execute` runs any command by id. `engine.commands` (or the engine command `command.list`) lists them all, with labels, menu paths, shortcuts, a parameter description, and whether each is currently enabled (reply shape: [Command list replies](#command-list-replies)). Each row carries `enabled` (bool), `disabledReason` (`null` when enabled, otherwise the precondition that failed, such as `"no document open"`, `"no selection"` or `"the clipboard is empty"`) and `needsDocument` (true when the command is off because no document is open, so the first step is to create or open one; a command may still have its own precondition after that, such as an active text layer. False when enabled or off for another reason). With no document open, nearly every document command reports `enabled: false, needsDocument: true`; plan around `needsDocument` rather than reading `enabled` alone (#3664). An unknown command id or method name fails with up to three near matches, for example ``unknown command `engine.commands`; did you mean `command.list`?``; a protocol method sent through `engine.execute`, or an engine command id sent as a method, says which of the two it is. Examples:
 
 | Command | Params |
@@ -261,6 +268,14 @@ store expose and persist the same setting; scripts keep using canonical command 
 | `actions.rename` | `{"action": name or index, "name": str}` → `{action, index}`. Empty, whitespace-only or duplicate names are rejected and keep the old name. Nested `actions.play` steps that call the action by name and its function key follow the new name. In the desktop panel, double-click an action's name to rename it in place (Enter commits, Esc cancels) |
 
 The Actions list fills the resizable dock group.
+
+The command journal and recorded actions omit PDF passwords, including those inside Batch,
+Browse, Create Droplet and Script Events Manager steps. Inline Browse script text is not
+logged; recording captures the commands it runs. Nested inline Browse commands in droplets
+and event bindings are retained as steps with passwords removed; malformed inline text is
+discarded. The original droplet or event binding keeps the supplied parameters, but replaying
+its creation from a recorded action does not restore passwords. Supply credentials again for
+protected imports. A script referenced by path is read from that path again on replay.
 
 Newly recorded Layers eye gestures resolve their targets by layer name and duplicate-name
 ordinal during playback rather than retaining a document-local layer id. A missing target

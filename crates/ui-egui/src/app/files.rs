@@ -148,25 +148,57 @@ impl PhotocraftApp {
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
-        // Decoded on a worker: a tab with progress appears now, the document when it's ready
-        // (warnings are shown then).
+        // On threaded hosts the worker decides whether a PDF needs Import PDF, with cancellation.
         if self.background_jobs {
-            jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
+            self.start_byte_open(name, bytes, path, slot, order)?;
             return Ok(extra);
         }
-        let import = self.services.import.as_ref().ok_or("no importer configured")?;
+        if crate::pdf_import_ui::wants_dialog(name, bytes) {
+            return crate::pdf_import_ui::open_placed(self, name, path, bytes, slot, order).map(|_| Vec::new());
+        }
+        self.open_decoded(name, bytes, path, None, extra, (slot, order))
+    }
+
+    /// Opens a PDF page or embedded image chosen in Import PDF (`pdf` holds the dialog's
+    /// answers). The document is untitled: Save goes to Save As, never into the PDF.
+    pub(crate) fn open_pdf_choice(
+        &mut self,
+        name: &str,
+        bytes: &std::sync::Arc<Vec<u8>>,
+        path: Option<&str>,
+        pdf: photocraft_io::pdf_import::PdfOpenOptions,
+        order: jobs_ui::OpenOrder,
+    ) -> Result<(), String> {
+        if !self.background_jobs {
+            return self.open_decoded(name, bytes, path, Some(pdf), Vec::new(), (None, Some(order))).map(|_| ());
+        }
+        self.start_or_queue_open(jobs_ui::PendingOpen::Pdf { name: name.to_owned(), path: path.map(str::to_owned), bytes: bytes.clone(), pdf, order })
+    }
+
+    /// The decode half of [`Self::open_bytes_placed_with`], after preset files and the Import PDF
+    /// question: `pdf`, when set, is how a PDF opens, and `extra` the warnings from before it.
+    /// The document goes to the tab slot and place in a set given last.
+    fn open_decoded(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        path: Option<&str>,
+        pdf: Option<photocraft_io::pdf_import::PdfOpenOptions>,
+        extra: Vec<String>,
+        (slot, order): (Option<usize>, Option<crate::jobs_ui::OpenOrder>),
+    ) -> Result<Vec<String>, String> {
+        if self.services.import_typed.is_none() && self.services.import.is_none() {
+            return Err("no importer configured".into());
+        }
         let opts = photocraft_io::ImportOptions {
+            pdf,
             svg_scale: self.session.svg_open_scale.unwrap_or(1.0),
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
             ..photocraft_engine::jobs::import_options(self.session.prefs())
         };
-        // A PSD and a magic-detected TIFF both go through the typed IO path: only it carries
-        // `PsdApprovalRequired` (and, for a PSD, the structured damaged flag), so a layered
-        // TIFF's high-memory decision can raise its prompt instead of becoming a terminal
-        // string. Every other format keeps the shell's import service. `detect` gets no name:
-        // given one it falls back to the extension, and a `.tif` name alone is no TIFF.
-        let typed_open = photocraft_io::is_psd(bytes) || photocraft_formats::detect("", bytes) == Some(photocraft_formats::Format::Tiff);
-        let (mut doc, warnings, damaged) = if typed_open {
+        // PSD and magic-detected TIFF need structured memory approval and damage handling.
+        let preflight = photocraft_io::is_psd(bytes) || photocraft_formats::detect("", bytes) == Some(photocraft_formats::Format::Tiff);
+        let (mut doc, warnings, read_only, damaged) = if preflight {
             // Read PSD damage as structured information in the same decode, not by
             // retrying an error or matching the text of a compatibility warning. A TIFF never
             // sets it: its layered import has no damaged-content confirmation.
@@ -180,10 +212,10 @@ impl PhotocraftApp {
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            (r.document, r.warnings, damaged)
+            (r.document, r.warnings, r.source_read_only, damaged)
         } else {
-            let (doc, warnings) = import(name, bytes, &opts)?;
-            (doc, warnings, false)
+            let (doc, warnings, read_only) = self.decode_document(name, bytes, &opts).map_err(|error| error.to_string())?;
+            (doc, warnings, read_only, false)
         };
         // Decode under the source name; only a successfully opened template becomes untitled.
         let opened_name = self.open_name(name);
@@ -205,7 +237,7 @@ impl PhotocraftApp {
             self,
             open_prompt::Held {
                 doc,
-                read_only: photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes),
+                read_only,
                 damage_pending: damaged,
                 name: name.to_string(),
                 path: path.map(str::to_string),
@@ -223,6 +255,30 @@ impl PhotocraftApp {
             },
         );
         Ok(warnings)
+    }
+
+    /// A scan probe counts images but cannot tell whether the image will decode. Only the
+    /// decoder knows whether it extracted a writable scan or rendered a read-only page.
+    fn decode_document(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        opts: &photocraft_io::ImportOptions,
+    ) -> photocraft_engine::Result<(super::Document, Vec<String>, bool)> {
+        use photocraft_engine::EngineError;
+
+        let result = if let Some(import) = self.services.import_typed {
+            import(name, bytes, opts)?
+        } else {
+            let import = self.services.import.as_ref().ok_or_else(|| EngineError::Other("no importer configured".into()))?;
+            if !photocraft_io::imports_as_pdf(name, bytes) {
+                let (doc, warnings) = import(name, bytes, opts).map_err(EngineError::Other)?;
+                let read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
+                return Ok((doc, warnings, read_only));
+            }
+            photocraft_io::import_with_options(name, bytes, opts).map_err(|error| photocraft_engine::error::io_open_error(name, error))?
+        };
+        Ok((result.document, result.warnings, result.source_read_only))
     }
 
     /// Open bytes supplied by an authenticated automation client without
@@ -257,25 +313,18 @@ impl PhotocraftApp {
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script events, and the Color
     /// Settings policy without a question ([`Self::automation_open_policy`]).
     fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Value)> {
-        use photocraft_engine::EngineError;
-
         self.sync_document_snap();
         self.sync_document_show();
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;
-        let (mut doc, mut warnings) = if let Some(import) = self.services.automation_import {
-            import(name, bytes, &opts)?
-        } else {
-            let import = self.services.import.as_ref().ok_or_else(|| EngineError::Other("no importer configured".into()))?;
-            import(name, bytes, &opts).map_err(EngineError::Other)?
-        };
+        let (mut doc, mut warnings, read_only) = self.decode_document(name, bytes, &opts)?;
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         photocraft_engine::file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut doc, &mut warnings)?;
         let profile = self.automation_open_policy(&mut doc, &mut warnings);
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
-            st.source_read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
+            st.source_read_only = read_only;
         }
         self.sync_views();
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);

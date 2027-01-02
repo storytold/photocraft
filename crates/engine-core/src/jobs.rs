@@ -1502,7 +1502,7 @@ impl Session {
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
     ) -> Result<Started> {
-        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background)
+        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background, None, None)
     }
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
@@ -1515,7 +1515,7 @@ impl Session {
     /// result is `{held, name, warnings, color}` (`color` the question): take it with
     /// [`Session::take_held_open`] once answered.
     pub fn start_open(&mut self, name: &str, source: OpenSource) -> Result<Started> {
-        self.start_open_inner(name, source, false, false, None, None, true)
+        self.start_open_inner(name, source, false, false, None, None, true, None, None)
     }
 
     /// Interactive opening: hold a damaged PSD until the user answers a damage
@@ -1528,7 +1528,25 @@ impl Session {
     /// Interactive open with an explicit background/inline choice: damaged PSD content and
     /// high-memory preflights wait for the user instead of opening non-interactively.
     pub fn start_open_for_user_with_background(&mut self, name: &str, source: OpenSource, background: bool) -> Result<Started> {
-        self.start_open_inner(name, source, true, false, None, None, background)
+        self.start_open_inner(name, source, true, false, None, None, background, None, None)
+    }
+
+    /// Open a file on a worker. A PDF needing choices returns `pdfDialog` instead
+    /// of a document and transfers its snapshot outside the job's JSON result.
+    pub fn start_open_for_dialog(
+        &mut self,
+        name: &str,
+        source: OpenSource,
+        snapshot: std::sync::mpsc::Sender<photocraft_io::pdf_import::PdfSnapshot>,
+    ) -> Result<Started> {
+        self.start_open_inner(name, source, true, false, None, None, true, None, Some(snapshot))
+    }
+
+    /// [`Self::start_open_for_user_with_background`] for a PDF page or embedded image chosen in
+    /// Import PDF: `pdf` holds the dialog's answers. What it opens is untitled (the importer marks
+    /// it `source_read_only`), as in Photoshop.
+    pub fn start_open_pdf(&mut self, name: &str, source: OpenSource, pdf: photocraft_io::pdf_import::PdfOpenOptions, background: bool) -> Result<Started> {
+        self.start_open_inner(name, source, true, false, None, None, background, Some(pdf), None)
     }
 
     /// Place a file's bytes in the background, like `file.placeEmbedded` (`linked`: `file.placeLinked`
@@ -1562,6 +1580,8 @@ impl Session {
         approved_estimate: Option<u64>,
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
+        pdf: Option<photocraft_io::pdf_import::PdfOpenOptions>,
+        snapshot: Option<std::sync::mpsc::Sender<photocraft_io::pdf_import::PdfSnapshot>>,
     ) -> Result<Started> {
         let label = format!("Opening {name}");
         let name_w = name.to_string();
@@ -1571,10 +1591,13 @@ impl Session {
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
+        opts.pdf = pdf;
+        opts.ask_pdf = snapshot.is_some();
         opts.svg_scale = self.svg_open_scale.unwrap_or(1.0);
         let expected_fingerprint = expected_fingerprint.or_else(|| self.svg_open_source.take());
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
+            Pdf(Box<photocraft_io::pdf_import::PdfSnapshot>),
             // The import, whether it is damaged, the native RAW source kept for the opening
             // preset, what its Document Fonts folder gave, and the identity of the file it decoded
             // (a path's, read from the handle the import read; `None` for bytes, or a file that
@@ -1611,9 +1634,19 @@ impl Session {
                     OpenSource::Bytes(bytes) => {
                         ctx.check()?;
                         ctx.progress(0.02, "Decoding");
-                        let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
+                        let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| {
+                            if opts.ask_pdf
+                                && opts.pdf.is_none()
+                                && photocraft_io::imports_as_pdf(&name_w, &bytes)
+                                && let Some(file) = photocraft_io::pdf_import::dialog_snapshot(&bytes, ctl)?
+                            {
+                                return Err(photocraft_io::IoError::PdfOptionsRequired(Box::new(file)));
+                            }
+                            photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl)
+                        });
                         match res {
                             Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default(), None),
+                            Err(photocraft_io::IoError::PdfOptionsRequired(file)) => WorkResult::Pdf(file),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1642,6 +1675,7 @@ impl Session {
                         });
                         match res {
                             Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts, opened),
+                            Err(photocraft_io::IoError::PdfOptionsRequired(file)) => WorkResult::Pdf(file),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1660,7 +1694,7 @@ impl Session {
                 };
 
                 match &outcome {
-                    WorkResult::PreflightNeeded { .. } => Ok(outcome),
+                    WorkResult::Pdf(_) | WorkResult::PreflightNeeded { .. } => Ok(outcome),
                     WorkResult::Decoded(imported, ..) => {
                         ctx.progress(0.95, "Preparing layers");
                         warm_layer_bounds(&imported.0.document, || ctx.check())?;
@@ -1674,6 +1708,10 @@ impl Session {
                 }
             },
             move |s, outcome| match outcome {
+                WorkResult::Pdf(file) => {
+                    snapshot.ok_or(EngineError::Cancelled)?.send(*file).map_err(|_| EngineError::Cancelled)?;
+                    Ok(json!({"pdfDialog": true}))
+                }
                 WorkResult::PreflightNeeded { required, soft_limit, hard_limit, available_ram, source, fingerprint } => {
                     // The warning follows the capacity measured for this estimate: an unknown
                     // capacity carries no fabricated number, and above the threshold it also
@@ -2782,6 +2820,8 @@ impl Session {
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
+        // A PDF password never reaches the journal, recorded actions or scripts.
+        let params = crate::actions_record::without_secrets(id, params);
         // The edit is committed, so a panic in the journal steps is logged and the step is still
         // journaled with the params the command ran with, not reported as a failed command (#8604).
         let ran_with = crate::actions_record::without_ask_over_limit(id, params.clone());

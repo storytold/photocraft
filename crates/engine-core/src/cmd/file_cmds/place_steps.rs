@@ -38,8 +38,9 @@ pub(crate) struct PlaceSteps {
     /// Where the placed image lands, known once it is decoded.
     plan: Plan,
     warnings: Vec<String>,
-    /// The contents of an embedded smart object that places one page of a PDF (`page`): that
-    /// page alone, as a `.pcraft` bundle (its file name and bytes), in place of the whole file.
+    /// The contents of an embedded smart object that places one page or image of a PDF (Import
+    /// PDF answers): that page or image alone, as a `.pcraft` bundle (its file name and bytes),
+    /// in place of the whole file.
     page_source: Option<(String, Arc<Vec<u8>>)>,
 }
 
@@ -167,21 +168,21 @@ impl PlaceSteps {
             )));
         }
         self.warnings = imported.warnings;
-        // The importer says when it read only some of a PDF's pages; with `page` that one page is
-        // what was asked for, so it is no warning (#13136). Its DPI and page-limit warnings stay.
+        // The importer says when it read only some of a PDF's pages; with Import PDF answers the
+        // page or image they picked is what was asked for, so it is no warning (#13136). Its DPI and page-limit warnings stay.
         if self.input.page.is_some() {
             self.warnings.retain(|w| !(w.starts_with("PDF has ") && w.contains("; imported pages ")));
         }
         let src = imported.document;
         // A smart object renders its contents again (after a transform, in a frame, in Edit
-        // Contents). Holding the whole PDF it would show every page there, so one placed page
-        // keeps only that page as its contents (#13136).
-        if let Some(page) = self.input.page
+        // Contents). Holding the whole PDF it would show every page there, with the defaults, so a
+        // place with Import PDF answers keeps only the page or image they picked (#13136).
+        if let Some(page) = &self.input.page
             && self.input.linked.is_none()
             && (self.input.smart || self.input.frame.is_some())
         {
             let contents = crate::smart_cmds::encode_source(&src)?;
-            self.page_source = Some((format!("{} Page {page}.pcraft", stem(&self.input.name)), Arc::new(contents)));
+            self.page_source = Some((format!("{} {page}.pcraft", stem(&self.input.name)), Arc::new(contents)));
         }
         let (w, h) = (src.size.width as f64, src.size.height as f64);
         let (cw, ch) = self.input.canvas;

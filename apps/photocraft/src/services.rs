@@ -1380,10 +1380,9 @@ pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
     }
 }
 
-fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)> {
+fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<photocraft_io::ImportResult> {
     crate::crash_guard::guard("Open", || Ok(photocraft_io::import_with_options(name, bytes, opts)))
         .map_err(photocraft_engine::EngineError::Other)?
-        .map(|result| (result.document, result.warnings))
         .map_err(|error| photocraft_automation::AutomationError::from(error).into_engine_error())
 }
 
@@ -1406,7 +1405,7 @@ pub fn native(
     // Off in the preferences, the launch leaves the haptic mouse alone.
     let haptic_feedback = settings.0.get().prefs.enhanced_controls.haptic_feedback;
     Services {
-        import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
+        import_typed: Some(import_native),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
             let opts = export_options(settings);
             crate::crash_guard::guard("Export", || photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))
@@ -1426,7 +1425,6 @@ pub fn native(
         })),
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,
-        automation_import: Some(import_native),
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,

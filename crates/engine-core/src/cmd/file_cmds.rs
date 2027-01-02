@@ -62,14 +62,14 @@ pub fn new_document_credentials(s: &Session) -> bool {
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
-pub(crate) use open::is_open_as_format;
 pub use open::{
-    PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
-    raw_defaults, raw_layout_param, revert_with, selection_centre,
+    PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, open_bytes_with_pdf, pdf_options, place_bytes,
+    place_label, place_refusal, raw_defaults, raw_layout_param, revert_with, selection_centre,
 };
 pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
+pub(crate) use open::{is_open_as_format, pdf_option_keys};
 pub use open_as_smart_object::admit_as_smart_object;
 use open_as_smart_object::open_as_smart_object;
 #[cfg(not(target_arch = "wasm32"))]
@@ -555,7 +555,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open As…",
             &["File"],
             Some("Cmd+Alt+Shift+O"),
-            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"width":n?,"height":n?,"channels":n=1,"depth":8|16|32=8,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0} (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required)"##,
+            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"page":int? (PDF: the page, from 1),"resolution":ppi? (PDF: 300 by default),"crop":"boundingBox|mediaBox|cropBox|bleedBox|trimBox|artBox"? (PDF),"mode":"rgb|gray|cmyk|lab"? (PDF),"depth":8|16|32? (PDF: 8|16; Photoshop Raw: 8|16|32, 8 by default),"antiAlias":bool? (PDF),"name":str? (PDF: the document name's stem),"image":int? (PDF: open embedded image N instead of a page),"password":str? (PDF),"suppressWarnings":bool? (PDF),"width":n?,"height":n?,"channels":n=1,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0} (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required)"##,
             native,
             open_as
         ),
@@ -587,7 +587,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"placeStep":bool=false (into a filled frame: the step is named as a place, as from the frame page of Properties, and not Replace Frame Content),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"placeStep":bool=false (into a filled frame: the step is named as a place, as from the frame page of Properties, and not Replace Frame Content),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (PDF: the page, from 1, over Preferences > File Handling's page range),"resolution":ppi? (PDF: 300 by default),"crop":"boundingBox|mediaBox|cropBox|bleedBox|trimBox|artBox"? (PDF),"mode":"rgb|gray|cmyk|lab"? (PDF),"depth":8|16? (PDF),"antiAlias":bool? (PDF),"image":int? (PDF: place embedded image N instead of a page),"name":str? (PDF),"password":str? (PDF),"suppressWarnings":bool? (PDF)} (the PDF keys apply only to a file the PDF importer reads; other files ignore them)"##,
             can_place,
             |s, p| place(s, p, false)
         ),
@@ -596,7 +596,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (PDF: refused unless null),"resolution":ppi? (PDF: refused unless null),"crop":"boundingBox|mediaBox|cropBox|bleedBox|trimBox|artBox"? (PDF: refused unless null),"mode":"rgb|gray|cmyk|lab"? (PDF: refused unless null),"depth":8|16? (PDF: refused unless null),"antiAlias":bool? (PDF: refused unless null),"image":int? (PDF: refused unless null),"name":str? (PDF: refused unless null),"password":str? (PDF: refused unless null),"suppressWarnings":bool? (PDF: refused unless null)} (a multipage PDF places artboards using Preferences > File Handling's PDF page range and resolution, by default every page up to 16 at 300 ppi; Import PDF options are refused because the link keeps only the path: use file.placeEmbedded; other files ignore them)"##,
             can_place,
             |s, p| place(s, p, true)
         ),

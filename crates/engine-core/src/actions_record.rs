@@ -466,6 +466,150 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
     )
 }
 
+/// The retained parameters, without PDF passwords in import steps or nested automation.
+/// Execution has already used its parameters; the journal, recorded actions, saved scripts
+/// and history logs must not retain their passwords. Keep explicit PDF selection when removing
+/// the password would otherwise change the import path.
+pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
+    enum Import {
+        Open,
+        Embedded,
+        Linked,
+    }
+    impl Import {
+        fn scrub(self, params: &mut Value) {
+            let Some(password) = params.as_object_mut().and_then(|object| object.remove("password")) else { return };
+            if password.is_null() {
+                return;
+            }
+            match self {
+                Self::Open
+                    if crate::file_cmds::pdf_option_keys(params).next().is_none()
+                        && crate::file_cmds::raw_layout_param(params).is_ok_and(|layout| layout.is_none()) =>
+                {
+                    // A password alone selected page 1, not File Handling's default page range.
+                    params["page"] = json!(1);
+                }
+                Self::Embedded if crate::file_cmds::pdf_option_keys(params).all(|key| key == "page") => {
+                    // Page-only placement uses File Handling's resolution and page box instead
+                    // of Import PDF. Keep Import PDF selected without retaining even a blank password.
+                    params["resolution"] = json!(photocraft_io::pdf_import::PdfOpenOptions::default().resolution);
+                }
+                _ => {}
+            }
+        }
+    }
+    enum Container {
+        Import(Import),
+        Action { called_actions: bool },
+        Browse,
+        ScriptEvents,
+        Steps { pairs_only: bool },
+        CalledActions,
+    }
+    impl Container {
+        fn command(id: &str) -> Option<Self> {
+            match id {
+                "file.openAs" => Some(Self::Import(Import::Open)),
+                "file.placeEmbedded" => Some(Self::Import(Import::Embedded)),
+                "file.placeLinked" => Some(Self::Import(Import::Linked)),
+                "file.automate.batch" => Some(Self::Action { called_actions: true }),
+                "file.automate.createDroplet" => Some(Self::Action { called_actions: false }),
+                "file.scripts.browse" => Some(Self::Browse),
+                "file.scripts.scriptEventsManager" => Some(Self::ScriptEvents),
+                _ => None,
+            }
+        }
+    }
+    let Some(container) = Container::command(id) else { return params };
+    if let Container::Import(import) = container {
+        import.scrub(&mut params);
+        return params;
+    }
+    // Work on borrowed values: neither cloning nor recursive traversal is safe for deeply
+    // nested automation. Only visit containers and step forms their respective parsers read.
+    let mut pending = vec![(container, &mut params)];
+    while let Some((container, value)) = pending.pop() {
+        match container {
+            Container::Import(import) => import.scrub(value),
+            Container::Action { called_actions } => {
+                let Some(object) = value.as_object_mut() else { continue };
+                let has_steps = object.contains_key("steps");
+                for (key, value) in object {
+                    match key.as_str() {
+                        "steps" => pending.push((Container::Steps { pairs_only: false }, value)),
+                        "action" if !has_steps && value.is_array() => pending.push((Container::Steps { pairs_only: false }, value)),
+                        "calledActions" if called_actions => pending.push((Container::CalledActions, value)),
+                        _ => {}
+                    }
+                }
+            }
+            Container::Browse => {
+                let Some(object) = value.as_object_mut() else { continue };
+                // Browse reads path, then inline text, then steps. A nested Browse in a
+                // droplet or event binding has not run yet, so retain its parsed commands,
+                // not the text (which can contain passwords). File runs keep their path.
+                if let Some(script) = object.remove("script")
+                    && object.get("path").and_then(Value::as_str).is_none()
+                    && let Some(text) = script.as_str()
+                {
+                    // Even malformed text takes precedence over steps. Do not activate
+                    // an unused fallback when dropping text that could not be parsed.
+                    object.remove("steps");
+                    if let Ok(steps) = crate::automate_cmds::parse_script(text) {
+                        let steps = steps.into_iter().map(|(id, params)| Value::Array(vec![Value::String(id), params])).collect();
+                        object.insert("steps".into(), Value::Array(steps));
+                    }
+                }
+                if let Some(steps) = object.get_mut("steps") {
+                    pending.push((Container::Steps { pairs_only: false }, steps));
+                }
+            }
+            Container::ScriptEvents => {
+                if let Some(steps) = value.get_mut("add").and_then(|add| add.get_mut("steps")) {
+                    pending.push((Container::Steps { pairs_only: false }, steps));
+                }
+            }
+            Container::CalledActions => {
+                let Some(actions) = value.as_array_mut() else { continue };
+                for action in actions {
+                    if let Some(steps) = action.get_mut("steps") {
+                        // ActionStep deserializes as a (String, Value), unlike Batch's
+                        // parser, which also accepts object steps and trailing pair fields.
+                        pending.push((Container::Steps { pairs_only: true }, steps));
+                    }
+                }
+            }
+            Container::Steps { pairs_only } => {
+                let Some(steps) = value.as_array_mut() else { continue };
+                for step in steps {
+                    match step {
+                        Value::Array(pair) if !pairs_only || pair.len() == 2 => {
+                            let Some((id, rest)) = pair.split_first_mut() else { continue };
+                            if let Some(container) = id.as_str().and_then(Container::command)
+                                && let Some(params) = rest.first_mut()
+                            {
+                                pending.push((container, params));
+                            }
+                        }
+                        Value::Object(object) if !pairs_only => {
+                            let container = object.get("command").or_else(|| object.get("id")).and_then(Value::as_str).and_then(Container::command);
+                            if let Some(container) = container
+                                && let Some(params) = object.get_mut("params")
+                            {
+                                pending.push((container, params));
+                            }
+                        }
+                        // Bare ids and omitted parameters cannot contain a password.
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    params
+}
+
 /// Video Frames to Layers' params without `askOverLimit`, for every journal entry of the command (#26747).
 pub(crate) fn without_ask_over_limit(id: &str, mut p: Value) -> Value {
     if id == "file.import.videoFramesToLayers"
@@ -553,3 +697,6 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod secrets_tests;

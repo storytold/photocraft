@@ -14,7 +14,7 @@ use web_time::Duration;
 
 use photocraft_engine::actions_cmds::{self, Action};
 
-use super::{dialogs, label_of, playback, record_again};
+use super::{dialogs, label_of, pdf_password, playback, record_again};
 use crate::PhotocraftApp;
 
 /// Play `targets` one after another, stopping at the first that fails or can't start. One that
@@ -882,32 +882,20 @@ impl ActionRunner for ShellRunner<'_> {
                 }
                 let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
-                // These engine steps bypass app.run's notice boundary. Report only here:
-                // dialog-confirmed steps already pass through the normal app command route.
-                if id == crate::dialogs::image_processor_ui::COMMAND
-                    && let Ok(reply) = &r
+                if interactive
+                    && matches!(id, "file.openAs" | "file.placeEmbedded" | "file.placeLinked")
+                    && r.as_ref().err().is_some_and(|error| error.to_string().ends_with(photocraft_io::pdf_import::PASSWORD_REQUIRED))
                 {
-                    crate::dialogs::image_processor_ui::first_raw::report_notices(app, reply);
-                }
-                if r.is_ok() {
-                    app.after_clipboard_purge(id);
-                }
-                if id == "tools.swapColors" && r.is_ok() {
-                    crate::tool_memory::colors_swapped(app);
-                }
-                if let Ok(reply) = &r
-                    && (PhotocraftApp::command_resets_pencil_chain(id, &p)
-                        || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
-                {
-                    app.last_pencil_auto_erase = None;
+                    if id == "file.placeLinked" {
+                        return StepOutcome::Failed(
+                            tl!("A protected PDF cannot be placed as a linked file without retaining its password. Use Place Embedded instead.").into(),
+                        );
+                    }
+                    let dialog = pdf_password::open(app, action, i, id, &p);
+                    return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()}));
                 }
                 if let Ok(reply) = &r {
-                    app.target_added_filter_mask(id, reply);
-                }
-                // A Canvas Size step that runs without its dialog sets the colour the dialog opens on, as the same
-                // run from `PhotocraftApp::run` does (CodeRabbit on #16146).
-                if id == "image.canvasSize" && r.is_ok() {
-                    crate::sizing::note_canvas_extension(app, crate::sizing::canvas_extension_of_params(&p));
+                    after_engine_step(app, id, &p, reply, journal_start);
                 }
                 r
             }
@@ -917,6 +905,25 @@ impl ActionRunner for ShellRunner<'_> {
         self.app.apply_picked_preset_captures();
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
+    }
+}
+
+/// Direct engine steps bypass `app.run`. Mirror its side effects only on success;
+/// dialog-confirmed steps already pass through the normal command route.
+fn after_engine_step(app: &mut PhotocraftApp, id: &str, params: &Value, reply: &Value, journal_start: usize) {
+    if id == crate::dialogs::image_processor_ui::COMMAND {
+        crate::dialogs::image_processor_ui::first_raw::report_notices(app, reply);
+    }
+    app.after_clipboard_purge(id);
+    if id == "tools.swapColors" {
+        crate::tool_memory::colors_swapped(app);
+    }
+    if PhotocraftApp::command_resets_pencil_chain(id, params) || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)) {
+        app.last_pencil_auto_erase = None;
+    }
+    app.target_added_filter_mask(id, reply);
+    if id == "image.canvasSize" {
+        crate::sizing::note_canvas_extension(app, crate::sizing::canvas_extension_of_params(params));
     }
 }
 
@@ -1325,6 +1332,8 @@ pub(crate) struct PausedPlayback {
     pub(super) hidden: serde_json::Map<String, Value>,
     /// Descriptor-free menu playback owns this settings dialog and the concrete command it opened.
     pub(super) menu_editor: Option<(DialogId, String)>,
+    /// A protected PDF command to retry; only its recorded, password-free parameters are retained.
+    pub(super) pdf_step: Option<(String, Value)>,
     /// The actions that called this one through Play Action steps, nearest first, each with the
     /// step it continues from: confirming the dialog finishes `action`, then each of them in turn
     /// (at most [`MAX_CALLERS`]).
@@ -1438,6 +1447,7 @@ impl PausedPlaybacks {
                 explicit_layer: None,
                 hidden: serde_json::Map::new(),
                 menu_editor: None,
+                pdf_step: None,
                 callers: Vec::new(),
                 allow_continue: false,
                 timed: false,
@@ -1550,6 +1560,13 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     {
         return Err("the paused command's receiver changed while its dialog was open".into());
     }
+    let pdf_step = paused.pdf_step.is_some();
+    if let Some((original, _)) = &paused.pdf_step
+        && (original != command || played_changed(paused, &app.session) || paused.doc != app.session.active().map(|state| state.doc.id))
+    {
+        return Err("the PDF step or its document changed while the password dialog was open".into());
+    }
+    let history = if pdf_step { paused.history.clone() } else { None };
     let captured = paused.gate;
     let (saved, service) = live_gates(app);
     for authorize in [captured, saved, service].into_iter().flatten() {
@@ -1563,8 +1580,18 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     let gate = continuation_gate(captured, continuation_gate(saved, service)?)?;
     prepare_history(app, token)?;
     app.session.authorize = gate;
-    let result = app.run(command, params);
+    // A password retry is the recorded engine step, not File > Open's Import PDF workflow.
+    // Keep it synchronous so its result is known before accepting the password and playing on.
+    let result = if pdf_step { app.session.execute(command, params).map_err(|error| error.to_string()) } else { app.run(command, params) };
     app.session.authorize = saved;
+    if result.is_err()
+        && let Some(history) = history
+    {
+        let history = history.suspend_after_edit(&mut app.session).map_err(|error| error.to_string())?;
+        if let Some(paused) = app.paused_playbacks.paused.get_mut(&token) {
+            paused.history = Some(history);
+        }
+    }
     // The playback does not own the first-RAW preview's continuation: the processor would run later,
     // outside the action, after the steps recorded to follow it. Close the preview and fail the step,
     // as for an engine-executed step, so the caller abandons the paused action instead of resuming it.

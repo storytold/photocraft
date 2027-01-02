@@ -2183,25 +2183,36 @@ fn file_open_lists_and_opens_pdf_files() {
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    app.open_dialog_file().unwrap();
-    let asked = last_request(&files);
-    assert!(asked.filters[0].extensions.iter().any(|e| e == "pdf"), "All Formats lacks .pdf: {:?}", asked.filters[0]);
-    assert!(asked.filters.iter().any(|f| f.name == "PDF" && f.extensions.iter().any(|e| e == "pdf")), "no PDF type");
-    // A one-page PDF, written the way File › Save As writes one.
-    let mut s = photocraft_engine::Session::new();
-    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
-    let pdf = photocraft_io::export(&s.active().unwrap().doc, "page.pdf", &Default::default()).unwrap();
-    let dir = std::env::temp_dir().join(format!("photocraft-15532-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("page.pdf");
-    std::fs::write(&path, &pdf.bytes).unwrap();
-    let documents = app.session.documents().len();
-    // Tests open inline, so the document is there once the answer is handled.
-    answer(&files, Picked::Paths(vec![path]));
-    app.poll_file_dialog();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(!app.ui.status_error, "{}", app.ui.status);
-    assert_eq!(app.session.documents().len(), documents + 1, "the PDF opened as a document");
+    // A saved artboard needs Import PDF; a flat PhotoCraft file reopens its original pixels.
+    let dir = tempfile::tempdir().unwrap();
+    for (name, artboard) in [("page.pdf", true), ("flat.pdf", false)] {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 6, "artboard": artboard})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let pdf = photocraft_io::export(doc, name, &Default::default()).unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, &pdf.bytes).unwrap();
+        let documents = app.session.documents().len();
+        app.open_dialog_file().unwrap();
+        let asked = last_request(&files);
+        assert!(asked.filters[0].extensions.iter().any(|e| e == "pdf"), "All Formats lacks .pdf: {:?}", asked.filters[0]);
+        assert!(asked.filters.iter().any(|f| f.name == "PDF" && f.extensions.iter().any(|e| e == "pdf")), "no PDF type");
+        answer(&files, Picked::Paths(vec![path]));
+        app.poll_file_dialog();
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        let import = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref().is_some_and(crate::dialogs::pdf_import_ui::owns_import));
+        if artboard {
+            let import = import.expect("File › Open asks through Import PDF").id;
+            crate::dialogs::testing::confirm(&mut app, import).expect("OK opens the PDF");
+        } else {
+            assert!(import.is_none());
+            let opened = &app.session.active().unwrap().doc;
+            assert_eq!(opened.size, doc.size);
+            assert!(opened.is_background(opened.layers[0].id));
+        }
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        assert_eq!(app.session.documents().len(), documents + 1, "the PDF opened as a document");
+    }
 }
 
 /// The save types of a Save dialog suggesting `suggested`: (name, extensions).

@@ -89,6 +89,34 @@ fn flat_rgb_grayscale_and_cmyk_pdfs_reopen_at_saved_size_resolution_and_mode() -
     Ok(())
 }
 
+#[test]
+fn flat_pdf_skips_the_dialog_but_explicit_answers_render_a_read_only_page() {
+    use crate::pdf_import::{PdfOpenOptions, dialog_snapshot, opens_as_image};
+    use std::sync::Arc;
+
+    let doc = flat_doc(120, 80, 72.0, ColorMode::Grayscale, &[0.4, 1.0], &[0.8, 1.0]);
+    let bytes = Arc::new(export(&doc, "saved.pdf", &ExportOptions::default()).unwrap().bytes);
+    assert!(opens_as_image(&bytes, None, &Interrupt::NONE));
+    assert!(dialog_snapshot(&bytes, &Interrupt::NONE).unwrap().is_none());
+    let open = |opts| import_with_options_and_interrupt("dir/saved.pdf", &bytes, &opts, &Interrupt::NONE).unwrap();
+    let direct = open(ImportOptions::default());
+    assert_eq!(direct.document.name, "saved.pdf");
+    assert!(!direct.source_read_only);
+    assert_eq!(direct.document.mode, doc.mode);
+    assert_eq!(direct.document.size, doc.size);
+
+    let chosen = open(ImportOptions { pdf: Some(PdfOpenOptions::default()), ..Default::default() });
+    assert!(chosen.source_read_only);
+    assert_eq!(chosen.document.mode, ColorMode::Rgb);
+    assert!(chosen.document.size.width > doc.size.width);
+    assert!(chosen.document.artboards().is_empty());
+
+    let ranged = open(ImportOptions { pdf_pages: Some((1, 1)), ..Default::default() });
+    assert!(ranged.source_read_only);
+    assert_eq!(ranged.document.artboards().len(), 1);
+    assert_eq!(ranged.document.size, chosen.document.size);
+}
+
 /// A PDF from another program (no PhotoCraft creator mark) still opens through the normal
 /// rasterizer at the requested import DPI as a `Page 1` artboard.
 #[test]
