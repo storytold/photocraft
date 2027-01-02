@@ -16,7 +16,8 @@ use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::Document;
-use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, Kinsoku, ListMarker, Mojikumi, ParagraphStyle};
+use photocraft_engine::type_cmds::touched_paragraph_styles;
 use photocraft_engine::type_extra_cmds::{feature_on, feature_on_at};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force, in_force_in};
@@ -44,9 +45,11 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
     DocUnit::new(kind, f64::from(dpi)).stored_points(photocraft_engine::prefs::PointSize::PostScript.per_inch())
 }
 
-/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
-pub(crate) fn character_rows() -> CharacterRows {
-    CharacterRows::default() | CharacterRows::SUPERSCRIPT
+/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`. The
+/// Character panel (`panel`) has the Tsume row too while Type › Language Options is on East Asian Features (#32330).
+pub(crate) fn character_rows(app: &PhotocraftApp, panel: bool) -> CharacterRows {
+    let rows = CharacterRows::default() | CharacterRows::SUPERSCRIPT;
+    rows.with(CharacterRows::TSUME, panel && app.ui.view.language_features == "eastAsianFeatures")
 }
 
 /// Whether the Character panel's text is being edited (#17961): `true` with a caret or a range in a type layer's text,
@@ -90,6 +93,11 @@ fn target_styles_in(app: &PhotocraftApp, preview: Option<&Document>) -> (Vec<Cha
     (chars, paras)
 }
 
+/// The styles of the targeted paragraphs, never empty (see [`target_styles`]).
+pub(super) fn target_paragraphs(app: &PhotocraftApp) -> Vec<ParagraphStyle> {
+    target_styles(app).1
+}
+
 /// The target's character and paragraph styles, and whether the first vertical type among them turns its roman text
 /// along the column, as the reference reads a mixed target; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
 type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
@@ -125,13 +133,9 @@ fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<Tar
             let t = text_layer(doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            // The whole text also reaches the empty paragraph after a trailing line break, which has no bytes to
-            // cover, as styling the whole text does (`type.setStyle`).
-            let paras = if a == 0 && b == t.text.len() && b > 0 {
-                t.paragraph_runs().into_iter().map(|r| r.style).collect()
-            } else {
-                covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b)
-            };
+            // Every run of the paragraphs the selection touches, as `type.setStyle` changes them, also the empty paragraph
+            // after a trailing line break that the whole text reaches.
+            let paras = touched_paragraph_styles(t, a, b);
             let roman = roman_at_target(app, &chars);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
@@ -140,13 +144,19 @@ fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<Tar
         if preview.is_none() {
             super::insertion_style::shown(app, &mut c);
         }
+        // A caret reaches every run of its paragraph.
+        let paras = match (app.ui.text_edit.as_ref(), text_layer(doc, LayerId(layer))) {
+            (Some(ed), Some(t)) => touched_paragraph_styles(t, byte_of(&t.text, ed.caret), byte_of(&t.text, ed.caret)),
+            _ => Vec::new(),
+        };
+        let p = if paras.is_empty() { vec![p] } else { paras };
         // At a caret the kerning is the pair before it.
         if let Some((mode, kern)) = kerning_at(app, doc) {
             c.kerning = mode;
             c.kern = kern;
         }
         let roman = roman_at_target(app, std::slice::from_ref(&c));
-        return Some((vec![c], vec![p], roman));
+        return Some((vec![c], p, roman));
     }
     let texts: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| text_layer(doc, id)).collect();
     if texts.is_empty() {
@@ -523,6 +533,16 @@ pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
     values
 }
 
+/// The kinsoku and mojikumi sets of the targeted paragraphs, mixed where they differ (#31542).
+pub(super) fn kinsoku_mojikumi(app: &PhotocraftApp) -> (Mixed<Kinsoku>, Mixed<Mojikumi>) {
+    let (_, paras) = target_styles(app);
+    let Some(first) = paras.first() else { return (Mixed::Mixed, Mixed::Mixed) };
+    (
+        shown(paras.iter().all(|p| p.kinsoku == first.kinsoku).then(|| first.kinsoku.clone())),
+        shown(paras.iter().all(|p| p.mojikumi == first.mojikumi).then(|| first.mojikumi.clone())),
+    )
+}
+
 /// The kind of list a Paragraph panel list button stands for (#26175).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ListKind {
@@ -778,6 +798,7 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
             }));
         }
         CharacterChange::Tracking(v) => json!({"tracking": v}),
+        CharacterChange::Tsume(v) => json!({"tsume": v.round()}),
         CharacterChange::VerticalScale(v) => json!({"verticalScale": v}),
         CharacterChange::HorizontalScale(v) => json!({"horizontalScale": v}),
         CharacterChange::BaselineShift(v) => json!({"baselineShift": v}),

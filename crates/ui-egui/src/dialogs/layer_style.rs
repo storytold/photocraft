@@ -18,7 +18,7 @@ use craft::imaging::layer_style::{
     BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, Knockout, LayerStyle,
     LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
-use craft::imaging::ui::layer_style::{ContourEditorDialog, HostedLayerStyle, LayerStyleAsk};
+use craft::imaging::ui::layer_style::{ContourEditorDialog, GradientPresetGroup, HostedLayerStyle, LayerStyleAsk};
 use craft::theme::Srgba;
 use craft::ui::contract::Entry;
 use craft::ui::contract::Tracked;
@@ -36,6 +36,7 @@ use photocraft_doc::effects::{FxPaint, GlowSource, GlowTechnique, StrokePosition
 use photocraft_doc::{Document, Effect, Layer, LayerId};
 use photocraft_engine::Session;
 use photocraft_engine::pattern_cmds::PatternLibrary;
+use photocraft_engine::presets::gradients::GradientPreset;
 use photocraft_engine::presets::styles::StylePreset;
 use serde_json::{Map, Value, json};
 
@@ -53,6 +54,8 @@ mod bevel_reset_angle_tests;
 mod blend_mode_list_tests;
 #[cfg(test)]
 mod channel_names_tests;
+#[cfg(test)]
+mod color_overlay_picker_title_tests;
 pub(crate) mod color_picker;
 mod contour;
 #[cfg(not(target_arch = "wasm32"))] // the control channel it serves is native only.
@@ -79,6 +82,8 @@ mod gradient_overlay_group_tests;
 mod gradient_overlay_last_values_tests;
 #[cfg(test)]
 mod gradient_overlay_method_menu_tests;
+#[cfg(test)]
+mod gradient_overlay_preset_picker_tests;
 #[cfg(test)]
 mod gradient_overlay_reset_alignment_tests;
 #[cfg(test)]
@@ -291,9 +296,13 @@ fn values_of(e: &Effect, light: f32) -> Value {
             }
             // Photoshop's own opacity stops when the overlay keeps them (#13557).
             let opacity = interpolation.as_ref().filter(|source| !source.opacity_stops.is_empty()).map_or(&g.opacity_stops, |source| &source.opacity_stops);
-            let (stops, opacity) = gradient_field::stops_to_json(&gradient_field::stops_of_doc(stops, opacity));
+            // The recorded colour midpoints belong to the source stops (#14911); a baked curve has none.
+            let midpoints = interpolation.as_ref().map_or(&[][..], |source| &source.midpoints[..]);
+            let shown = gradient_field::with_midpoints(gradient_field::stops_of_doc(stops, opacity), midpoints);
+            let (stops, opacity) = gradient_field::stops_to_json(&shown);
             set(&mut v, gradient_field::KEY, stops);
             set(&mut v, gradient_field::OPACITY_KEY, opacity);
+            set(&mut v, gradient_field::MIDPOINTS_KEY, gradient_field::midpoints_to_json(&shown));
             set(&mut v, "reverse", json!(g.reverse));
             set(&mut v, "offset", json!([g.offset.0, g.offset.1]));
             set(
@@ -404,8 +413,8 @@ fn style_params(kind: EffectKind, values: &Value, fx: Option<&Value>) -> StylePa
     let spec = EffectSpec::photoshop(kind);
     let mut params = BTreeMap::new();
     for (key, v) in values.as_object().into_iter().flatten() {
-        // The transparency stops are part of the Gradient value.
-        if key == gradient_field::OPACITY_KEY {
+        // The transparency stops and the colour midpoints are part of the Gradient value.
+        if key == gradient_field::OPACITY_KEY || key == gradient_field::MIDPOINTS_KEY {
             continue;
         }
         let typed = match spec.field(key).map(|f| &f.kind) {
@@ -439,6 +448,7 @@ fn style_params_json(params: &StyleParams) -> Value {
                 let (stops, opacity) = gradient_field::stops_to_json(g);
                 o.insert(key.clone(), stops);
                 o.insert(gradient_field::OPACITY_KEY.into(), opacity);
+                o.insert(gradient_field::MIDPOINTS_KEY.into(), gradient_field::midpoints_to_json(g));
                 continue;
             }
             StyleValue::Point(p) => json!(p),
@@ -695,11 +705,14 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .user_contours(contour::user_contours(app))
         .sampler(contour::sampler)
         .style_presets(style_presets(app))
-        .gradient_presets(gradient_presets(app))
+        .gradient_groups(gradient_presets(app))
+        .gradient_dialog(true)
         .preview_thumb(preview_thumb(app))
         .canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(hosted);
     app.layer_style_target = Some((id, doc, layer_id));
+    // The folders the popup shows, kept for the asks it makes.
+    gradient_field::follow_library(app);
     app.layer_style_loaded = loaded;
     app.layer_style_opened_name = layer.name.clone();
     Some(id)
@@ -806,6 +819,11 @@ fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], ligh
         let fx = fx.filter(|fx| serde_json::from_value::<Effect>(fx.clone()).is_ok());
         let mut values = style_params_json(&spec.defaults);
         if let (Some(o), Some(l)) = (values.as_object_mut(), last.as_object()) {
+            // Values remembered before midpoints were kept (#14911) hold stops without them: those stops start
+            // halfway, not with the default gradient's midpoints.
+            if l.contains_key(gradient_field::KEY) && !l.contains_key(gradient_field::MIDPOINTS_KEY) {
+                o.remove(gradient_field::MIDPOINTS_KEY);
+            }
             o.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         if values.get("useGlobalLight").and_then(Value::as_bool) == Some(true) {
@@ -894,6 +912,7 @@ fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle, loaded: &[(Effec
                 _ if too_many || too_few => {
                     o.remove(gradient_field::KEY);
                     o.remove(gradient_field::OPACITY_KEY);
+                    o.remove(gradient_field::MIDPOINTS_KEY);
                 }
                 _ => {}
             }
@@ -1142,29 +1161,51 @@ fn pattern_row(id: &str, name: &str, depth: usize, inputs: &PatternPresets) -> P
     }
 }
 
-/// The Gradient field's select: the Gradient Overlay's factory gradient first, under the name the reference
-/// application shows for it, "Gray, White" (#16710), then the Gradients panel's presets resolved with the tool colours.
-/// The page names the stops by the first preset they equal, so a new overlay reads "Gray, White" until its gradient
-/// is edited; the Gradients panel's library does not hold that gradient, unless the user has named one "Gray, White",
-/// which then stands in for it.
-fn gradient_presets(app: &PhotocraftApp) -> Vec<(String, GradientStops)> {
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let library: Vec<(String, GradientStops)> = app
-        .session
-        .presets()
-        .gradients
-        .iter()
-        .flat_map(|g| g.items.iter())
-        .filter_map(|p| {
-            let (stops, opacity) = p.fill_stops(fg, bg);
-            (stops.len() >= 2).then(|| (p.name.clone(), gradient_field::stops_of_doc(&stops, &opacity)))
-        })
-        .collect();
+/// The Gradient field's popup (#14911): the Gradient Overlay's factory gradient first, at the top level under the name
+/// the reference application shows for it, "Gray, White" (#16710), then the Gradients panel's folders resolved with the
+/// tool colours (foreground and background baked in when the dialog opens or the library changes). The page names the
+/// stops by the first preset they equal, so a new overlay reads "Gray, White" until its gradient is edited; the
+/// Gradients panel's library does not hold that gradient, unless the user has named one "Gray, White", which then
+/// stands in for it.
+fn gradient_presets(app: &PhotocraftApp) -> Vec<GradientPresetGroup> {
+    let library = gradient_library(app);
     // The page resolves a pick by name, first match: a library gradient the user named like the factory one keeps its
     // own entry, so picking it applies its stops, not the factory ones.
     let factory_name = tl!("Gray, White").to_string();
-    let factory = gradient_field::stops_from_json(&defaults("gradientOverlay")).filter(|_| library.iter().all(|(name, _)| *name != factory_name));
-    factory.map(|stops| (factory_name, stops)).into_iter().chain(library).collect()
+    let factory = gradient_field::stops_from_json(&defaults("gradientOverlay"))
+        .filter(|_| library.iter().flat_map(|g| g.presets.iter()).all(|(name, _)| *name != factory_name));
+    factory.map(|stops| GradientPresetGroup::new("", vec![(factory_name, stops)])).into_iter().chain(library).collect()
+}
+
+/// The Gradients panel's presets in its folders, resolved with the tool colours, with their colour midpoints.
+fn gradient_library(app: &PhotocraftApp) -> Vec<GradientPresetGroup> {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    app.session
+        .presets()
+        .gradients
+        .iter()
+        .map(|g| {
+            let presets = g.items.iter().filter_map(|p| popup_stops(p, fg, bg).map(|stops| (p.name.clone(), stops))).collect();
+            GradientPresetGroup::new(g.name.clone(), presets)
+        })
+        .collect()
+}
+
+/// The gradient the popup shows for the preset `p`; `None` when it shows no row for it (fewer than two colour stops).
+fn popup_stops(p: &GradientPreset, fg: [f32; 4], bg: [f32; 4]) -> Option<GradientStops> {
+    let (stops, opacity) = p.fill_stops(fg, bg);
+    // An imported preset's colour midpoints go with it, so a pick applies the gradient it holds. The preset keeps one
+    // per stop as a .grd does, each for the segment that ends at its stop; the page takes one per segment, for the
+    // segment after each stop.
+    let midpoints = p.color_midpoints.get(1..).unwrap_or_default();
+    (stops.len() >= 2).then(|| gradient_field::with_midpoints(gradient_field::stops_of_doc(&stops, &opacity), midpoints))
+}
+
+/// Where each row of [`gradient_library`]'s folders sits in its folder of the library.
+fn gradient_positions(app: &PhotocraftApp) -> Vec<Vec<usize>> {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let places = |items: &[GradientPreset]| items.iter().enumerate().filter_map(|(i, p)| popup_stops(p, fg, bg).map(|_| i)).collect();
+    app.session.presets().gradients.iter().map(|g| places(&g.items)).collect()
 }
 
 /// What the Styles page's presets are built from: each style group's name and its styles' names, and the library the
@@ -1214,10 +1255,12 @@ fn swatch_key(draft: &LayerStyleDraft) -> (&'static str, u64, u64) {
     ("layer-style-swatch", draft.render_hash(), crate::scratch_reads::generation())
 }
 
-/// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`.
+/// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`: always on the
+/// sample tile, so the blend mode and Fill show for a draft without effects as well (the Styles panel's
+/// "none" picture is for saved styles).
 fn preview_swatch_image(patterns: &PatternLibrary, style: &LayerStyle) -> ColorImage {
     match pending_style(patterns, style) {
-        Some(preset) => crate::panels::preset_browser::preview_style_image(patterns, &preset),
+        Some(preset) => crate::panels::preset_browser::preview_sample_image(patterns, &preset),
         None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
     }
 }
@@ -1235,6 +1278,9 @@ fn preview_thumb(app: &PhotocraftApp) -> impl Fn(&ContentPainterCx, Rect, &Layer
 fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light_angle: Option<f64>) -> Value {
     if kind == "stroke" {
         return stroke_fill::entry(fx, params);
+    }
+    if kind == "gradientOverlay" {
+        drop_custom_midpoints(&mut params);
     }
     match fx {
         Some(fx) => {
@@ -1288,11 +1334,28 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                 // Unedited transparency stops stay out too when only the colours changed: a loaded list
                 // can hold more stops than a command takes (#16354 review).
                 if let Some((edited, opened)) = gradient_field::stops_from_json(&Value::Object(edits.clone())).zip(gradient_field::stops_from_json(&shown)) {
-                    if gradient_field::same(&edited, &opened) {
+                    // An overlay without a method that the Gradient Editor's Smoothness gave one bakes the stops the
+                    // editor showed, all of them: unedited, they would leave the engine to rebuild from the end
+                    // colours, as a first method choice on the page does.
+                    let method = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+                    let baked_by_editor = method(shown.get("method")).as_deref() == Some("custom")
+                        && method(edits.get("method")).is_some_and(|m| m != "custom")
+                        && edits.contains_key("smoothness");
+                    // Edited midpoints go with their stops, so a first method choice does not put them on a
+                    // rebuild from the end colours.
+                    let same_midpoints = gradient_field::same_midpoints(&edited, &opened) && !baked_by_editor;
+                    // An overlay with a recorded method keeps its own stops, so edited midpoints need not carry
+                    // unedited ones: a loaded list can hold more stops than a command takes.
+                    let recorded = method(shown.get("method")).is_some_and(|m| m != "custom");
+                    if gradient_field::same(&edited, &opened) && (same_midpoints || recorded) {
                         edits.remove(gradient_field::KEY);
                     }
                     if gradient_field::same_opacity(&edited, &opened) {
                         edits.remove(gradient_field::OPACITY_KEY);
+                    }
+                    // Unedited midpoints stay out too: the overlay keeps its own (#14911).
+                    if same_midpoints {
+                        edits.remove(gradient_field::MIDPOINTS_KEY);
                     }
                 }
             }
@@ -1301,6 +1364,16 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
         // A new instance: the page shows the factory defaults merged with the edits, and the engine
         // builds from the full set.
         None => json!({"kind": kind, "params": with_defaults(kind, &params)}),
+    }
+}
+
+/// Custom uses a gradient's stops as they are and bakes no midpoints, which the commands refuse without a method: the
+/// Gradient Overlay's or Stroke's `params` with Custom go without them.
+fn drop_custom_midpoints(params: &mut Value) {
+    if params.get("method").and_then(Value::as_str) == Some("custom")
+        && let Some(o) = params.as_object_mut()
+    {
+        o.remove(gradient_field::MIDPOINTS_KEY);
     }
 }
 
@@ -1404,6 +1477,21 @@ pub(crate) enum Child {
         /// The contour it opened with.
         initial: craft::imaging::layer_style::Contour,
     },
+    /// A Gradient Editor over the gradient `key` names (#14911), opened on `initial`.
+    Gradient {
+        /// The editor's dialog id.
+        id: DialogId,
+        /// The gradient request key, `"{instance id}/{parameter key}"`.
+        key: String,
+        /// The gradient and Smoothness it opened with.
+        initial: gradient_field::EditedGradient,
+        /// The instance's own gradient when the editor opened; `None` when it showed the default.
+        own_stops: Option<StyleValue>,
+        /// The instance's own Smoothness when the editor opened; `None` when it showed the default.
+        own_smoothness: Option<StyleValue>,
+        /// The instance's own method when the editor opened; `None` when it had none.
+        own_method: Option<StyleValue>,
+    },
 }
 
 /// The child of the Layer Style dialog `parent`.
@@ -1424,6 +1512,7 @@ fn discard_child(app: &mut PhotocraftApp, parent: DialogId) {
             color_picker::release_dropper(app, id);
         }
         Some(Child::Editor { id, .. }) => drop(app.framework.dialogs.take_by_id::<ContourEditorDialog>(id)),
+        Some(Child::Gradient { id, .. }) => drop(app.framework.dialogs.take_by_id::<gradient_field::GradientEditorDialog>(id)),
         None => {}
     }
 }
@@ -1510,12 +1599,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             LayerStyleAsk::ResetToDefault(instance) => reset_to_default(app, id, instance),
             LayerStyleAsk::Contour(action) => contour::library_action(app, action),
             LayerStyleAsk::EditContour(request) => contour::open_editor(app, id, request),
+            LayerStyleAsk::EditGradient(request) => gradient_field::open_editor(app, id, request),
+            LayerStyleAsk::Gradient(action) => gradient_field::preset_action(app, action),
             _ => {}
         }
     }
+    // The gradient popup follows the library only after its asks are answered, so they act on the folders it showed
+    // when they were clicked.
+    gradient_field::follow_library(app);
     pattern_field::answer(app, ctx, gear, id);
     color_picker::answered(app, id);
     contour::answered(app, id);
+    gradient_field::answered(app, id);
+    gradient_field::picked(app, id);
 }
 
 /// The new name OK gives `layer` from the Name field's `text`: none when the field is empty (the layer keeps its name)
@@ -1590,7 +1686,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     if let Some(blend) = style.blend {
         b.blend = blend.label().to_string();
     }
-    if let Some(fo) = style.fill_opacity {
+    if let Some(fo) = style.replacing_fill() {
         b.fill_opacity = (fo * 100.0).round();
     }
     if let Some(o) = style.opacity {
@@ -1626,6 +1722,11 @@ fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
                 // been switched on in the dialog: the snapshot's own state must not win.
                 edits.insert("enabled".into(), json!(true));
                 return json!([kind, params, fx]);
+            }
+            // As on OK ([`effect_entry`]), so the style is saved instead of refused. After the defaults: a stroke's
+            // hold midpoints of their own.
+            if matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke) {
+                drop_custom_midpoints(&mut params);
             }
             json!([kind, params])
         })
@@ -1924,6 +2025,7 @@ pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Op
         blend: Some(l.blend),
         opacity: Some(l.opacity),
         fill_opacity: Some(l.fill_opacity),
+        builtin_reset: false,
     })
 }
 
@@ -2039,6 +2141,8 @@ mod satin_last_values_tests {
     }
 }
 
+#[cfg(test)]
+mod contour_editor_save_tests;
 #[cfg(test)]
 mod inner_glow_groups_tests;
 #[cfg(test)]

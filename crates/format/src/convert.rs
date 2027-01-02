@@ -143,6 +143,8 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         source: v.source.clone(),
         fps: v.fps,
         show_altered: v.show_altered,
+        start: v.start,
+        moved: v.moved,
     }
 }
 
@@ -280,8 +282,8 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
 
 /// `shown_gray`: a saved channel (the gray it shows); the Quick Mask stores selection strength.
 fn channel_m(c: &AlphaChannel, sink: &mut dyn Sink, shown_gray: bool) -> ChannelM {
-    // Destructured so a new `AlphaChannel` field fails to compile here until it is saved.
-    let AlphaChannel { name, surface, spot, color, opacity, indicates } = c;
+    // Destructured so a new `AlphaChannel` field fails to compile here until it is saved. Only `id` isn't: a loaded channel is another one.
+    let AlphaChannel { name, surface, spot, color, opacity, indicates, id: _ } = c;
     ChannelM { name: name.clone(), surface: surface_m(surface, sink), spot: *spot, color: *color, opacity: *opacity, indicates: *indicates, shown_gray }
 }
 
@@ -291,6 +293,19 @@ fn channel_m(c: &AlphaChannel, sink: &mut dyn Sink, shown_gray: bool) -> Channel
 fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
     if ch.spot.is_none() && ch.indicates == photocraft_doc::ColorIndicates::SelectedAreas {
         ch.surface.map_color(|v| 1.0 - v);
+    }
+}
+
+/// The comp the manifest names as `last_applied_comp`. A duplicated comp takes the apply marker
+/// without being applied, and a build that does not know `layout_comp` would compare the layers with
+/// that copy. So while `layout_comp` is set, `last_applied_comp` names the comp the layers came from
+/// (none for the document's own state or a comp that no longer exists) and `marked_comp` carries the
+/// real marker. Such a build reads and saves a consistent file, which at worst loses the marker on
+/// the copy.
+fn written_last_applied(d: &Document) -> Option<u32> {
+    match d.layout_comp {
+        Some(source) => Some(source).filter(|id| *id != 0 && d.comp(*id).is_some()),
+        None => d.last_applied_comp,
     }
 }
 
@@ -358,18 +373,22 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         color_table: d.color_table.clone(),
         // Only while they hold for the layer saved here (and the document is Indexed Color): on
         // open, identical tiles load as one, so loaded pixels can't show a change made since.
-        color_indices: d
-            .color_indices
-            .as_ref()
-            .filter(|c| d.color_table.is_some() && d.layer(c.layer).and_then(Layer::surface).is_some_and(|p| c.holds(c.layer, p)))
-            .map(|c| ColorIndicesM { layer: c.layer.0, indices: surface_m(&c.indices, sink) }),
+        // Indices that no longer hold are saved as the marker of lost indices, so a reopened
+        // document knows its pixels' origin is lost, as the open one does.
+        color_indices: d.color_indices.as_ref().filter(|_| d.color_table.is_some()).and_then(|c| {
+            let pixels = d.layer(c.layer).and_then(Layer::surface)?;
+            let indices = if c.holds(c.layer, pixels) { surface_m(&c.indices, sink) } else { surface_m(&ColorIndices::unknown(c.layer).indices, sink) };
+            Some(ColorIndicesM { layer: c.layer.0, indices })
+        }),
         duotone: d.duotone.clone(),
         variables: d.variables.clone(),
         timeline: d.timeline.clone(),
         file_encoding: d.file_encoding,
         content_credentials: d.content_credentials,
         layer_comps: d.layer_comps.iter().map(|c| comp_m(c, sink)).collect(),
-        last_applied_comp: d.last_applied_comp,
+        last_applied_comp: written_last_applied(d),
+        layout_comp: d.layout_comp,
+        marked_comp: d.layout_comp.and(d.last_applied_comp),
         last_document_state: d.last_document_state.as_ref().map(|c| comp_m(c, sink)),
         measurement: d.measurement.clone(),
         notes: d.notes.clone(),
@@ -436,7 +455,15 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+        Ok(photocraft_doc::VideoData {
+            frames,
+            original_frames,
+            source: m.source.clone(),
+            fps: m.fps,
+            show_altered: m.show_altered,
+            start: m.start,
+            moved: m.moved,
+        })
     }
 
     fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
@@ -859,6 +886,7 @@ impl Loader<'_> {
             channels,
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
+            artboard_origin: [0, 0],
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,
@@ -878,13 +906,18 @@ impl Loader<'_> {
             file_encoding: m.file_encoding,
             content_credentials: m.content_credentials,
             layer_comps,
-            last_applied_comp: m.last_applied_comp,
+            // With `layout_comp` the manifest's `last_applied_comp` names the layout source (see
+            // `written_last_applied`) and the marker is `marked_comp`.
+            last_applied_comp: if m.layout_comp.is_some() { m.marked_comp } else { m.last_applied_comp },
+            layout_comp: m.layout_comp,
             last_document_state,
             measurement: m.measurement.clone(),
             notes: m.notes.clone(),
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard,
+            first_ids: Default::default(),
+            effects_hidden: false,
             canvas_state: Default::default(),
         };
         // A type layer saved before paragraphs kept their hyphenation limits, or their word spacing, letter spacing
@@ -919,7 +952,13 @@ impl Loader<'_> {
     }
 
     fn channel(&mut self, c: &ChannelM) -> Result<AlphaChannel> {
-        Ok(AlphaChannel { name: c.name.clone(), surface: self.surface(&c.surface)?, spot: c.spot, color: c.color, opacity: c.opacity, indicates: c.indicates })
+        Ok(AlphaChannel {
+            spot: c.spot,
+            color: c.color,
+            opacity: c.opacity,
+            indicates: c.indicates,
+            ..AlphaChannel::new(c.name.clone(), self.surface(&c.surface)?)
+        })
     }
 }
 

@@ -42,6 +42,10 @@ pub(crate) struct Session {
     serial: u64,
     document: DocId,
     target: Target,
+    creation_params: Value,
+    /// What the menu's properties form showed for a layer the new fill takes over, when the fill comes from that form.
+    /// Properties left out of `creation_params` rely on it, so a change of it before OK refuses the creation.
+    reuse_baseline: Option<Value>,
     opened: PatternFillOptions,
     preview: Option<Preview>,
     /// The new layer as the Layers and Properties panels list it while a creation dialog is open (#25825).
@@ -111,8 +115,18 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
-    app.pattern_fill.session =
-        Some(Session { serial, document, target, opened: options, preview: None, listed: None, unlisted: None, _swatch_textures: swatch_textures });
+    app.pattern_fill.session = Some(Session {
+        serial,
+        document,
+        target,
+        creation_params: json!({}),
+        reuse_baseline: None,
+        opened: options,
+        preview: None,
+        listed: None,
+        unlisted: None,
+        _swatch_textures: swatch_textures,
+    });
     id
 }
 
@@ -157,13 +171,25 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     Ok(id)
 }
 
+/// The menu's New Layer step feeds both the preview and the final creation command.
+pub(crate) fn open_new_with_props(app: &mut PhotocraftApp, props: Value, reuse_baseline: Value) -> Result<DialogId, String> {
+    let id = open_new(app)?;
+    if let Some(session) = &mut app.pattern_fill.session {
+        session.creation_params = props;
+        session.reuse_baseline = Some(reuse_baseline);
+    }
+    // The panels' listing was built without the properties.
+    refresh_listed(app);
+    Ok(id)
+}
+
 /// The command and its params: the target plus the values. An edit sends only the keys that differ from
 /// the opened ones, so an imported scale or angle outside the dialog's range does not make an unrelated
 /// phase edit fail the strict `SET`; a new layer sends them all.
 fn command(app: &PhotocraftApp, session: &Session, options: &PatternFillOptions) -> Option<(&'static str, Value)> {
     let (cmd, mut params) = match session.target {
         Target::Edit(layer) => (cmds::SET, json!({"layer": layer.0, "document": session.document.0})),
-        Target::Create { .. } => (cmds::CREATE, json!({})),
+        Target::Create { .. } => (cmds::CREATE, session.creation_params.clone()),
     };
     let create = cmd == cmds::CREATE;
     let o = &session.opened;
@@ -197,11 +223,16 @@ fn target_is_active(app: &PhotocraftApp, session: &Session) -> bool {
     app.session.active().is_some_and(|st| st.doc.id == session.document)
 }
 
-/// A new fill inserts above the active layer frozen when the dialog opened; an edit has no insertion.
+/// A new fill inserts above the active layer frozen when the dialog opened; an edit has no insertion. A fill that
+/// came from the properties form also still has the reuse state that form showed: an empty layer edited meanwhile
+/// would be left alone and the omitted properties would fall back to defaults.
 fn insertion_unchanged(app: &PhotocraftApp, session: &Session) -> bool {
     match session.target {
         Target::Edit(_) => true,
-        Target::Create { insert } => app.session.active().is_some_and(|st| st.active_layer == insert),
+        Target::Create { insert } => {
+            app.session.active().is_some_and(|st| st.active_layer == insert)
+                && session.reuse_baseline.as_ref().is_none_or(|baseline| *baseline == crate::new_layer_ui::reuse_baseline(app))
+        }
     }
 }
 
@@ -326,10 +357,10 @@ fn commit(app: &mut PhotocraftApp, session: &Session, options: &PatternFillOptio
     if !insertion_unchanged(app, session) {
         return Err("the layer the new fill would go above changed; reopen Pattern Fill".into());
     }
-    if unchanged(session, options) {
-        return Ok(());
+    let (cmd, mut params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
+    if cmd == cmds::SET {
+        params["recordUnchanged"] = json!(true);
     }
-    let (cmd, params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
     app.run(cmd, params).map(|_| ())
 }
 
@@ -448,3 +479,7 @@ mod tests;
 #[cfg(test)]
 #[path = "pattern_fill_preview_layer_tests.rs"]
 mod preview_layer_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_unchanged_ok_tests.rs"]
+mod unchanged_ok_tests;

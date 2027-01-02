@@ -9,11 +9,18 @@
 //! click paints. Cancel does nothing. The Patch tool's prompt is the exception (#12121): its drag is
 //! over when that prompt opens, so OK also applies the `paint.patch` the drag worked out.
 //!
-//! A filter on a type layer, except Last Filter (#30213), asks the same question (#4303), with Photoshop's Convert to Smart
-//! Object / Rasterize / Cancel: the layer is converted or rasterized, then the filter is chosen
-//! again from the menu (its dialog, window or mode opens, or it runs), a smart filter on the Smart
-//! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
-//! on a painting tool's question the same Alternate is Learn More (the adapter's `learnMore`).
+//! When applying a filter to a type layer opens a prompt, a filter that can run as a smart filter
+//! uses its own message and offers Convert to Smart Object, Rasterize and Cancel in that order.
+//! Convert to Smart Object is the default for Enter and for `ui.dialog.confirm` over the control
+//! channel or MCP when no choice is supplied or set. A filter that needs pixels, such as Vanishing
+//! Point, uses the type rasterization message and offers Rasterize and Cancel, with Rasterize as
+//! the default. After conversion or rasterization, the filter continues as if chosen from the menu.
+//! To choose conversion explicitly, set `choice` to `alternate` or to the control alias `smartObject`.
+//! Converting is refused, with nothing changed, when the filter's parameters are ones a smart object refuses
+//! (a Color Halftone `maxRadius` outside 4..127); Rasterize still takes them. A call that names the layer's
+//! mask as its target (`"target":"mask"`) asks nothing: the filter edits the mask and the layer is left as it is.
+//! A call that names the converted layer by id filters the Smart Object that replaces it.
+//! On a painting tool's prompt, Alternate is Learn More (the adapter's `learnMore`).
 //!
 //! The pin warp (`edit.puppetWarp`) chosen on a type layer asks too, with OK and Cancel (#29675): the layer is
 //! rasterized, then the warp's session opens on it.
@@ -165,7 +172,8 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         return false;
     }
     if press_paints_new_layer(app, tool) {
-        return !brush_on_new_layer(app);
+        let painted_for = target(app).map(|(_, layer)| layer);
+        return !painted_for.is_some_and(|layer| brush_on_new_layer(app, layer));
     }
     let Some((kind, layer)) = needed(app) else { return false };
     match (tool, kind) {
@@ -217,10 +225,13 @@ const BRUSH_STEP: &str = "Brush Tool";
 /// a pixel layer directly above it, which becomes the active layer, and the press paints there. The new layer opens a
 /// history step that the stroke joins ([`brush_new_layer_step`]). False when the layer could not be added: the press is
 /// then dropped, with the engine's reason in the status bar.
-fn brush_on_new_layer(app: &mut PhotocraftApp) -> bool {
+fn brush_on_new_layer(app: &mut PhotocraftApp, painted_for: photocraft_doc::LayerId) -> bool {
     let Some(revision) = app.session.active().map(|st| st.revision) else { return false };
     match app.run("layer.new.layer", json!({ "coalesce": format!("{NEW_LAYER_KEY}{revision}") })) {
-        Ok(_) => true,
+        Ok(_) => {
+            app.brush_added_layer = app.session.active().and_then(|st| st.active_layer).map(|added| (added, painted_for));
+            true
+        }
         Err(e) => {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -396,6 +407,12 @@ pub fn open(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::LayerId,
 /// for not being a pixel layer, and the layer is not locked. The flag says whether the filter also
 /// runs on a Smart Object, as a smart filter (Vanishing Point doesn't).
 pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::LayerId, bool)> {
+    filter_needs_with(app, id, &Value::Null)
+}
+
+/// [`filter_needs`] for a call with `params`: a call that names its target (`"target":"mask"`) is judged by it, so a
+/// filter that edits the layer's mask asks nothing and the layer is neither rasterized nor converted for it.
+fn filter_needs_with(app: &PhotocraftApp, id: &str, params: &Value) -> Option<(photocraft_doc::LayerId, bool)> {
     if !id.starts_with("filter.") {
         return None;
     }
@@ -423,15 +440,20 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     // layer"). Any other reason (a job running) keeps the item grey. The target the menu sends
     // counts: with the layer's mask targeted in the Layers panel the filter edits the mask, and
     // rasterizing the text would be for nothing (#10469).
-    let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, Value::Null))?;
-    (reason.contains("active layer is a Type layer") && reason.contains("pixel layer")).then(|| (layer, reason.starts_with("filters need a pixel layer")))
+    let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, params.clone()))?;
+    is_type_layer_reason(&reason).then(|| (layer, reason.starts_with("filters need a pixel layer")))
+}
+
+/// Whether the engine's `reason` for greying a filter is only that the active layer is a type layer (see [`filter_needs`]).
+fn is_type_layer_reason(reason: &str) -> bool {
+    reason.contains("active layer is a Type layer") && reason.contains("pixel layer")
 }
 
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller. Last Filter asks
 /// nothing: it rasterizes the layer and filters it, as one history step, or does nothing when the last filter was
 /// Picture Frame (#30213). After another filter it can't repeat, it still asks.
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    let (layer, smart) = filter_needs(app, id)?;
+    let (layer, smart) = filter_needs_with(app, id, params)?;
     if id == "filter.lastFilter" {
         // A call with params says itself what it filters and whether it may rasterize.
         if !(params.is_null() || params.as_object().is_some_and(|fields| fields.is_empty())) {
@@ -448,20 +470,19 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
             return Some(app.run(id, json!({"rasterize": true})));
         }
     }
-    let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
+    let prompt = if smart {
+        StandardPrompt::custom(tl!("To apply this filter and keep the text editable, convert the layer to a Smart Object. If you choose Rasterize, you can no longer edit the text.").to_owned())
+            .button(PromptChoice::Alternate, tl!("Convert to Smart Object").to_owned())
+            .default_choice(PromptChoice::Alternate)
+            .preserve_button_order(true)
+    } else {
+        StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
+    };
+    let prompt = prompt
         .title(tl!("PhotoCraft").to_owned())
-        .button(PromptChoice::Proceed, tl!("Rasterize").to_owned());
-    if smart {
-        prompt = prompt.button(PromptChoice::Alternate, tl!("Convert to Smart Object").to_owned());
-    }
-    let prompt = prompt.button(PromptChoice::Cancel, tl!("Cancel").to_owned()).tag(Rasterize {
-        kind: Kind::Type,
-        doc: active_doc(app),
-        layer: layer.0,
-        filter: Some((id.to_owned(), params.clone())),
-        patch: None,
-        cam: None,
-    });
+        .button(PromptChoice::Proceed, tl!("Rasterize").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(Rasterize { kind: Kind::Type, doc: active_doc(app), layer: layer.0, filter: Some((id.to_owned(), params.clone())), patch: None, cam: None });
     let dialog = alerts::open_prompt(app, prompt).unwrap_or_else(|open| open);
     Some(Ok(json!({"dialog": dialog.value()})))
 }
@@ -512,9 +533,10 @@ pub fn intercept_pin_warp(app: &mut PhotocraftApp, id: &str, params: &Value) -> 
     Some(opened.map(|dialog| json!({"dialog": dialog.value()})).map_err(|_| "answer the open question first".to_owned()))
 }
 
-/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt)
-/// or opens the help page (a painting tool's Learn More, #28508), Cancel does nothing. The filter of
-/// a filter prompt runs at once, as the menu would, now that the layer can take it. A patch prompt's
+/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object on a filter prompt
+/// or opens the help page (a painting tool's Learn More, #28508), and Cancel does nothing. A filter
+/// prompt defaults to Alternate when it offers conversion and to Proceed when the filter needs pixels.
+/// The filter then runs as the menu would, now that the layer can take it. A patch prompt's
 /// Proceed runs `paint.patch` on the layer it just rasterized (#12121). Every answer that writes first refuses when the active document is not the
 /// one the question was opened for ([`stale_document`]). The Classic gradient's Smart Object alert
 /// changes nothing on OK, and its Learn More only opens the help page (#12584). `false` for another
@@ -713,8 +735,33 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
     if filter == PUPPET {
         return rasterize_then_pin_warp(app, ctx, params, layer);
     }
+    // The document can change while the question is open (a control client switching its bit depth or mode): the filter
+    // must still be refused for nothing but the type layer, or the layer would be changed for a filter that then fails.
+    // A filter aimed at the layer's mask needs no pixel layer: it is not run through the answer, or the conversion would
+    // move the mask into the contents and the filter would then find none on the layer.
+    let aimed = app.with_mask_target(filter, params.clone());
+    match app.session.disabled_reason_with(filter, &aimed) {
+        Some(reason) if !is_type_layer_reason(&reason) => return Err(reason),
+        None if aimed.get("target").and_then(Value::as_str) == Some("mask") => {
+            return Err("the filter now applies to the layer's mask, so the layer was left as it is".into());
+        }
+        _ => {}
+    }
+    // A smart object refuses a Color Halftone radius the pixel layer takes: refuse it before converting, or the
+    // layer would stay a smart object without the filter.
+    if smart {
+        photocraft_engine::filters::smart_halftone_radius_refusal(filter, &app.with_mask_target(filter, params.clone())).map_err(|e| e.to_string())?;
+    }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
     let converted = app.run(command, json!({ "layer": layer }))?;
+    // The Smart Object is a new layer: a call that named the converted layer now names its Smart Object.
+    let mut params = params;
+    if smart
+        && params.get("layer").and_then(Value::as_u64) == Some(layer)
+        && let (Some(new_id), Some(fields)) = (converted.get("layer").cloned(), params.as_object_mut())
+    {
+        fields.insert("layer".into(), new_id);
+    }
     crate::menus::invoke(app, ctx, filter, params)?;
     Ok(json!({ "converted": converted, "filter": filter }))
 }
@@ -766,3 +813,7 @@ mod gradient_smart_object_learn_more_tests;
 #[cfg(test)]
 #[path = "shape_rasterize_history_tests.rs"]
 mod shape_rasterize_history_tests;
+
+#[cfg(test)]
+#[path = "../filter_type_layer_prompt_tests.rs"]
+mod filter_type_layer_prompt_tests;

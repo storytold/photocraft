@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 /// The comp footer and row actions act on, and Layer Comps to Files exports as the selected one: the panel selection if it was made on this document and is still
-/// valid, else the last applied comp. Comp ids are numbered per document, so a selection made on another one
+/// valid, else the marked comp. Comp ids are numbered per document, so a selection made on another one
 /// is not this document's.
 pub fn target(app: &PhotocraftApp) -> Option<u32> {
     let doc = &app.session.active()?.doc;
@@ -52,6 +52,26 @@ fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
     if let Err(e) = app.run(id, p) {
         app.ui.status = e;
         app.ui.status_error = true;
+    }
+}
+
+/// Previous or Next: `command` with the comp the panel highlights, unless that is the applied one: an action then records a
+/// step from the comp that is applied when it plays. The one it applies is the selected one afterwards (#30497).
+fn step(app: &mut PhotocraftApp, command: &str) {
+    let applied = app.session.active().and_then(|st| st.doc.last_applied_comp);
+    let params = match highlighted(app).filter(|comp| Some(*comp) != applied) {
+        Some(comp) => json!({ "selected": [comp] }),
+        None => json!({}),
+    };
+    match app.run(command, params) {
+        Ok(_) => {
+            let applied = app.session.active().and_then(|st| st.doc.last_applied_comp);
+            select(app, applied);
+        }
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -153,8 +173,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             LayerCompsEvent::ClearWarning(comp) => run(app, "layerComp.updateWarnings", json!({ "clear": true, "comp": comp })),
-            LayerCompsEvent::Previous => run(app, "layerComp.previous", json!({})),
-            LayerCompsEvent::Next => run(app, "layerComp.next", json!({})),
+            LayerCompsEvent::Previous => step(app, "layerComp.previous"),
+            LayerCompsEvent::Next => step(app, "layerComp.next"),
             LayerCompsEvent::Update(comp) => run(app, "layerComp.update", json!({ "comp": comp })),
             LayerCompsEvent::New => {
                 run(app, "layerComp.new", json!({}));
@@ -170,3 +190,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "comps_panel_height_tests.rs"]
 mod comps_panel_height_tests;
+
+#[cfg(test)]
+#[path = "comps_step_selection_tests.rs"]
+mod comps_step_selection_tests;

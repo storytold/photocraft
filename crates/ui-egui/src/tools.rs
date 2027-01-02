@@ -12,6 +12,7 @@ pub mod brush_refusal;
 pub mod brush_resize;
 pub(super) mod cam_transform;
 pub mod cas_transform;
+pub(crate) mod compare_task_bar;
 pub mod crop_presets;
 pub mod crop_task_bar;
 pub mod crop_ui;
@@ -151,6 +152,8 @@ mod path_options_color_tests;
 mod path_selection_bar_order_tests;
 #[cfg(test)]
 mod path_selection_ctrl_direct_tests;
+#[cfg(test)]
+mod path_selection_locked_shape_tests;
 #[cfg(test)]
 mod path_selection_options_checkboxes_tests;
 #[cfg(test)]

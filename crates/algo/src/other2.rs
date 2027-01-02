@@ -1,6 +1,6 @@
 //! Filter › Other: Custom (5×5 convolution) and HSB/HSL, and the fixed kernel of Filter › Blur › Blur.
 
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_geom::Rect;
 
 use crate::fxutil::{ncol, rgba, set_rgba, xy};
@@ -241,15 +241,62 @@ pub(crate) fn hsl_to_rgb(c: [f32; 3]) -> [f32; 3] {
     from_hcm(c[0], chroma, c[2] - chroma / 2.0)
 }
 
+/// The channel between the full and the empty one of a pure colour in 8 bit, from red (0) to yellow (42), as measured:
+/// slightly S-shaped (#30239).
+const HUE_RAMP: [u8; 43] = [
+    0, 7, 14, 21, 28, 34, 40, 47, 53, 59, 65, 71, 76, 82, 88, 93, 99, 104, 110, 115, 121, 126, 132, 137, 142, 148, 153, 159, 165, 170, 176, 182, 187, 193, 199,
+    205, 211, 218, 224, 231, 237, 244, 255,
+];
+
+/// The fully saturated colour of an 8-bit hue, of which 256 make a full turn. Yellow, green, blue and magenta each take
+/// two hues.
+fn pure_colour(hue: i32) -> [i32; 3] {
+    let ramp = |i: i32| HUE_RAMP.get(i as usize).map_or(255, |v| i32::from(*v));
+    match hue {
+        ..=42 => [255, ramp(hue), 0],
+        43..=85 => [ramp(85 - hue), 255, 0],
+        86..=128 => [0, 255, ramp(hue - 86)],
+        129..=170 => [0, ramp(170 - hue), 255],
+        171..=213 => [ramp(hue - 171), 0, 255],
+        _ => [255, 0, ramp(256 - hue)],
+    }
+}
+
+/// The 8-bit RGB of an 8-bit HSB or HSL colour: its pure colour with every channel moved between the lowest and the
+/// highest value that saturation and brightness or lightness leave.
+fn decode_8bit([hue, saturation, last]: [i32; 3], model: HsbModel) -> [i32; 3] {
+    pure_colour(hue).map(|c| {
+        let (sum, parts) = if model == HsbModel::Hsb {
+            (last * (255 * (255 - saturation) + saturation * c), 255 * 255)
+        } else if (saturation, last) == (255, 128) {
+            // The middle lightness keeps the pure colour itself.
+            (c, 1)
+        } else {
+            (last * 255 * 510 + (255 - (2 * last - 255).abs()) * saturation * (2 * c - 255), 255 * 510)
+        };
+        ((2 * sum + parts) / (2 * parts)).clamp(0, 255)
+    })
+}
+
 /// HSB/HSL: reinterprets the three colour channels — encodes RGB as
 /// H, S, B/L in the R, G, B channels, or decodes such channels back to RGB.
-pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output: HsbModel) -> Vec<f32> {
+pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output: HsbModel, sample: SampleType) -> Vec<f32> {
     let n = src.ch;
     let mut res = src.crop(out);
     if input == output {
         return res;
     }
     let native = ctx.mode == ColorMode::Rgb;
+    if native && input != HsbModel::Rgb && sample == SampleType::U8 {
+        for px in res.chunks_exact_mut(n) {
+            let levels = std::array::from_fn(|c| (px[c].clamp(0.0, 1.0) * 255.0).round() as i32);
+            let rgb = decode_8bit(levels, input);
+            px.iter_mut().zip(rgb).for_each(|(v, level)| *v = level as f32 / 255.0);
+        }
+        // HSB to HSL and back go through 8-bit RGB, then on as any 8-bit RGB does (#30239).
+        return hsb_hsl(&Image { rect: out, ch: n, data: res }, out, ctx, HsbModel::Rgb, output, sample);
+    }
+    let byte_hue = native && input == HsbModel::Rgb && sample == SampleType::U8;
     for px in res.chunks_exact_mut(n) {
         let c4 = if native { [px[0], px[1], px[2], 1.0] } else { rgba(ctx, px) };
         let c = [c4[0].clamp(0.0, 1.0), c4[1].clamp(0.0, 1.0), c4[2].clamp(0.0, 1.0)];
@@ -258,11 +305,15 @@ pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output
             HsbModel::Hsb => hsb_to_rgb(c),
             HsbModel::Hsl => hsl_to_rgb(c),
         };
-        let o = match output {
+        let mut o = match output {
             HsbModel::Rgb => rgb,
             HsbModel::Hsb => rgb_to_hsb(rgb),
             HsbModel::Hsl => rgb_to_hsl(rgb),
         };
+        if byte_hue {
+            // Hue is cyclic: a full turn is 256 steps and wraps to red (#30236).
+            o[0] = (o[0] * 256.0).round().rem_euclid(256.0) / 255.0;
+        }
         if native {
             px[..3].copy_from_slice(&o);
         } else {

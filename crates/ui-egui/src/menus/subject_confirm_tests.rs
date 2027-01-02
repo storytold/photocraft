@@ -4,6 +4,7 @@
 
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use photocraft_engine::Session;
 use photocraft_engine::prefs::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS};
 use photocraft_geom::Rect;
@@ -144,7 +145,8 @@ fn ticked_then_reset_all_warning_dialogs_brings_the_question_back() {
     assert!(asking(&h), "reset brings the question back");
 }
 
-/// OK after the document changed while the question was open selects nothing.
+/// OK after the document changed while the question was open selects nothing and says so; the same OK on a document
+/// that did not change selects.
 #[test]
 fn ok_after_the_document_changed_selects_nothing() {
     let mut h = harness(true);
@@ -153,6 +155,114 @@ fn ok_after_the_document_changed_selects_nothing() {
     let before = (selection(&h), steps(&h));
     answer(&mut h, false, true);
     assert_eq!((selection(&h), steps(&h)), before);
+    assert!(h.state().ui.status_error, "the refusal is an error");
+    assert!(!h.state().ui.status.is_empty(), "and it says why");
+
+    let mut same = harness(true);
+    let old = selection(&same);
+    menu(&mut same).unwrap();
+    answer(&mut same, false, true);
+    assert_ne!(selection(&same), old, "without a change OK selects");
+}
+
+/// A control client that confirms a question gone stale gets the refusal and the question stays open.
+#[test]
+fn a_control_confirm_after_the_document_changed_is_refused_and_keeps_the_question() {
+    let mut h = harness(true);
+    let old = selection(&h);
+    menu(&mut h).unwrap();
+    h.state_mut().run("layer.setProps", json!({"name": "Renamed"})).unwrap();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    let reply = match crate::control::handle(h.state_mut(), &ctx, &request) {
+        crate::control::Reply::Done(value) => value,
+        _ => panic!("expected an immediate reply"),
+    };
+    assert_ne!(reply["ok"], true, "the reply is a refusal: {reply}");
+    assert!(asking(&h), "the question stays open");
+    assert_eq!(selection(&h), old);
+}
+
+/// Synthetic input that answers OK is judged by the automation policy as the command it runs: a denied command selects
+/// nothing, through a drawn OK as through the control channel (where the question stays open).
+#[test]
+fn a_denied_command_is_not_run_by_ok() {
+    let deny = |h: &mut H| {
+        h.state_mut().automation_input = true;
+        h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("denied".into()))));
+    };
+    let mut h = harness(true);
+    let (old, before) = (selection(&h), steps(&h));
+    menu(&mut h).unwrap();
+    deny(&mut h);
+    answer(&mut h, false, true);
+    assert_eq!((selection(&h), steps(&h)), (old.clone(), before), "a denied command selects nothing");
+    assert!(h.state().ui.status_error);
+
+    let mut h = harness(true);
+    menu(&mut h).unwrap();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("denied".into()))));
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    let reply = match crate::control::handle(h.state_mut(), &ctx, &request) {
+        crate::control::Reply::Done(value) => value,
+        _ => panic!("expected an immediate reply"),
+    };
+    assert_ne!(reply["ok"], true, "{reply}");
+    assert!(asking(&h), "the question stays open");
+    assert_eq!((selection(&h), steps(&h)), (old, before));
+}
+
+/// The palette notes Select Subject only when OK has run it, not when the question opens or Cancel answers it.
+#[test]
+fn only_an_ok_that_ran_the_command_is_a_recent_command() {
+    let recent = |h: &H| h.state().ui.palette.recents.iter().any(|c| c.id == "select.subject");
+    let mut h = harness(true);
+    menu(&mut h).unwrap();
+    assert!(!recent(&h), "opening the question is not a run");
+    answer(&mut h, false, false);
+    assert!(!recent(&h), "Cancel ran nothing");
+    menu(&mut h).unwrap();
+    answer(&mut h, false, true);
+    assert!(recent(&h), "OK ran it");
+}
+
+/// A playing timeline sets its frame on every frame, which moves the document's revision: the question stops the
+/// playback, so OK still finds the document as it was asked about; the timeline plays again after the answer.
+#[test]
+fn ok_selects_although_a_timeline_was_playing() {
+    for ok in [true, false] {
+        let mut h = harness(true);
+        h.state_mut().run("timeline.create", json!({"duration": 600, "fps": 30.0})).unwrap();
+        crate::panel_docking::show_panel(h.state_mut(), "timeline", Some(true)).unwrap();
+        h.run_steps(4);
+        h.get_by_label(craft::timeline::ui::TransportWords::default().play_stop.as_str()).click();
+        h.run_steps(2);
+        assert!(h.state().ui.timeline.playing());
+        // the clock waits for the first frames after Play; here they are ready
+        let now = h.ctx.input(|i| i.time);
+        crate::panels::timeline_ui::end_preroll(h.state_mut(), now);
+        let revision = |h: &H| h.state().session.active().unwrap().revision;
+        let before = revision(&h);
+        h.run_steps(4);
+        assert_ne!(revision(&h), before, "playback moves the revision");
+
+        let old = selection(&h);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "select.subject", json!({})).unwrap();
+        h.run_steps(1);
+        assert!(asking(&h));
+        assert!(!h.state().ui.timeline.playing(), "the question stops the playback");
+        let asked = revision(&h);
+        h.run_steps(6);
+        assert_eq!(revision(&h), asked, "nothing moves the document while the question is open");
+        answer(&mut h, false, ok);
+        assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+        assert_eq!(selection(&h) != old, ok, "ok: {ok}");
+        assert!(h.state().ui.timeline.playing(), "the timeline plays again after the answer (ok: {ok})");
+    }
 }
 
 /// The Properties panel's Quick Actions button keeps running the command at once (#31850 leaves the buttons alone).
