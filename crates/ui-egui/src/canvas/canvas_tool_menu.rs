@@ -2377,17 +2377,10 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         return ("image.perspectiveCrop".into(), crate::perspective_crop_ui::crop_params(app, corners));
     }
     if menu.kind == MenuKind::Guide {
-        let selected = crate::guide_select::selected(app);
         return match command {
             GUIDE_EDIT => ("view.editGuide".into(), json!({})),
-            GUIDE_CLEAR => {
-                let params = selected.map_or(json!({}), |(v, i)| {
-                    let mut params = crate::guide_select::delete_params(v, i);
-                    params["selected"] = json!(true);
-                    params
-                });
-                ("view.deleteGuide".into(), params)
-            }
+            // With several guides selected, the one call with their `guides` list (#30846).
+            GUIDE_CLEAR => ("view.deleteGuide".into(), crate::guide_select::clear_selected_params(app).unwrap_or_else(|| json!({}))),
             _ => (command.into(), json!({})),
         };
     }
@@ -2527,7 +2520,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         MenuKind::Crop { .. } => return crop_enabled(app, menu, command),
         MenuKind::Guide => {
             return match command {
-                GUIDE_EDIT | GUIDE_CLEAR => crate::guide_select::selected(app).is_some(),
+                // Edit Selected Guides edits one guide; with several selected only Clear takes them all (#30846).
+                GUIDE_EDIT => crate::guide_select::selected_all(app).len() == 1,
+                GUIDE_CLEAR => crate::guide_select::selected(app).is_some(),
                 _ => GUIDE_MENU.iter().flatten().any(|(_, id)| *id == command) && crate::menus::is_enabled(app, command),
             };
         }

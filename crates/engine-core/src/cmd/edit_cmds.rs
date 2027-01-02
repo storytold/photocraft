@@ -2445,6 +2445,58 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Most guides one `view.deleteGuide` call may name.
+const MAX_DELETED_GUIDES: usize = 100_000;
+
+/// `view.deleteGuide` with a `guides` list: Clear Selected Guides with several guides selected (#30846) deletes them
+/// all in one history step. Every entry is checked before anything changes: a bad orientation, an index out of range,
+/// the same guide twice or an empty list is an error and leaves the guides as they were.
+fn delete_guides(s: &mut Session, p: &Value) -> Result<Value> {
+    let bad = |msg: &str| EngineError::Other(format!("`guides`: {msg}"));
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if given("orientation") || given("index") {
+        return Err(bad("give either `guides` or `orientation` and `index`"));
+    }
+    let list = p.get("guides").and_then(Value::as_array).ok_or_else(|| bad("must be a list of {orientation, index}"))?;
+    if list.is_empty() {
+        return Err(bad("must name at least one guide"));
+    }
+    if list.len() > MAX_DELETED_GUIDES {
+        return Err(bad("names more guides than one call may delete"));
+    }
+    let guides = &s.active().ok_or(EngineError::NoDocument)?.doc.guides;
+    let mut picked: Vec<(bool, usize)> = Vec::with_capacity(list.len());
+    for entry in list {
+        let vertical = match entry.get("orientation").and_then(Value::as_str) {
+            Some("vertical") => true,
+            Some("horizontal") => false,
+            _ => return Err(bad("each `orientation` must be \"horizontal\" or \"vertical\"")),
+        };
+        let len = if vertical { guides.vertical.len() } else { guides.horizontal.len() };
+        let index =
+            entry.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).filter(|i| *i < len).ok_or_else(|| bad("no such guide"))?;
+        picked.push((vertical, index));
+    }
+    // From the highest index down, so the ones still to go keep their numbers.
+    picked.sort_by_key(|&(vertical, index)| (std::cmp::Reverse(index), vertical));
+    if picked.windows(2).any(|pair| pair.first() == pair.get(1)) {
+        return Err(bad("names the same guide twice"));
+    }
+    let label = if p.get("selected").and_then(Value::as_bool) == Some(true) { "Clear Selected Guides" } else { "Delete Guide" };
+    s.edit(label, |doc, _| {
+        let guides = &mut doc.guides;
+        for &(vertical, index) in &picked {
+            let g = if vertical { &mut guides.vertical } else { &mut guides.horizontal };
+            if index < g.len() {
+                g.remove(index);
+            }
+        }
+        guides.prune_colors();
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
 /// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let vertical = p.get("orientation").and_then(Value::as_str).unwrap_or("horizontal") == "vertical";
@@ -2720,9 +2772,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Guide",
             &[],
             None,
-            r##"{"orientation":"horizontal|vertical","index":n,"selected":bool?=false} (selected: name the step Clear Selected Guides)"##,
+            r##"{"orientation":"horizontal|vertical","index":n,"guides":[{"orientation":"horizontal|vertical","index":n}]?,"selected":bool?=false} (guides: delete several in one step, in place of orientation and index; selected: name the step Clear Selected Guides)"##,
             has_doc,
-            |s, p| guide_cmd(s, p, "delete")
+            |s, p| if p.get("guides").is_some_and(|v| !v.is_null()) { delete_guides(s, p) } else { guide_cmd(s, p, "delete") }
         ),
         spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, p| guide_cmd(s, p, "clear")),
         spec!(

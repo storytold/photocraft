@@ -47,12 +47,12 @@ fn ctrl_alt_click_turns_a_guide_and_deselects() {
     }
 }
 
+/// With Shift held too, Alt+click and Ctrl+Alt+click add the guide to the selection instead (#30846,
+/// `guide_multi_select_tests`).
 #[test]
-fn alt_click_without_ctrl_or_with_shift_selects_the_turned_guide() {
-    for mods in [Modifiers::ALT, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT] {
-        let mut app = app();
-        click(&mut app, 50.0, mods);
-        assert_eq!(guides(&app), (vec![120.0], vec![50.0]), "{mods:?}");
-        assert_eq!(guide_select::selected(&app), Some((false, 0)), "{mods:?}");
-    }
+fn alt_click_without_ctrl_selects_the_turned_guide() {
+    let mut app = app();
+    click(&mut app, 50.0, Modifiers::ALT);
+    assert_eq!(guides(&app), (vec![120.0], vec![50.0]));
+    assert_eq!(guide_select::selected(&app), Some((false, 0)));
 }
