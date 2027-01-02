@@ -1845,10 +1845,20 @@ fn profile_alert(app: &mut PhotocraftApp, id: DialogId, cmd: &str, message: Stri
 }
 
 /// The engine's refusal without its command prefix (`invalid parameters for \`edit.importProfile\`: `) and without the
-/// file's path, which the alert names on its own.
+/// file's path, which the alert names on its own, and without the path of the Profiles folder (or of a file in it) that
+/// the engine puts in front of a failed store.
 fn profile_refusal_reason(error: &str, path: &str) -> String {
     let reason = error.split_once("`: ").map_or(error, |(_, rest)| rest);
     let reason = reason.strip_prefix(path).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(reason);
+    if let Some(dir) = photocraft_engine::installed_profiles::user_dir() {
+        let dir = dir.display().to_string();
+        if !dir.is_empty()
+            && let Some(rest) = reason.strip_prefix(dir.as_str())
+            && let Some((_, io_reason)) = rest.split_once(": ")
+        {
+            return io_reason.to_owned();
+        }
+    }
     reason.to_owned()
 }
 
