@@ -237,5 +237,9 @@ mod move_lock_pixels_selection_tests;
 mod move_indexed_background_tests;
 
 #[cfg(test)]
+#[path = "move_cmd_drag_background_tests.rs"]
+mod move_cmd_drag_background_tests;
+
+#[cfg(test)]
 #[path = "move_multichannel_background_tests.rs"]
 mod move_multichannel_background_tests;
