@@ -498,8 +498,9 @@ fn other_modes_and_depths_keep_the_greyed_fill_row() {
     }
 }
 
-/// The panel asks every frame, and the answer is kept for one state of the pixels: each state gets its own answer, and
-/// asking about the first again after the other gives the first's.
+/// The panel asks every frame, and the last answer is kept for its state of the pixels: a different state is read
+/// again, and asking about the first again after the other gives the first's answer (the reuse itself is
+/// `asking_again_reads_no_pixel_until_they_change` in engine-core).
 #[test]
 fn the_kept_colour_follows_the_pixels_not_the_last_question() {
     use photocraft_engine::background_cmds::background_fill;
@@ -511,7 +512,7 @@ fn the_kept_colour_follows_the_pixels_not_the_last_question() {
     paint(&mut app);
     let painted = app.session.active().unwrap().doc.clone();
     assert_eq!(background_fill(&painted), None, "the painted pixels are not one colour");
-    assert_eq!(background_fill(&unpainted), first, "the unpainted state still has its own answer");
+    assert_eq!(background_fill(&unpainted), first, "the unpainted state gives its own answer again");
     assert_eq!(background_fill(&painted), None);
 }
 
@@ -526,6 +527,7 @@ fn ok_after_another_document_became_active_changes_neither() {
     h.state_mut().run("file.new", json!({"width": 800, "height": 600, "resolution": 72, "background": "white"})).unwrap();
     let second = doc(&h);
     let past = steps(&h);
+    assert_eq!(picker(&h), Some(id), "the picker is still open on the first document");
     let _ = crate::dialogs::testing::confirm(h.state_mut(), id);
     h.run_steps(4);
     assert_eq!((doc(&h), steps(&h)), (second, past), "the active document is left alone");

@@ -212,6 +212,9 @@ const REPLACE_MODE: &str = "Replace Background works in 8-bit RGB Color document
 /// Why Replace Background is refused once the Background holds more than one colour.
 const REPLACE_PAINTED: &str = "the Background has been painted on; Replace Background needs a Background of one colour";
 
+/// Why Replace Background is refused while a tile of the Background cannot be read back.
+const REPLACE_UNREADABLE: &str = "the Background could not be read back from the scratch disk; try again, or free some disk space";
+
 /// The colour of a Background nobody painted on: every canvas pixel of the document's Background holds this one opaque
 /// colour, as display RGBA. `None` without a Background, and for one that holds a second colour, a pixel that is not
 /// opaque, generative variations, or a tile that can't be read.
@@ -222,14 +225,27 @@ const REPLACE_PAINTED: &str = "the Background has been painted on; Replace Backg
 /// at the first pixel of another colour. A tile that fails to read back gives `None` for now only: the scratch read-error
 /// generation is part of what the answer is kept for, so it is asked again once the tile reads.
 pub fn background_fill(doc: &Document) -> Option<[f32; 4]> {
-    /// An answer, with the pixels' generation and the canvas size it is for.
-    #[derive(Clone, Copy, PartialEq)]
-    struct Kept {
-        pixels: u64,
-        canvas: (u32, u32),
-        read_errors: u64,
-        fill: Option<[f32; 4]>,
-    }
+    background_scan(doc)?.fill
+}
+
+/// Whether [`background_fill`] is `None` because a tile failed to read back, not because the Background holds more than
+/// one colour.
+pub fn background_unreadable(doc: &Document) -> bool {
+    background_scan(doc).is_some_and(|kept| kept.unreadable)
+}
+
+/// An answer, with the pixels' generation and the canvas size it is for.
+#[derive(Clone, Copy, PartialEq)]
+struct Kept {
+    pixels: u64,
+    canvas: (u32, u32),
+    read_errors: u64,
+    fill: Option<[f32; 4]>,
+    unreadable: bool,
+}
+
+/// [`background_fill`]'s kept answer, read again only when the pixels, the canvas or the scratch read-error generation moved.
+fn background_scan(doc: &Document) -> Option<Kept> {
     static LAST: Mutex<Option<Kept>> = Mutex::new(None);
     let bg = doc.background().filter(|bg| bg.generative.is_none())?;
     let LayerContent::Raster(surf) = &bg.content else { return None };
@@ -239,15 +255,27 @@ pub fn background_fill(doc: &Document) -> Option<[f32; 4]> {
     if let Some(kept) = *LAST.lock().unwrap_or_else(PoisonError::into_inner)
         && (kept.pixels, kept.canvas, kept.read_errors) == (pixels, canvas, read_errors)
     {
-        return kept.fill;
+        return Some(kept);
     }
-    let fill = one_opaque_colour(surf, doc.bounds());
-    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept { pixels, canvas, read_errors, fill });
-    fill
+    let mut unreadable = false;
+    let fill = one_opaque_colour(surf, doc.bounds(), &mut unreadable);
+    let kept = Kept { pixels, canvas, read_errors, fill, unreadable };
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+    #[cfg(test)]
+    SCANS.with(|n| n.set(n.get() + 1));
+    Some(kept)
+}
+
+/// How many times this thread's [`background_scan`] read the pixels, for the test that the kept answer is reused.
+#[cfg(test)]
+thread_local! {
+    static SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The one opaque colour every pixel of `surf` inside `canvas` holds, as display RGBA.
-fn one_opaque_colour(surf: &Surface, canvas: Rect) -> Option<[f32; 4]> {
+///
+/// `unreadable` is set when a tile failed to read back, which is also a `None`.
+fn one_opaque_colour(surf: &Surface, canvas: Rect, unreadable: &mut bool) -> Option<[f32; 4]> {
     if canvas.is_empty() {
         return None;
     }
@@ -270,7 +298,10 @@ fn one_opaque_colour(surf: &Surface, canvas: Rect) -> Option<[f32; 4]> {
         if full && shared == Some(std::sync::Arc::as_ptr(tile)) {
             continue;
         }
-        let bytes = tile.try_bytes().ok()?;
+        let Ok(bytes) = tile.try_bytes() else {
+            *unreadable = true;
+            return None;
+        };
         let (x0, x1) = (usize::try_from(inside.x0.checked_sub(whole.x0)?).ok()?, usize::try_from(inside.x1.checked_sub(whole.x0)?).ok()?);
         let (y0, y1) = (usize::try_from(inside.y0.checked_sub(whole.y0)?).ok()?, usize::try_from(inside.y1.checked_sub(whole.y0)?).ok()?);
         for y in y0..y1 {
@@ -359,7 +390,11 @@ fn replaceable(doc: &Document) -> std::result::Result<(), String> {
     if doc.mode != ColorMode::Rgb || doc.depth != SampleType::U8 {
         return Err(REPLACE_MODE.into());
     }
-    background_fill(doc).map(|_| ()).ok_or_else(|| REPLACE_PAINTED.into())
+    match background_scan(doc) {
+        Some(Kept { fill: Some(_), .. }) => Ok(()),
+        Some(Kept { unreadable: true, .. }) => Err(REPLACE_UNREADABLE.into()),
+        _ => Err(REPLACE_PAINTED.into()),
+    }
 }
 
 /// Replace Background's precondition, which is also when Properties › Document enables its Fill control.
@@ -467,6 +502,23 @@ mod tests {
         let a = LayerId(s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap());
         let b = LayerId(s.execute("layer.new.layer", json!({"name": "B"})).unwrap()["layer"].as_u64().unwrap());
         (s, [bg, a, b])
+    }
+
+    /// The panel asks every frame: while the pixels are unchanged the kept answer is used and no pixel is read, and a
+    /// change reads them again.
+    #[test]
+    fn asking_again_reads_no_pixel_until_they_change() {
+        let (mut s, _) = with_background();
+        let scans = || SCANS.with(std::cell::Cell::get);
+        let first = background_fill(doc(&s));
+        assert_eq!(first, Some([1.0; 4]));
+        let after_first = scans();
+        assert!(after_first >= 1, "the first ask read the pixels");
+        assert_eq!(background_fill(doc(&s)), first);
+        assert_eq!(scans(), after_first, "asked again, nothing was read");
+        s.execute("document.replaceBackground", json!({"fill": "black"})).unwrap();
+        assert_eq!(background_fill(doc(&s)), Some([0.0, 0.0, 0.0, 1.0]));
+        assert!(scans() > after_first, "changed pixels are read again");
     }
 
     #[test]
