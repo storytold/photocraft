@@ -58,8 +58,8 @@ fn size_and_hardness(h: &Harness<'static, Box<PhotocraftApp>>) -> (f32, f32) {
 
 #[test]
 fn size_and_hardness_typed_out_of_range_alert_and_the_picker_stays_open() {
-    for (n, typed, want) in [(0, "9999", (5000.0, 0.5)), (0, "0", (1.0, 0.5)), (1, "150", (20.0, 1.0))] {
-        let mut h = harness();
+    let mut h = harness();
+    for (n, typed, want) in [(0, "9999", (5000.0, 0.5)), (0, "0", (1.0, 0.5)), (1, "150", (1.0, 1.0))] {
         type_into(&mut h, n, typed);
         assert_eq!(size_and_hardness(&h), want, "{typed}: the closest value");
         assert_eq!(alerts(&h), 1, "{typed}: one range alert");

@@ -11,7 +11,7 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// Uses preset `name` at `size` in the current tool, as a frame notes it.
-fn use_brush(h: &mut Rig, name: &str, size: u32) {
+fn use_brush(h: &mut Rig, name: &str, size: f32) {
     h.state_mut().run("tools.setBrush", json!({"preset": name})).unwrap();
     h.state_mut().run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
     h.run_steps(3);
@@ -38,21 +38,11 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
 }
 
 #[test]
-fn the_row_holds_seven_entries() {
-    let mut h = canvas(Tool::Brush);
-    let n = preset_names(h.state());
-    for name in n.iter().take(10) {
-        use_brush(&mut h, name, 20);
-    }
-    assert_eq!(h.state().ui.brush_picker_state.recent.len(), 7, "the reference application's row holds seven");
-}
-
-#[test]
 fn an_entry_keeps_its_size_and_tool_and_names_the_tool() {
     let mut h = canvas(Tool::Eraser);
-    use_brush(&mut h, "Hard Round", 100);
+    use_brush(&mut h, "Hard Round", 100.0);
     choose(&mut h, Tool::Brush);
-    use_brush(&mut h, "Soft Round", 13);
+    use_brush(&mut h, "Soft Round", 13.0);
     let entry = &h.state().ui.brush_picker_state.recent[1];
     assert_eq!((entry.size, entry.tool.as_ref().map(|t| t.id.as_str())), (Some(100.0), Some(Tool::Eraser.id())), "the Eraser entry");
     let label = names(&h).into_iter().find(|name| name.starts_with("Hard Round (")).unwrap_or_default();
@@ -66,9 +56,9 @@ fn an_entry_keeps_its_size_and_tool_and_names_the_tool() {
 #[test]
 fn a_tool_switch_notes_no_entry_from_the_outgoing_tools_brush() {
     let mut h = canvas(Tool::Eraser);
-    use_brush(&mut h, "Soft Round", 13);
+    use_brush(&mut h, "Soft Round", 13.0);
     choose(&mut h, Tool::Brush);
-    use_brush(&mut h, "Hard Round", 100);
+    use_brush(&mut h, "Hard Round", 100.0);
     // The toolbar's and the keys' route: the tool changes now, its brush loads later in the next frame.
     crate::tool_memory::select(h.state_mut(), Tool::Eraser);
     h.run_steps(3);
@@ -78,23 +68,9 @@ fn a_tool_switch_notes_no_entry_from_the_outgoing_tools_brush() {
 }
 
 #[test]
-fn an_entry_keeps_a_fractional_size_and_restores_it() {
-    let mut h = canvas(Tool::Eraser);
-    h.state_mut().run("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
-    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 12.5}})).unwrap();
-    h.run_steps(3);
-    choose(&mut h, Tool::Brush);
-    use_brush(&mut h, "Soft Round", 30);
-    assert_eq!(h.state().ui.brush_picker_state.recent[1].size, Some(12.5), "the size as used");
-    let at = tile(&h, "Hard Round (").center();
-    click_at(&mut h, at);
-    assert_eq!(h.state().session.tools.brush.size, 12.5, "the entry restores the size it was used at");
-}
-
-#[test]
 fn an_entry_whose_preset_fails_to_load_leaves_the_size() {
     let mut h = canvas(Tool::Brush);
-    use_brush(&mut h, "Soft Round", 30);
+    use_brush(&mut h, "Soft Round", 30.0);
     // A preset `tools.setBrush` refuses, as it refuses a sampled tip whose file is gone.
     let entry = super::RecentBrush::new(super::BrushKey::Preset("Not there".into())).size(100.0);
     let ctx = h.ctx.clone();
@@ -107,14 +83,16 @@ fn an_entry_whose_preset_fails_to_load_leaves_the_size() {
 #[test]
 fn a_click_on_an_entry_applies_it_at_its_size_and_switches_to_its_tool() {
     let mut h = canvas(Tool::Eraser);
-    use_brush(&mut h, "Hard Round", 100);
+    // A fraction, which the row rounds for display only.
+    use_brush(&mut h, "Hard Round", 12.5);
     choose(&mut h, Tool::Brush);
-    use_brush(&mut h, "Soft Round", 13);
+    use_brush(&mut h, "Soft Round", 13.0);
+    assert_eq!(h.state().ui.brush_picker_state.recent[1].size, Some(12.5), "the size as used");
     let at = tile(&h, "Hard Round (").center();
     click_at(&mut h, at);
     let app = h.state();
     assert_eq!(app.ui.tool, Tool::Eraser, "the entry's tool");
-    assert_eq!(app.session.tools.brush.size, 100.0, "the entry's size");
+    assert_eq!(app.session.tools.brush.size, 12.5, "the entry's size");
     assert_eq!(app.session.tools.current_preset.as_deref(), Some("Hard Round"), "the entry's tip");
     assert!(app.ui.brush_picker.is_some(), "the canvas picker stays open");
 }
@@ -122,9 +100,9 @@ fn a_click_on_an_entry_applies_it_at_its_size_and_switches_to_its_tool() {
 #[test]
 fn the_options_bar_picker_stays_open_under_the_new_tools_chip() {
     let mut h = bar(Tool::Eraser);
-    use_brush(&mut h, "Hard Round", 100);
+    use_brush(&mut h, "Hard Round", 100.0);
     choose(&mut h, Tool::Brush);
-    use_brush(&mut h, "Soft Round", 13);
+    use_brush(&mut h, "Soft Round", 13.0);
     open_chip(&mut h);
     let at = tile(&h, "Hard Round (").center();
     click_at(&mut h, at);

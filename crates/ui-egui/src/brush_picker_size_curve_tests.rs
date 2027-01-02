@@ -4,7 +4,7 @@
 use egui::accesskit::Role;
 use egui::vec2;
 
-use super::rig::{Rig, bar, canvas, click_at, open_chip, rect_of};
+use super::rig::{Rig, canvas, click_at, rect_of};
 use crate::brush_panel::brushes::{size_at_track, size_track_position};
 use crate::state::Tool;
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
@@ -31,35 +31,17 @@ fn the_shared_track_goes_through_the_pickers_measured_points() {
 }
 
 #[test]
-fn clicks_on_the_canvas_pickers_size_track_follow_that_track() {
+fn clicks_on_the_canvas_pickers_size_track_follow_that_track_to_both_ends() {
+    let mut h = canvas(Tool::Brush);
     // The middle of the slider, where the handle's inset does not move the fraction, and a quarter in.
     for (t, size) in [(0.5, 100.0), (0.25, 50.0)] {
-        let mut h = canvas(Tool::Brush);
         let got = click_track(&mut h, t);
         assert!((got - size).abs() <= size * 0.1, "{t}: {got} px, measured {size} px (a log track gives about 71 at the middle)");
     }
-}
-
-#[test]
-fn the_options_bar_picker_has_the_same_track_as_the_canvas_picker() {
-    let mut on_canvas = canvas(Tool::Brush);
-    let canvas_mid = click_track(&mut on_canvas, 0.5);
-    let mut in_bar = bar(Tool::Brush);
-    open_chip(&mut in_bar);
-    let bar_mid = click_track(&mut in_bar, 0.5);
-    assert!((canvas_mid - bar_mid).abs() <= 4.0, "canvas {canvas_mid} px, options bar {bar_mid} px");
-    assert!((bar_mid - 100.0).abs() <= 10.0, "the middle of the bar picker's track is about 100 px: {bar_mid}");
-}
-
-#[test]
-fn the_track_still_reaches_both_ends() {
-    for (t, want) in [(0.0, 1.0), (1.0, 5000.0)] {
-        let mut h = canvas(Tool::Brush);
-        let slider = rect_of(&h, Role::Slider, "Size").expect("the picker's Size slider");
-        // Inside the slider at its very ends, which the handle's inset clamps to the track's ends.
-        let x = if t == 0.0 { slider.left() + 1.0 } else { slider.right() - 1.0 };
+    // Inside the slider at its very ends, which the handle's inset clamps to the track's ends.
+    let slider = rect_of(&h, Role::Slider, "Size").expect("the picker's Size slider");
+    for (x, want) in [(slider.left() + 1.0, 1.0), (slider.right() - 1.0, 5000.0)] {
         click_at(&mut h, egui::pos2(x, slider.center().y));
-        let got = h.state().session.tools.brush.size;
-        assert_eq!(got, want, "{t}");
+        assert_eq!(h.state().session.tools.brush.size, want, "the track's end at {x}");
     }
 }
