@@ -363,8 +363,12 @@ fn develop_with(s: &Sensor, opts: &DevelopOptions, allow_fused: bool, strip_rows
                 m
             }
             None => {
-                if s.format != RawFormat::Dng && !mono {
-                    warnings.push("no colour calibration for this camera; camera colours are treated as sRGB primaries".into());
+                if !mono {
+                    let note = match s.format {
+                        RawFormat::Dng => "the DNG has no colour matrix; its colours are approximate",
+                        _ => "no colour calibration for this camera; camera colours are treated as sRGB primaries",
+                    };
+                    warnings.push(note.into());
                 }
                 color::srgb_to_xyz_d50()
             }
@@ -1564,6 +1568,24 @@ mod tests {
                 panic!("orientation {orientation} at ({}, {}): expected {full:?}, got {fused:?}", p % ow, p / ow);
             }
         }
+    }
+
+    #[test]
+    fn a_colour_dng_without_a_colour_matrix_says_its_colours_are_approximate() {
+        use crate::testgen::DngSpec;
+        let mut spec = DngSpec::cfa(64, 64, (0..64 * 64).map(|i| 600 + (i * 37 % 3000) as u16).collect());
+        let told = |s: &Sensor| develop_sensor(s, &Default::default()).unwrap().warnings.iter().any(|w| w.contains("no colour matrix"));
+        let decode = |spec: &DngSpec| crate::decode(&spec.build(), &Default::default()).unwrap();
+        let mut sensor = decode(&spec);
+        assert!(told(&sensor));
+        // A monochrome photo has no colours to approximate, and a camera PhotoCraft has matrices for needs none in the file.
+        sensor.cfa = None;
+        assert!(!told(&sensor));
+        let mut sensor = decode(&spec);
+        (sensor.make, sensor.model) = (Some("Canon".into()), Some("Canon EOS 600D".into()));
+        assert!(!told(&sensor));
+        spec.color_matrix1 = Some((21, [0.61, 0.23, 0.16, 0.18, 0.73, 0.09, 0.07, 0.16, 0.77]));
+        assert!(!told(&decode(&spec)));
     }
 
     #[test]
