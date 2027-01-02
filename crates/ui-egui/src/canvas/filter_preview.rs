@@ -85,7 +85,8 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option
     let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string())).or_else(|| {
         let dialog = app.framework.dialogs.get::<HostedParamDialog>().filter(|dialog| dialog.is_previewing())?;
         let command = dialog.key()?;
-        Some((dialog.id(), command.to_owned(), crate::filter_dialog::command_params(command, dialog.fields()).to_string()))
+        let target = crate::dialogs::params::captured(app, command);
+        Some((dialog.id(), command.to_owned(), crate::filter_dialog::command_params_for(command, dialog.fields(), &target).to_string()))
     });
     let shown = app.filter_preview.as_ref().map(|p| (p.result.as_ref().map_or(0, |doc| std::sync::Arc::as_ptr(doc) as usize), p.committing));
     (request, shown)
@@ -118,7 +119,7 @@ fn preview_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, 
     if let Some(request) = adjust_request(app) {
         return Some(request);
     }
-    let (id, key, dialog_fields, fields) = {
+    let (id, key, dialog_fields, fields, target) = {
         let d = app.framework.dialogs.get::<HostedParamDialog>()?;
         let key = d.key()?.to_owned();
         // Justification draws its preview through the font preview, and its key is no command.
@@ -126,11 +127,11 @@ fn preview_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, 
             return None;
         }
         // The values OK runs: a document choice is its index, a colour its hex.
-        let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
-        (d.id(), key, d.fields().clone(), fields)
+        let target = crate::dialogs::params::captured(app, &key);
+        let serde_json::Value::Object(fields) = crate::filter_dialog::command_params_for(&key, d.fields(), &target) else { return None };
+        (d.id(), key, d.fields().clone(), fields, target)
     };
     // Previews edit what the command will: a targeted layer mask included (#780).
-    let target = crate::dialogs::params::captured(app, &key);
     crate::filter_dialog::validate_match_color_destination(app, &key, &target, &fields).ok()?;
     crate::filter_dialog::validate_lens_blur_document(app, &key, &target, fields.get("depthMap").and_then(serde_json::Value::as_str)).ok()?;
     let (cmd, params) = if crate::smart_filter_dialog::owns(&key) {

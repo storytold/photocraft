@@ -1005,6 +1005,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 (true, "style") => p.access_key('S'),
                 _ => p,
             };
+            // Surface Blur's Radius and Threshold are whole numbers, as shown in their fields.
+            // Only the direct filter: a New Filter Layer keeps its pre-existing precision (#32137).
+            if opened == "filter.blur.surfaceBlur" && matches!(p.key.as_str(), "radius" | "threshold") {
+                p = p.decimals(0);
+            }
             if command == "filter.noise.reduceNoise" && REDUCE_NOISE_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0).whole_only_inline_range();
             }
@@ -2682,6 +2687,18 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
     if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
 }
 
+/// A Surface Blur value remembered with a fraction runs as the whole number its field shows, except in a filter layer's
+/// editor (`target`), which keeps its layer's values as they are.
+fn apply_whole_surface_blur_values(command: &str, fields: &DialogFields, target: &Value, params: &mut Map<String, Value>) {
+    if command == "filter.blur.surfaceBlur" && !crate::filter_layer_dialog::is_target(target) {
+        for key in ["radius", "threshold"] {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
+    }
+}
+
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0).access_key('C') } else { p }
@@ -2774,6 +2791,12 @@ fn omit_blank_flame_path(command: &str, map: &mut Map<String, Value>) {
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY` and its Amount as
 /// the whole number shown. The preview and OK both build their parameters here, so they cannot differ.
 pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
+    command_params_for(command, fields, &Value::Null)
+}
+
+/// [`command_params`] for the dialog that captured `target`: a filter layer's editor keeps the values of its layer as they
+/// are, where the direct filter runs a remembered fraction as the whole number its field shows (#32137).
+pub(crate) fn command_params_for(command: &str, fields: &DialogFields, target: &Value) -> Value {
     let mut map = match serde_json::to_value(fields) {
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
@@ -2856,6 +2879,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     apply_whole_slider_values(command, fields, &mut map);
     apply_whole_reduce_noise_values(command, fields, &mut map);
     super::shadows_highlights_dialog::send_recorded(command, &mut map);
+    apply_whole_surface_blur_values(command, fields, target, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
@@ -3425,8 +3449,8 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         result.fields.set(MATCH_COLOR_SELECTIONS, FieldValue::Json(selections));
         result.fields.set(MATCH_COLOR_TARGET_SELECTED, target_selected);
     }
-    let mut params = without_unchanged_frame_size(app, command, command_params(command, &result.fields));
     let captured = crate::dialogs::params::captured(app, command);
+    let mut params = without_unchanged_frame_size(app, command, command_params_for(command, &result.fields, &captured));
     crate::menus::drop_unchanged_frame_size(command, &captured, &mut params);
     let params = with_exr_parts_source(app, command, params);
     let params = crate::actions::playback_params(app, command, &result.fields, params);
@@ -4547,6 +4571,10 @@ mod match_color_use_selection_state_tests;
 #[cfg(test)]
 #[path = "trace_contour_edge_tests.rs"]
 mod trace_contour_edge_tests;
+
+#[cfg(test)]
+#[path = "../surface_blur_slider_whole_numbers_tests.rs"]
+mod surface_blur_slider_whole_numbers_tests;
 
 #[cfg(test)]
 #[test]
