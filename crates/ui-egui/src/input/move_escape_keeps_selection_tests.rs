@@ -47,6 +47,11 @@ fn move_escape_after_a_layer_row_click_keeps_the_selection() {
         assert_eq!(selection_bounds(&h), Some(SELECTED), "the {nth} Escape keeps the selection");
         assert_eq!(history(&h), steps, "the {nth} Escape adds no history state");
     }
+    // The window hands an idle Escape on: a tool that deselects still does.
+    h.state_mut().ui.tool = Tool::Eyedropper;
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), None, "the Eyedropper's Escape deselects");
 }
 
 #[test]
