@@ -52,5 +52,5 @@ fn indexed_document_in_quick_mask_reopens_indexed_in_quick_mask() {
 fn indexed_document_with_alpha_channels_keeps_the_generic_writer() {
     let mut doc = indexed_in_quick_mask();
     doc.channels.push(AlphaChannel::new("Alpha 1", Surface::new(PixelFormat::GRAY8)));
-    assert!(crate::palette_map::document_to_psd(&doc, false, None, None).unwrap().is_none());
+    assert!(crate::palette_map::document_to_psd(&doc, false, None, None, false).unwrap().is_none());
 }
