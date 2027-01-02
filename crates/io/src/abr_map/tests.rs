@@ -505,3 +505,120 @@ fn dual_brush_spacing_comes_from_its_tip() {
     assert!((spacing(dual(tip.clone().with("Spcn", prc(10.0)))) - 0.10).abs() < 1e-6, "the tip's 10 %, not the outer 100 %");
     assert!((spacing(dual(tip)) - 1.0).abs() < 1e-6, "no tip spacing: the outer value");
 }
+
+/// The texture tile of a brush imported with `pattern` as its texture.
+fn imported_texture(pattern: PsdPattern) -> GrayTile {
+    let preset = Descriptor::new("brushPreset")
+        .with("Nm  ", t("Textured"))
+        .with("Brsh", Value::Descriptor(Descriptor::new("computedBrush").with("Dmtr", u(b"#Pxl", 20.0))))
+        .with("useTexture", Value::Boolean(true))
+        .with("Txtr", Value::Descriptor(Descriptor::new("Ptrn").with("Nm  ", t(&pattern.name)).with("Idnt", t(&pattern.id))));
+    let imp = read_abr(&write_v6(2, &[], &[pattern], &[preset], false).unwrap(), "Test").unwrap();
+    match &imp.presets[0].brush.texture.pattern {
+        Pattern::Tile(tile) => tile.clone(),
+        other => panic!("the embedded texture is lost: {other:?} {:?}", imp.warnings),
+    }
+}
+
+/// A brush pack's print grain is a texture thousands of pixels wide with detail a pixel or two
+/// across. Reducing it averages that detail into flat grey, and the stroke loses its grain.
+#[test]
+fn a_large_texture_keeps_its_finest_grain() {
+    let (width, height) = (3000u32, 2u32);
+    let grain = (0..width * height).map(|i| if i % 2 == 0 { 0 } else { 255 }).collect();
+    let tile = imported_texture(PsdPattern { width, height, channels: vec![grain], ..grit_pattern() });
+    assert_eq!((tile.width, tile.height), (width, height));
+    assert!((1..tile.width).all(|x| (tile.get(x, 0) - tile.get(x - 1, 0)).abs() > 0.9), "the grain is averaged away");
+}
+
+/// A halftone saved from a Bitmap mode document is a 1-bit pattern: rows padded to whole bytes, a
+/// set bit black. It used to be reported as missing and replaced by a paper texture.
+#[test]
+fn a_bitmap_mode_texture_keeps_its_dots() {
+    let black = |x: u32, y: u32| (x + 3 * y).is_multiple_of(4);
+    let (width, height) = (11u32, 3u32);
+    let mut bits = vec![0u8; 2 * height as usize];
+    for y in 0..height {
+        for x in (0..width).filter(|x| black(*x, y)) {
+            bits[(2 * y + x / 8) as usize] |= 0x80 >> (x % 8);
+        }
+    }
+    let tile = imported_texture(PsdPattern { mode: 0, depth: 1, width, height, channels: vec![bits], ..grit_pattern() });
+    assert_eq!((tile.width, tile.height), (width, height));
+    for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+        assert_eq!(tile.get(x, y) < 0.5, black(x, y), "({x}, {y})");
+    }
+}
+
+/// Dots on transparency texture like the same dots flattened onto white, whatever colour the file
+/// keeps under the transparent pixels.
+#[test]
+fn a_transparent_texture_reads_as_flattened_on_white() {
+    let ink = [255u8, 0, 128, 0, 0, 255, 0, 64];
+    let flat = imported_texture(PsdPattern { channels: vec![ink.iter().map(|a| 255 - a).collect()], ..grit_pattern() });
+    let clear = imported_texture(PsdPattern { channels: vec![vec![0; 8]], alpha: Some(ink.to_vec()), ..grit_pattern() });
+    assert!((0..8).all(|i| (flat.get(i % 4, i / 4) - clear.get(i % 4, i / 4)).abs() < 1e-3), "{:?} {:?}", flat.data, clear.data);
+}
+
+/// In a Bitmap pattern a set colour bit is black, but a set transparency bit is opaque, as the
+/// largest value is at the other depths.
+#[test]
+fn a_bitmap_textures_transparent_dots_are_white() {
+    // Pixels: opaque black, transparent black, opaque white, transparent white.
+    let tile = imported_texture(PsdPattern {
+        mode: 0,
+        depth: 1,
+        width: 4,
+        height: 1,
+        channels: vec![vec![0b1100_0000]],
+        alpha: Some(vec![0b1010_0000]),
+        ..grit_pattern()
+    });
+    assert_eq!([0, 1, 2, 3].map(|x| tile.get(x, 0) > 0.5), [false, true, true, true]);
+}
+
+/// The textures of one file share a memory allowance: one that doesn't fit is kept smaller, and one
+/// that doesn't fit even then is left out.
+#[test]
+fn textures_past_the_files_allowance_are_reduced_then_left_out() {
+    let (width, height) = (3000u32, 4u32);
+    let pattern = PsdPattern { width, height, channels: vec![vec![128; 12_000]], ..grit_pattern() };
+    let mut left = 24_000 + 2_048 + 100;
+    let mut size = || pattern_tile(&pattern, &mut left).unwrap().map(|t| (t.width, t.height));
+    assert_eq!([size(), size(), size()], [Ok((3000, 4)), Ok((1024, 1)), Err(NO_ROOM)]);
+    assert_eq!(left, 100);
+    // The brush says that, and not that the file has no such texture.
+    let unreadable = PsdPattern { id: "cut-off".into(), channels: vec![vec![128; 10]], ..pattern.clone() };
+    let file = AbrFile { patterns: vec![pattern, unreadable], ..AbrFile::default() };
+    let mut m =
+        Mapper { file: &file, warnings: BTreeSet::new(), unknown: BTreeSet::new(), tips: Default::default(), textures: Default::default(), texture_bytes: 100 };
+    let warning = |m: &mut Mapper, id: &str| {
+        m.warnings.clear();
+        let (texture, _) = m.pattern(&Descriptor::new("Ptrn").with("Idnt", t(id)));
+        assert!(matches!(texture, Pattern::Procedural { .. }));
+        m.warnings.iter().next().cloned().unwrap()
+    };
+    let id = file.patterns[0].id.clone();
+    assert!(warning(&mut m, &id).contains(NO_ROOM));
+    assert!(warning(&mut m, "cut-off").contains(NOT_EMBEDDED));
+    assert!(warning(&mut m, "missing").contains(NOT_EMBEDDED));
+}
+
+/// Every ink of a CMYK texture darkens it (its planes are stored inverted).
+#[test]
+fn each_ink_of_a_cmyk_texture_darkens_it() {
+    let channels = (0..4).map(|ink| (0..8).map(|i| if i == ink { 0 } else { 255 }).collect()).collect();
+    let tile = imported_texture(PsdPattern { mode: 4, channels, ..grit_pattern() });
+    let paper = tile.get(3, 1);
+    assert!((0..4).all(|x| tile.get(x, 0) < paper), "{:?}", tile.data);
+}
+
+/// A pack's presets share one large texture: each holding its own copy would multiply the memory.
+#[test]
+fn presets_share_the_samples_of_one_texture() {
+    let second = Descriptor { items: full_preset().items, ..Descriptor::new("brushPreset") };
+    let bytes = write_v6(2, &[sample("$tip-1", 4, 4, 16)], &[grit_pattern()], &[full_preset(), second], false).unwrap();
+    let imp = read_abr(&bytes, "Test").unwrap();
+    let [Pattern::Tile(a), Pattern::Tile(b)] = [0, 1].map(|i| imp.presets[i].brush.texture.pattern.clone()) else { panic!("{:?}", imp.warnings) };
+    assert!(std::sync::Arc::ptr_eq(&a.data, &b.data));
+}

@@ -35,13 +35,13 @@ The sample body in both layouts starts with four signed 32-bit bounds in top, le
 
 ## Mapping into PhotoCraft
 
-The shared codec handles byte layout and compression. [abr_map.rs](../crates/io/src/abr_map.rs) maps its `AbrFile` and descriptors into PhotoCraft's [`BrushPreset` and `BrushSettings`](../crates/paint/src/brush.rs). Sampled tips and texture tiles use [`GrayTile`](../crates/paint/src/tile.rs), which holds shared 16-bit grayscale samples; the mapper reuses a converted tip when several presets reference the same sample.
+The shared codec handles byte layout and compression. [abr_map.rs](../crates/io/src/abr_map.rs) maps its `AbrFile` and descriptors into PhotoCraft's [`BrushPreset` and `BrushSettings`](../crates/paint/src/brush.rs). Sampled tips and texture tiles use [`GrayTile`](../crates/paint/src/tile.rs), which holds shared 16-bit grayscale samples; the mapper reuses a converted tip or texture when several presets reference the same one.
 
 | Preset data | Representative descriptor keys (see `Mapper::preset` for the conversions) |
 | --- | --- |
 | Tip shape | `Brsh`, `sampledData`, `Dmtr`, `Hrdn`, `Angl`, `Rndn`, `Spcn`, `Intr` and the flip flags. |
 | Shape dynamics and scattering | `useTipDynamics`, `szVr`, `angleDynamics`, `roundnessDynamics`, `useScatter`, `scatterDynamics`, `countDynamics`. |
-| Texture and dual brush | `useTexture`, `Txtr`, `textureScale`, `textureDepth`, `dualBrush`. A pattern is located by its ID or name. |
+| Texture and dual brush | `useTexture`, `Txtr`, `textureScale`, `textureDepth`, `dualBrush`. A pattern is located by its ID or name and becomes its luminance over white, from any PSD colour mode including 1-bit Bitmap. |
 | Color dynamics and transfer | `useColorDynamics`, `clVr`, `usePaintDynamics`, `prVr`, `opVr`, `wtVr`, `mxVr`. |
 | Brush pose, wet edges, noise and build-up | `useBrushPose` and its pressure, angle and independent tilt overrides, `Wtdg`, `Nose`, `Rpt `. |
 | Captured size and tool options | `useBrushSize` and `toolOptions`, including opacity, flow, pressure overrides, smoothing and supported Mixer Brush fields. |
@@ -63,7 +63,7 @@ There are limits at several layers of the implementation. Keep the encoded-file 
 | Engine ABR command (`MAX_ABR_FILE_BYTES`) | 1 GiB encoded file on 64-bit targets, 512 MiB on 32-bit targets. Applies to paths and decoded base64 inputs, and to files produced by the export command. |
 | Shared reader (`MAX_EDGE`, `MAX_TOTAL_BYTES`) | Sample edges up to 8192 px; shared decoded sample and pattern budget of 2 GiB on 64-bit, 512 MiB on 32-bit targets. |
 | Sectioned reader / writer (`MAX_BRUSHES`, `MAX_FOLDER_DEPTH`) | 20,000 sample entries and 20,000 descriptors per `desc` list. The export writer caps its preset count at 20,000. The legacy layout carries a `u16` record count. Folder paths retain up to 32 levels; the reader also limits their total name allocation to 16 MiB. |
-| PhotoCraft mapping (`MAX_TIP_EDGE`, `MAX_PATTERN_EDGE`, `MAX_GROUP_NAME_BYTES`) | Tips are reduced to a 2500 px maximum edge and texture patterns to 1024 px; the import group is bounded to 256 UTF-8 bytes and the preset store's name limit. |
+| PhotoCraft mapping (`MAX_TIP_EDGE`, `MAX_PATTERN_EDGE`, `MAX_GROUP_NAME_BYTES`) | Tips are reduced to a 2500 px maximum edge and texture patterns to 4096 px. The textures of one file share 1 GiB: one that no longer fits is reduced to 1024 px, or replaced by the paper texture when that doesn't fit either. The import group is bounded to 256 UTF-8 bytes and the preset store's name limit. |
 
 The engine checks actual file reads and base64 lengths. The shared reader validates lengths, bounds and depth before decoding and charges the decoded bitmap budget. Recoverable record damage is reported through warnings; an unsupported version or exhausted sample budget returns an error. Automation also has its own path restrictions and an 8 MiB reply limit, so use inline `data` and smaller groups as described under [Transport limits](control-protocol.md#transport-limits). When extending the format, account for allocation limits and warning propagation through all three layers.
 
