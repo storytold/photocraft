@@ -448,9 +448,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 let _ = crate::dialogs::alerts::alert(app, tl!(why));
                 return true;
             }
-            let size = app.session.tools.brush.size;
             let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
-            let (sample_all, enhance) = (o.sample_all.quick_selection, o.enhance_edge);
             let selected = crate::tool_feedback::has_selection(app);
             // Mode New over an existing selection, with no ⇧ or ⌥ (#12925): a press inside the
             // selection clicks deselect it (one "Deselect" step) and drags move the outline
@@ -476,12 +474,11 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                     return true;
                 }
             }
-            let mode = if inside {
-                "add"
-            } else {
-                crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(Tool::QuickSelection, o.quick_selection_mode.bar(), mods, selected))
-            };
-            let r = app.run("select.quick", json!({"points": xy, "size": size, "mode": mode, "enhanceEdge": enhance, "sampleAllLayers": sample_all}));
+            let mut p = quick_selection_params(app, points, mods);
+            if inside {
+                p["mode"] = json!("add");
+            }
+            let r = app.run("select.quick", p);
             // The first plain New-mode stroke on an empty image switches the bar to Add (#12925).
             // It stays Add after a Deselect until New is clicked or Reset Tool sets New again.
             if o.quick_selection_mode == crate::state::QuickSelectionMode::New
@@ -1018,6 +1015,21 @@ pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> b
     }
     let Some(sel) = app.session.active().and_then(|st| st.doc.selection.as_ref()) else { return false };
     sel.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0) > 0.0
+}
+
+/// The params of the `select.quick` a Quick Selection stroke of `points` runs, pressed with `mods`.
+pub(crate) fn quick_selection_params(app: &PhotocraftApp, points: &[[f64; 3]], mods: Mods) -> Value {
+    let o = &app.ui.tool_options;
+    let selected = crate::tool_feedback::has_selection(app);
+    let mode = crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(Tool::QuickSelection, o.quick_selection_mode.bar(), mods, selected));
+    let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
+    json!({
+        "points": xy,
+        "size": app.session.tools.brush.size,
+        "mode": mode,
+        "enhanceEdge": o.enhance_edge,
+        "sampleAllLayers": o.sample_all.quick_selection,
+    })
 }
 
 /// Whether a Quick Selection press at `at` takes the selection's outline instead of painting: mode

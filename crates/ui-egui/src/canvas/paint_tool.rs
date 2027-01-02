@@ -307,6 +307,12 @@ fn guide_snapped(app: &PhotocraftApp, cx: &ToolContext<'_>, tool: Tool, at: [f64
     [if on_x { x } else { p.x }, if on_y { y } else { p.y }]
 }
 
+/// Drops what the canvas shows of a selection stroke that is ending or starting.
+fn clear_previews(app: &mut PhotocraftApp) {
+    crate::selection_brush_preview::clear(app);
+    crate::quick_selection_preview::clear(app);
+}
+
 /// Ends the running stroke without a commit.
 fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     state.stroke = None;
@@ -314,7 +320,7 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     app.live_stroke = None;
     app.session.clear_live_stroke();
     app.trail = None;
-    crate::selection_brush_preview::clear(app);
+    clear_previews(app);
     crate::rasterize_prompt::forget_brush_new_layer_step(app);
 }
 
@@ -698,7 +704,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     }
 
     app.trail = None;
-    crate::selection_brush_preview::clear(app);
+    clear_previews(app);
     app.stylus.begin_stroke();
     if from.is_some() {
         app.stylus.connect_line();
@@ -749,6 +755,10 @@ impl CanvasTool for PaintTool<'_> {
             // moves and a size or hardness key during the drag show before the release (#20340).
             if stroke.tool == Tool::SelectionBrush {
                 crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
+            }
+            // Quick Selection's too, which also takes up here what its worker has found (#36144).
+            if stroke.tool == Tool::QuickSelection && crate::quick_selection_preview::feed(app, stroke) {
+                app.trail = None;
             }
             rebase_live_stroke(app, stroke);
             if stroke.tool != Tool::HistoryBrush {
@@ -828,6 +838,9 @@ impl CanvasTool for PaintTool<'_> {
             if stroke.tool == Tool::SelectionBrush {
                 // The selection it will commit, not a trail (#20340).
                 crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
+            } else if stroke.tool == Tool::QuickSelection && crate::quick_selection_preview::feed(app, stroke) {
+                // The outline of what it will select, in place of the trail (#36144).
+                app.trail = None;
             } else if !(strokes_live(stroke.tool) && app.live_stroke.is_some()) {
                 crate::stroke_trail::feed(app, stroke.tool, &stroke.points);
             }
@@ -910,7 +923,7 @@ impl CanvasTool for PaintTool<'_> {
             if crate::jobs_ui::healing_job(app).is_none() {
                 app.trail = None;
             }
-            crate::selection_brush_preview::clear(app);
+            clear_previews(app);
         });
     }
 
@@ -956,7 +969,7 @@ impl CanvasTool for PaintTool<'_> {
                     state.background_connection = None;
                     super::strokes::finish(app, stroke);
                     app.trail = None;
-                    crate::selection_brush_preview::clear(app);
+                    clear_previews(app);
                 }
                 // As `release` ends it. A Brush, Pencil, Eraser, Blur, Dodge, Clone Stamp, Color Replacement or Healing Brush
                 // ⇧-click already holds its connecting point in the stroke's points, the Background Eraser's is still in

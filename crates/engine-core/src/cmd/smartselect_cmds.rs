@@ -130,10 +130,9 @@ pub(crate) fn quick_select(smp: &dyn Sampler, doc: &Document, points: &[(f32, f3
 /// and Sample All Layers off it reads a flat area, so a click selects only the brush disc instead
 /// of the composite's shapes, as the reference application does (#12933). Artboards and frames,
 /// groups too but not measured, keep reading the composite.
-fn with_quick_sampler<R>(s: &Session, all_layers: bool, f: impl FnOnce(&dyn Sampler, &Document) -> R) -> Result<R> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let group = d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(plain_group);
-    if group && !all_layers { Ok(f(&FlatSampler, &d.doc)) } else { with_sampler(s, all_layers, f) }
+fn with_quick_sampler<R>(doc: &Document, layer: Option<LayerId>, all_layers: bool, f: impl FnOnce(&dyn Sampler, &Document) -> R) -> R {
+    let group = layer.and_then(|id| doc.layer(id)).is_some_and(plain_group);
+    if group && !all_layers { f(&FlatSampler, doc) } else { with_doc_sampler(doc, layer, all_layers, f) }
 }
 
 /// Whether the layer's own pixels are the edit target. Quick Selection's transparent-pixel drop
@@ -287,80 +286,89 @@ pub(crate) fn quick_size(p: &Value) -> f32 {
     f(p, "size", 30.0).clamp(1.0, 5000.0)
 }
 
-/// Expands a selection around sampled points using image gradients, optionally enhancing edges.
-fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    if let Some(why) = s.active().and_then(|d| quick_mode_refusal(d.doc.mode)) {
-        return Err(EngineError::Other(why.into()));
-    }
-    let pts = points(p);
-    if pts.is_empty() {
-        return Err(bad("select.quick", "needs at least one point"));
-    }
-    let size = quick_size(p);
-    let m = match p.get("mode").and_then(Value::as_str).unwrap_or("add") {
-        "subtract" => SelectionMode::Subtract,
-        "replace" | "new" => SelectionMode::Replace,
-        _ => SelectionMode::Add,
-    };
-    let enhance = b(p, "enhanceEdge", false);
-    let all_layers = b(p, "sampleAllLayers", false);
-    // Transparency is an edge for the cut (#12921) on a layer's own pixels only. The composite
-    // (Sample All Layers on, or no pixels to sample) and a group (not measured) are cut as before,
-    // a transparent part of them reading as the mid-grey behind it.
-    // The measured case only: an 8-bit RGB layer whose own pixels are sampled (`sampled_target`; an
-    // adjustment, fill or group layer reads the composite or a flat area).
-    let on_layer = s.active().is_some_and(|d| {
-        d.doc.mode == photocraft_color::ColorMode::Rgb
-            && d.doc.depth == photocraft_color::SampleType::U8
-            && sampled_target(&d.doc, d.active_layer, all_layers).is_some()
-    });
-    let region = with_quick_sampler(s, all_layers, |smp, doc| {
-        let canvas = doc.bounds();
-        // Enhance Edge reads the pixels as before.
-        let cut = if on_layer { quick_select(&quick::CutSampler(smp), doc, &pts, size) } else { quick_select(smp, doc, &pts, size) };
-        let Some(r) = cut else { return Ok(None) };
-        let surface = matting::region_surface(&r);
-        if !enhance {
-            return Ok(Some(surface));
+/// A Quick Selection stroke as `select.quick` gets it, with what it reads of the session: it can be worked out on another
+/// thread from the document alone ([`QuickStroke::selection`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickStroke {
+    points: Vec<(f32, f32)>,
+    size: f32,
+    mode: SelectionMode,
+    enhance: bool,
+    all_layers: bool,
+    /// The active layer, and whether its pixels are the edit target.
+    layer: Option<LayerId>,
+    on_pixels: bool,
+}
+
+impl QuickStroke {
+    /// The stroke `select.quick` makes with `p` in the session `s` now. `None` without a document or a point, and in a
+    /// colour mode the command refuses.
+    pub fn of(s: &Session, p: &Value) -> Option<Self> {
+        let st = s.active()?;
+        if quick_mode_refusal(st.doc.mode).is_some() {
+            return None;
         }
-        // Enhance Edge: snap the edge to the image, then leave the soft rim the reference measures.
-        let refined = matting::refine_surface(smp, &surface, canvas, &ENHANCE, None).map_err(|e| EngineError::Other(e.to_string()))?;
-        refined.map(|cut| enhance_rim(&cut, canvas)).transpose().map_err(|e| EngineError::Other(e.to_string()))
-    })??;
-    let Some(region) = region else {
-        // A click on the pasteboard alone deselects, as one step (#12931). Subtract (not measured)
-        // and finding nothing on the canvas keep `apply`'s "change nothing".
-        let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-        let off_canvas = pts.iter().all(|&(x, y)| !canvas.contains(x.floor() as i32, y.floor() as i32));
-        if off_canvas && m != SelectionMode::Subtract {
-            s.edit("Quick Selection", |doc, _| {
-                doc.selection = None;
-                Ok(())
-            })?;
-            return Ok(json!({ "selected": false, "changed": true }));
-        }
-        return apply(s, "Quick Selection", None, m);
-    };
-    let bounds = region.content_bounds();
-    // Only for the layer's pixels as the target: a targeted layer mask or a single channel (not
-    // measured) keeps today's result.
-    let active = s.active().and_then(|d| d.active_layer).filter(|_| pixels_targeted(s));
-    let mut kept = bounds;
-    let selected = s.edit("Quick Selection", |doc, _| {
+        let points = points(p);
+        let mode = match p.get("mode").and_then(Value::as_str).unwrap_or("add") {
+            "subtract" => SelectionMode::Subtract,
+            "replace" | "new" => SelectionMode::Replace,
+            _ => SelectionMode::Add,
+        };
+        (!points.is_empty()).then(|| QuickStroke {
+            points,
+            size: quick_size(p),
+            mode,
+            enhance: b(p, "enhanceEdge", false),
+            all_layers: b(p, "sampleAllLayers", false),
+            layer: st.active_layer,
+            on_pixels: pixels_targeted(s),
+        })
+    }
+
+    /// What the stroke finds on `doc`; `None` when it finds nothing.
+    fn region(&self, doc: &Document) -> Result<Option<photocraft_raster::Surface>> {
+        // Transparency is an edge for the cut (#12921) on a layer's own pixels only. The composite
+        // (Sample All Layers on, or no pixels to sample) and a group (not measured) are cut as before,
+        // a transparent part of them reading as the mid-grey behind it.
+        // The measured case only: an 8-bit RGB layer whose own pixels are sampled (`sampled_target`; an
+        // adjustment, fill or group layer reads the composite or a flat area).
+        let on_layer = doc.mode == photocraft_color::ColorMode::Rgb
+            && doc.depth == photocraft_color::SampleType::U8
+            && sampled_target(doc, self.layer, self.all_layers).is_some();
+        with_quick_sampler(doc, self.layer, self.all_layers, |smp, doc| {
+            let canvas = doc.bounds();
+            // Enhance Edge reads the pixels as before.
+            let cut =
+                if on_layer { quick_select(&quick::CutSampler(smp), doc, &self.points, self.size) } else { quick_select(smp, doc, &self.points, self.size) };
+            let Some(r) = cut else { return Ok(None) };
+            let surface = matting::region_surface(&r);
+            if !self.enhance {
+                return Ok(Some(surface));
+            }
+            // Enhance Edge: snap the edge to the image, then leave the soft rim the reference measures.
+            let refined = matting::refine_surface(smp, &surface, canvas, &ENHANCE, None).map_err(|e| EngineError::Other(e.to_string()))?;
+            refined.map(|cut| enhance_rim(&cut, canvas)).transpose().map_err(|e| EngineError::Other(e.to_string()))
+        })
+    }
+
+    /// The selection of `doc` with `region` ([`Self::region`]) joined to it, and the bounds of the part of `region` that
+    /// survives the layer's transparency.
+    fn joined(&self, doc: &Document, region: &photocraft_raster::Surface) -> (Option<photocraft_raster::Surface>, Rect) {
+        let bounds = region.content_bounds();
         let empty = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
         let old = doc.selection.as_ref().unwrap_or(&empty);
         let area = old.content_bounds().union(&bounds).intersect(&doc.bounds());
-        let layer = active.filter(|_| !all_layers).and_then(|id| doc.layer(id));
+        // Only for the layer's pixels as the target: a targeted layer mask or a single channel (not
+        // measured) keeps today's result.
+        let layer = self.layer.filter(|_| self.on_pixels && !self.all_layers).and_then(|id| doc.layer(id));
         // The stroke's own part that survives the layer's transparency (#12918): a click on a
         // transparent pixel keeps nothing, so the result reports no bounds for it.
-        if let Some(layer) = layer {
-            kept = drop_transparent(layer, region.clone(), doc.bounds()).content_bounds();
-        }
-        let out = match m {
+        let kept = layer.map_or(bounds, |layer| drop_transparent(layer, region.clone(), doc.bounds()).content_bounds());
+        let out = match self.mode {
             SelectionMode::Replace => region.clone(),
-            SelectionMode::Add => photocraft_algo::selection::combine_sparse(old, &region, area, f32::max),
-            SelectionMode::Subtract => photocraft_algo::selection::combine_sparse(old, &region, area, |a, b| (a - b).max(0.0)),
-            SelectionMode::Intersect => photocraft_algo::selection::combine_surfaces(old, &region, area, f32::min),
+            SelectionMode::Add => photocraft_algo::selection::combine_sparse(old, region, area, f32::max),
+            SelectionMode::Subtract => photocraft_algo::selection::combine_sparse(old, region, area, |a, b| (a - b).max(0.0)),
+            SelectionMode::Intersect => photocraft_algo::selection::combine_surfaces(old, region, area, f32::min),
         };
         // Sample All Layers off on a pixel or type layer: the stroke also drops the layer's fully
         // transparent pixels from the selection it leaves, in every mode (#12919).
@@ -369,8 +377,45 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
             None => out,
         };
         // A full result can have no tiles: its default pixel is selected (#24861).
-        doc.selection = (photocraft_algo::selection::default_selected(&out) || !out.content_bounds().is_empty()).then_some(out);
-        Ok(doc.selection.is_some())
+        ((photocraft_algo::selection::default_selected(&out) || !out.content_bounds().is_empty()).then_some(out), kept)
+    }
+
+    /// The selection `select.quick` leaves on `doc` with this stroke; the document's own when the stroke finds nothing or
+    /// fails. It changes nothing, so the drag can show it before the release (#36144).
+    pub fn selection(&self, doc: &Document) -> Option<photocraft_raster::Surface> {
+        match self.region(doc) {
+            Ok(Some(region)) => self.joined(doc, &region).0,
+            _ => doc.selection.clone(),
+        }
+    }
+}
+
+/// Expands a selection around sampled points using image gradients, optionally enhancing edges.
+fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
+    let doc = std::sync::Arc::clone(&s.active().ok_or(EngineError::NoDocument)?.doc);
+    if let Some(why) = quick_mode_refusal(doc.mode) {
+        return Err(EngineError::Other(why.into()));
+    }
+    let stroke = QuickStroke::of(s, p).ok_or_else(|| bad("select.quick", "needs at least one point"))?;
+    let Some(region) = stroke.region(&doc)? else {
+        // A click on the pasteboard alone deselects, as one step (#12931). Subtract (not measured)
+        // and finding nothing on the canvas keep `apply`'s "change nothing".
+        let canvas = doc.bounds();
+        let off_canvas = stroke.points.iter().all(|&(x, y)| !canvas.contains(x.floor() as i32, y.floor() as i32));
+        if off_canvas && stroke.mode != SelectionMode::Subtract {
+            s.edit("Quick Selection", |doc, _| {
+                doc.selection = None;
+                Ok(())
+            })?;
+            return Ok(json!({ "selected": false, "changed": true }));
+        }
+        return apply(s, "Quick Selection", None, stroke.mode);
+    };
+    let (selection, kept) = stroke.joined(&doc, &region);
+    let selected = selection.is_some();
+    s.edit("Quick Selection", |doc, _| {
+        doc.selection = selection;
+        Ok(())
     })?;
     let bounds = (!kept.is_empty()).then(|| json!([kept.x0, kept.y0, kept.width(), kept.height()]));
     Ok(json!({"selected": selected, "changed": true, "bounds": bounds}))

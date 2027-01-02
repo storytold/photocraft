@@ -77,6 +77,7 @@ impl PhotocraftApp {
             transform_controls_ignore_press: false,
             trail: None,
             selection_brush_preview: None,
+            quick_selection_preview: None,
             remove_pending: Vec::new(),
             remove_pending_target: None,
             remove_trail: None,

@@ -38,6 +38,7 @@ pub mod perspective_crop_ui;
 pub mod perspective_ui;
 pub mod place_action_bar;
 pub mod puppet_ui;
+pub(crate) mod quick_selection_preview;
 #[cfg(test)]
 mod remove_size_field_tests;
 pub mod retouch_ui;
