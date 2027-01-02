@@ -22,6 +22,10 @@ pub(crate) use validation::{validate_params, validate_stored_params};
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
+/// A whole number from `p[k]`: halves go to the even neighbour, as the dialog's fields round them.
+fn f_round(p: &Value, k: &str, d: f64, min: f64, max: f64) -> f32 {
+    p.get(k).and_then(Value::as_f64).unwrap_or(d).round_ties_even().clamp(min, max) as f32
+}
 /// Emboss's angle within half a turn: past it, the same direction one turn away. Exactly 360 and -360 are 180, not 0,
 /// as the reference application draws them (#29756).
 /// Worked in f64: near 360 an f32 rounds a value such as 359.99999 to exactly 360.
@@ -169,9 +173,9 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             FilterParams::SurfaceBlur { radius: f(p, "radius", 5.0).clamp(1.0, 100.0), threshold: f(p, "threshold", 15.0).clamp(2.0, 255.0) }
         }
         "filter.sharpen.unsharpMask" => FilterParams::UnsharpMask {
-            amount: f(p, "amount", 50.0).clamp(1.0, 500.0),
+            amount: f_round(p, "amount", 50.0, 1.0, 500.0),
             radius: f(p, "radius", 1.0).clamp(0.1, 1000.0),
-            threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0),
+            threshold: f_round(p, "threshold", 0.0, 0.0, 255.0),
         },
         "filter.sharpen.smartSharpen" => FilterParams::SmartSharpen {
             amount: f(p, "amount", 100.0).clamp(0.0, 500.0),
@@ -699,17 +703,25 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
 }
 
 /// Filters whose scripted values may pass the dialog's range: what is stored (a smart filter's
-/// or a filter layer's settings) is limited to the range the renderer uses, so it reports what ran.
+/// or a filter layer's settings) is limited to the range the renderer uses, and holds the whole
+/// numbers it runs (Unsharp Mask's Amount and Threshold), so it reports what ran.
 const STORED_AT_LIMITS: &[&str] = &["filter.sharpen.unsharpMask", "filter.noise.dustAndScratches"];
 
 /// Limit the numbers of `params` for filter `id` to its schema's ranges, as [`params_for`] does when
-/// it renders. Other filters, non-numbers and in-range values stay as given.
+/// it renders. Unsharp Mask's Amount and Threshold are stored as the whole numbers that run
+/// (halves to even, as [`f_round`]). Other filters, non-numbers and in-range values stay as given.
 pub(crate) fn clamp_to_limits(id: &str, params: &mut serde_json::Map<String, Value>) {
     if !STORED_AT_LIMITS.contains(&id) {
         return;
     }
     let Some(schema) = crate::commands::find(id).and_then(crate::param_schema::of) else { return };
     for (key, value) in params.iter_mut() {
+        if id == "filter.sharpen.unsharpMask"
+            && matches!(key.as_str(), "amount" | "threshold")
+            && let Some(n) = value.as_f64()
+        {
+            *value = json!(n.round_ties_even());
+        }
         if let Some((min, max)) = schema.param(key).and_then(|param| param.range())
             && let Some(n) = value.as_f64()
             && !(min..=max).contains(&n)
