@@ -28,8 +28,18 @@ pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option
 
 /// Keep import warnings and the applied color policy when only profile questions are suppressed.
 pub(crate) fn batch_open_notice(s: &mut Session, name: &str, warnings: &[String], color: &Value) {
+    batch_open_notice_with_older_version(s, name, warnings, color, None);
+}
+
+/// [`batch_open_notice`], also tagging a sidecar's older `ProcessVersion` so Batch's UI can
+/// surface it separately from routine opening diagnostics even when input and output paths differ.
+fn batch_open_notice_with_older_version(s: &mut Session, name: &str, warnings: &[String], color: &Value, older_process_version: Option<&(String, String)>) {
     if let Some(notices) = &mut s.batch_open_notices {
-        notices.push(json!({"file":name,"warnings":warnings,"color":color}));
+        let mut entry = json!({"file": name, "warnings": warnings, "color": color});
+        if let Some((file, version)) = older_process_version {
+            entry["olderProcessVersion"] = json!({"file": file, "version": version});
+        }
+        notices.push(entry);
     }
 }
 
@@ -287,14 +297,14 @@ pub fn open_bytes_as_with_options(
         opts.camera_matching = None;
     }
     let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
-    let (r, raw_settings) = if let Some((imported, settings)) = raw {
-        (imported, Some(settings))
+    let (r, raw_settings, older_process_version) = if let Some((imported, settings, older)) = raw {
+        (imported, Some(settings), older)
     } else {
         let r = photocraft_io::import_with_options_as(&decode_name, bytes, as_ext, &opts).map_err(|e| match as_ext {
             Some(ext) => crate::error::io_open_as_error(&file_name(name), ext, e),
             None => crate::error::io_open_error(&decode_name, e),
         })?;
-        (r, None)
+        (r, None, None)
     };
     if (s.batch_open.is_some() || s.batch_open_notices.is_some()) && r.preview_only {
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
@@ -330,7 +340,7 @@ pub fn open_bytes_as_with_options(
     {
         warnings.push(notice.into());
     }
-    batch_open_notice(s, notice_path.as_deref().unwrap_or(name), &warnings, &color);
+    batch_open_notice_with_older_version(s, notice_path.as_deref().unwrap_or(name), &warnings, &color, older_process_version.as_ref());
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
     Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }

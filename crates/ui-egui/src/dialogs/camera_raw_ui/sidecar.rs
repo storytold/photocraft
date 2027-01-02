@@ -186,10 +186,79 @@ pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     })
 }
 
+/// Status/notice note when a settings file names an older `ProcessVersion`.
+pub(crate) fn older_process_version_note(version: &str) -> String {
+    crate::i18n::fmt(tl!("made for an older version ({version}) and may look different"), &[("version", version)])
+}
+
+/// Posts the warning notice for an older `ProcessVersion` settings file and returns its title.
+pub(super) fn post_older_process_version_warning(app: &mut PhotocraftApp, file: &str, version: &str) -> String {
+    let note = older_process_version_note(version);
+    let title = crate::i18n::fmt(tl!("{file}: {note}"), &[("file", file), ("note", &note)]);
+    crate::notices::post(app, title.clone(), Vec::new(), craft::theme::variant::Tone::Warn, None);
+    title
+}
+
+/// The notice text for the `(file, version)` pairs in `entries`: the one warning itself for a
+/// single pair, else a count with one line per pair.
+fn older_process_version_notice(entries: &[(String, String)]) -> Option<(String, Vec<String>)> {
+    match entries {
+        [] => None,
+        [(file, version)] => {
+            let note = older_process_version_note(version);
+            Some((crate::i18n::fmt(tl!("{file}: {note}"), &[("file", file), ("note", &note)]), Vec::new()))
+        }
+        many => {
+            let title = crate::i18n::trn(
+                crate::i18n::current(),
+                many.len() as u64,
+                "{n} RAW settings file uses an older version",
+                "{n} RAW settings files use an older version",
+            );
+            let lines = many
+                .iter()
+                .map(|(file, version)| {
+                    let note = older_process_version_note(version);
+                    crate::i18n::fmt(tl!("{file}: {note}"), &[("file", file), ("note", &note)])
+                })
+                .collect();
+            Some((title, lines))
+        }
+    }
+}
+
+/// Posts one warning notice for every `(file, version)` pair in `entries` so opening more than
+/// three affected filmstrip entries in one pass never drops warnings at the toast queue's limit.
+pub(super) fn post_older_process_version_warnings(app: &mut PhotocraftApp, entries: &[(String, String)]) {
+    if let Some((title, lines)) = older_process_version_notice(entries) {
+        crate::notices::post(app, title, lines, craft::theme::variant::Tone::Warn, None);
+    }
+}
+
+/// Posts the warning for one RAW that opened without a dialog. Warnings posted before the notice
+/// outbox is next handed to the toast queue (for example by several opens that finish in one
+/// pass) join one notice, so the queue's card limit never drops one of them.
+pub(super) fn post_batched_older_process_version_warning(app: &mut PhotocraftApp, file: &str, version: &str) {
+    let mut entries = match app.ui.older_version_batch.take() {
+        Some((id, entries)) if app.ui.notices.iter().any(|n| n.id == id) => {
+            app.ui.notices.retain(|n| n.id != id);
+            entries
+        }
+        _ => Vec::new(),
+    };
+    entries.push((file.to_string(), version.to_string()));
+    let Some((title, lines)) = older_process_version_notice(&entries) else { return };
+    let id = crate::notices::post(app, title, lines, craft::theme::variant::Tone::Warn, None);
+    app.ui.older_version_batch = Some((id, entries));
+}
+
 /// Load Settings…: applies a Camera Raw `.xmp` settings file's supported settings over the
 /// dialog's; the status bar names how many were not supported.
 pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     settings(app).ok_or(tl!("RAW Develop isn't open"))?;
+    if let Some(session) = app.raw.as_mut() {
+        session.last_settings_load = None;
+    }
     app.pick_file_bytes_filtered(&["xmp"], |app, name, bytes| {
         let file = crate::file_open::display_name(&name);
         let original = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?.original.clone();
@@ -212,7 +281,20 @@ pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
             let template = "Loaded RAW Develop settings from {file} ({n} not supported)";
             crate::i18n::fmt(tl!(template), &[("file", &file), ("n", &report.ignored.len().to_string())])
         };
-        Ok(json!({"applied": report.applied, "ignored": report.ignored}))
+        let mut result = json!({"applied": report.applied, "ignored": report.ignored});
+        if let Some(version) = &report.older_process_version {
+            let note = older_process_version_note(version);
+            app.ui.status = format!("{}; {note}", app.ui.status);
+            let title = post_older_process_version_warning(app, &file, version);
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("olderProcessVersion".into(), Value::String(version.clone()));
+                obj.insert("warning".into(), Value::String(title));
+            }
+        }
+        if let Some(session) = app.raw.as_mut() {
+            session.last_settings_load = Some(result.clone());
+        }
+        Ok(result)
     })
 }
 

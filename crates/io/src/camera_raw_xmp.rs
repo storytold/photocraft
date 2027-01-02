@@ -131,7 +131,6 @@ const STYLES: &[(&str, VignetteStyle)] = &[("1", VignetteStyle::HighlightPriorit
 /// Bookkeeping fields Camera Raw writes that carry no setting.
 const METADATA: &[&str] = &[
     "Version",
-    "ProcessVersion",
     "HasSettings",
     "AlreadyApplied",
     "WhiteBalance",
@@ -172,6 +171,10 @@ pub struct LoadReport {
     pub crop: Option<Crop>,
     /// The photo's rating and colour label a sidecar carries beside the settings.
     pub marks: Marks,
+    /// The file's `ProcessVersion` when it is older than the current version (`15.4`, process
+    /// version 6): the supported settings still load, and the caller tells the user the picture
+    /// may look different.
+    pub older_process_version: Option<String>,
 }
 
 /// A photo's star rating (`xmp:Rating`) and colour label (`xmp:Label`), which a raw file's
@@ -244,6 +247,52 @@ fn drop_idle_parts(report: &mut LoadReport, settings: &Settings, params: &Camera
     });
 }
 
+/// The current Camera Raw process version (process version 6, stored as `15.4`).
+const CURRENT_PROCESS_VERSION: (u32, u32) = (15, 4);
+
+/// Maximum byte length of a trimmed `crs:ProcessVersion` value accepted for parsing and display.
+const MAX_PROCESS_VERSION_LEN: usize = 32;
+
+/// Parses `crs:ProcessVersion` (`"5.0"`, `"6.7"`, `"11.0"`, `"15.4"`, …) into `(major, minor)`.
+///
+/// Kept pure and separate from [`CURRENT_PROCESS_VERSION`] so it can be moved into `craft-crs` in
+/// a dedicated `craft-libs` PR and pin-bump PR.
+fn parse_process_version(value: &str) -> Option<(u32, u32)> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_PROCESS_VERSION_LEN {
+        return None;
+    }
+    let mut parts = trimmed.split('.');
+    let major_str = parts.next()?;
+    if major_str.is_empty() || !major_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let major: u32 = major_str.parse().ok()?;
+    let minor = match parts.next() {
+        None => 0,
+        Some(minor_str) => {
+            if minor_str.is_empty() || !minor_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            minor_str.parse().ok()?
+        }
+    };
+    if let Some(patch_str) = parts.next()
+        && (patch_str.is_empty() || !patch_str.bytes().all(|b| b.is_ascii_digit()) || parts.next().is_some())
+    {
+        return None;
+    }
+    Some((major, minor))
+}
+
+/// Returns the version text when `value` names a process version older than
+/// [`CURRENT_PROCESS_VERSION`]; `None` for the current version, newer versions, or an unreadable
+/// value.
+fn older_process_version(value: &str) -> Option<String> {
+    let version = parse_process_version(value)?;
+    (version < CURRENT_PROCESS_VERSION).then(|| value.trim().to_string())
+}
+
 fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value: &str) {
     if name == "HasCrop" || CROP_KEYS.contains(&name) {
         return;
@@ -264,6 +313,8 @@ fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value
             }
             None => report.ignored.push(name.to_string()),
         }
+    } else if name == "ProcessVersion" {
+        report.older_process_version = older_process_version(value);
     } else if !METADATA.contains(&name) && !neutral(name, value) {
         report.ignored.push(name.to_string());
     }
@@ -291,7 +342,7 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
             match val {
                 Value::Text(t) => apply_text(&mut next, &mut report, name, t),
                 Value::Seq(_) | Value::Structured(_) => {
-                    if !METADATA.contains(&name.as_str()) {
+                    if name != "ProcessVersion" && !METADATA.contains(&name.as_str()) {
                         report.ignored.push(name.clone());
                     }
                 }
@@ -445,6 +496,10 @@ mod camera_raw_xmp_neutral_tests;
 mod camera_raw_refine_saturation_tests;
 
 #[cfg(test)]
+#[path = "camera_raw_process_version_tests.rs"]
+mod camera_raw_process_version_tests;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
@@ -560,7 +615,7 @@ mod tests {
             <crs:Clarity2012>abc</crs:Clarity2012></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let r = load(&mut p, xmp).unwrap();
         assert_eq!((p.exposure, p.contrast, p.clarity), (-5.0, 40.0, 0.0));
-        assert_eq!(r, LoadReport { applied: 1, ignored: vec!["Clarity2012".into()], crop: None, marks: Marks::default() });
+        assert_eq!(r, LoadReport { applied: 1, ignored: vec!["Clarity2012".into()], crop: None, marks: Marks::default(), older_process_version: None });
     }
 
     #[test]

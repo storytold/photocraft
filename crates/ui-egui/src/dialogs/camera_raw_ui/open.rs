@@ -54,6 +54,11 @@ pub struct RawOpen {
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
     pub(super) original_from_sidecar: bool,
+    /// Older `ProcessVersion` reported by the sidecar (`(file_name, version)`), so a never-shown
+    /// filmstrip entry still warns when opened.
+    pub(super) older_process_version: Option<(String, String)>,
+    /// Whether the older `ProcessVersion` warning notice has already been posted for this raw.
+    pub(super) older_process_version_warned: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -75,6 +80,85 @@ pub(crate) fn holds_open_raw(app: &PhotocraftApp, document: photocraft_doc::DocI
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
     warnings.iter().filter(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE)).cloned().collect()
+}
+
+/// Marks `raw` and any matching filmstrip entry as warned for an older `ProcessVersion` and
+/// returns `(file, version)` the first time, or `None` if already warned or ignored.
+pub(super) fn take_older_process_version_once(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Option<(String, String)> {
+    if raw.older_process_version_warned || app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        return None;
+    }
+    let warning = raw.older_process_version.clone()?;
+    raw.older_process_version_warned = true;
+    if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == raw.document) {
+        held.raw.older_process_version = raw.older_process_version.clone();
+        held.raw.older_process_version_warned = true;
+    }
+    Some(warning)
+}
+
+/// Posts the older `ProcessVersion` warning for `raw` if it has not been reported yet, and marks
+/// both `raw` and any matching filmstrip entry as warned.
+pub(super) fn warn_older_process_version_once(app: &mut PhotocraftApp, raw: &mut RawOpen) {
+    if let Some((file, version)) = take_older_process_version_once(app, raw) {
+        super::sidecar::post_batched_older_process_version_warning(app, &file, &version);
+    }
+}
+
+/// Status text for a successful open of `raw`, including the translated older-version note when
+/// its sidecar named an older `ProcessVersion`.
+fn opened_status_with_older_version(raw: &RawOpen) -> String {
+    let base = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &raw.name)]);
+    match &raw.older_process_version {
+        Some((_, version)) => {
+            let note = super::sidecar::older_process_version_note(version);
+            format!("{base}; {note}")
+        }
+        None => base,
+    }
+}
+
+/// Whether `warnings` hold an import warning beyond the routine notes saying how the raw was
+/// developed (with the default settings, or again in RAW Develop): those alone keep the neutral
+/// "Opened" status.
+fn has_actionable_import_warnings(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE) && !w.contains(photocraft_io::raw::TUNED_DEVELOPED_NOTE))
+}
+
+/// Updates the status bar after an immediate or redeveloped RAW open finishes, preserving any
+/// error reported during `finish_open_raw` / `commit_open_raw` and appending the older-version
+/// note to the import warnings' status (keeping its warning tone) when `has_import_warnings`.
+/// When a background filter step cleared `app.ui.status`, `saved_warning_status` restores the
+/// import-warning text and warning tone before appending the note. The caller leaves the status
+/// alone when another command has set it meanwhile.
+fn apply_opened_older_version_status(
+    app: &mut PhotocraftApp,
+    raw: &RawOpen,
+    has_import_warnings: bool,
+    saved_warning_status: Option<&str>,
+    notices_before: usize,
+) {
+    let reported_error = app.ui.notices.get(notices_before..).is_some_and(|slice| slice.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad));
+    if reported_error {
+        return;
+    }
+    if has_import_warnings {
+        if let Some(status) = saved_warning_status.filter(|s| !s.is_empty()) {
+            app.ui.status = status.to_string();
+            app.ui.status_error = true;
+        }
+        if let Some((_, version)) = &raw.older_process_version {
+            let note = super::sidecar::older_process_version_note(version);
+            if app.ui.status.is_empty() {
+                app.ui.status = opened_status_with_older_version(raw);
+            } else {
+                app.ui.status = format!("{}; {note}", app.ui.status);
+            }
+        }
+        return;
+    }
+    app.ui.status = opened_status_with_older_version(raw);
+    app.ui.status_error = false;
 }
 
 /// Queues the open-time dialog for the document whose import completed, independent of the
@@ -103,7 +187,9 @@ pub fn queue_open_dialog_with_file(
     }
     // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
     // sidecar's rating and label.
-    let report = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, _)| report).unwrap_or_default();
+    let (report, sidecar_file) =
+        path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, file)| (report, Some(file))).unwrap_or_default();
+    let older_process_version = sidecar_file.zip(report.older_process_version);
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -120,6 +206,8 @@ pub fn queue_open_dialog_with_file(
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
+        older_process_version,
+        older_process_version_warned: false,
     };
     let mut held = super::filmstrip::HeldRaw::new(app, raw);
     held.file = file.filter(|_| path.is_some());
@@ -155,6 +243,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         raw.crop = None;
         raw.marks = Default::default();
         raw.read_marks = Default::default();
+        raw.older_process_version = None;
     }
     let kept = kept.map(|kept| super::filmstrip::resume_settings(app, &mut raw, kept)).transpose()?;
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
@@ -165,6 +254,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         held.raw.curve = raw.curve.clone();
     }
     if let Some((params, original)) = kept {
+        warn_older_process_version_once(app, &mut raw);
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
@@ -178,6 +268,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             raw.read_marks = report.marks.clone();
         }
         raw.original_from_sidecar = true;
+        raw.older_process_version = report.older_process_version.as_ref().map(|version| (file.clone(), version.clone()));
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
         } else {
@@ -187,8 +278,14 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             )
         };
         app.ui.status_error = false;
+        if let Some(version) = &report.older_process_version {
+            let note = super::sidecar::older_process_version_note(version);
+            app.ui.status = format!("{}; {note}", app.ui.status);
+            warn_older_process_version_once(app, &mut raw);
+        }
         (loaded, false)
     } else {
+        raw.older_process_version = None;
         default_adjustments(app, raw.document, &raw.name)
     };
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
@@ -271,7 +368,7 @@ pub struct Redevelop {
     raw: RawOpen,
     /// The job is the final Camera Raw step (`filter.cameraRaw`), not the re-develop: when it
     /// lands the Camera Raw Defaults' conversions follow and the document is marked unmodified.
-    filter_step: bool,
+    pub(super) filter_step: bool,
     /// The Camera Raw Defaults the open started with, for the conversions after the filter step.
     defaults: photocraft_engine::prefs::RawDefaults,
     /// The dialog's Open started this, from these settings: if the re-develop fails, the raw goes
@@ -282,6 +379,12 @@ pub struct Redevelop {
     remember: bool,
     /// Fire Open Document only after the last worker has released its edit lock.
     notify_open: bool,
+    /// For the filter step: the open's import reported a warning beyond the routine notes, so the
+    /// older-version status keeps its warning tone when the step lands, as it does without a step.
+    has_import_warnings: bool,
+    /// For the filter step: the import-warning status bar text captured before starting the
+    /// background filter job clears `app.ui.status`, restored when the step lands.
+    import_warning_status: Option<String>,
 }
 
 /// Open: re-develop for raw-stage settings, apply the rest, keep the document unmodified.
@@ -369,6 +472,8 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 back_to_filmstrip: None,
                 remember: false,
                 notify_open: false,
+                has_import_warnings: false,
+                import_warning_status: None,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -453,6 +558,8 @@ pub(super) fn finish_redevelop(
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
     crate::notices::io_warnings(app, &format!("Opened {}", raw.name), &without_develop_note(&warnings));
+    let has_import_warnings = has_actionable_import_warnings(&warnings);
+    let import_warning_status = has_import_warnings.then(|| app.ui.status.clone()).filter(|s| !s.is_empty());
     let mut rest = params.clone();
     rest.exposure = 0.0;
     rest.shadows = 0.0;
@@ -466,7 +573,24 @@ pub(super) fn finish_redevelop(
     }
     let mut developed = raw.clone();
     developed.document = replacement;
-    finish_open_raw(app, index, rest, Some(true), &developed, defaults)
+    let res = finish_open_raw(app, index, rest, Some(true), &developed, defaults)?;
+    note_filter_step_import_warnings(app, &res, has_import_warnings, import_warning_status);
+    Ok(res)
+}
+
+/// Records on the pending filter step in `result` (a [`finish_open_raw`] reply) that the open's
+/// import had warnings (and its warning status bar text before starting the background filter job
+/// cleared it), for the status when the step lands. Nothing happens without a pending step.
+fn note_filter_step_import_warnings(app: &mut PhotocraftApp, result: &Value, has_import_warnings: bool, import_warning_status: Option<String>) {
+    let filter = result.get("filter");
+    if filter.and_then(|f| f.get("pending")).and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(job) = filter.and_then(|f| f.get("job")).and_then(Value::as_u64) else { return };
+    if let Some(step) = app.raw_redevelop.iter_mut().find(|r| r.filter_step && r.job.0 == job) {
+        step.has_import_warnings = has_import_warnings;
+        step.import_warning_status = import_warning_status;
+    }
 }
 
 /// The other settings as one Camera Raw step on document `index`, then the Camera Raw Defaults'
@@ -510,6 +634,8 @@ fn finish_open_raw(
                 back_to_filmstrip: None,
                 remember: false,
                 notify_open: false,
+                has_import_warnings: false,
+                import_warning_status: None,
             });
             result["filter"] = r;
             mark_unmodified(app, index);
@@ -558,12 +684,19 @@ pub fn opened_without_dialog(
         read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
+        older_process_version: None,
+        older_process_version_warned: false,
     };
-    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
+    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, file)| {
         raw.crop = report.crop;
         raw.read_marks = report.marks.clone();
         raw.marks = report.marks;
         raw.original_from_sidecar = true;
+        if let Some(version) = &report.older_process_version {
+            raw.older_process_version = Some((file.clone(), version.clone()));
+            super::sidecar::post_batched_older_process_version_warning(app, &file, version);
+            raw.older_process_version_warned = true;
+        }
         loaded
     });
     let (mut params, auto_tone) = sidecar.as_ref().map_or_else(|| default_adjustments(app, document, name), |settings| (settings.clone(), false));
@@ -572,15 +705,28 @@ pub fn opened_without_dialog(
     if auto_tone && let Some(px) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).and_then(|l| l.surface()).map(|s| sample_pixels(s, 512)) {
         photocraft_algo::camera_raw::auto_tone(&px, &mut params);
     }
+    let has_import_warnings = has_actionable_import_warnings(warnings);
+    let import_warning_status = has_import_warnings.then(|| app.ui.status.clone()).filter(|s| !s.is_empty());
+    let notices_before = app.ui.notices.len();
     let r = if params.is_identity() && raw.crop.is_none() {
         let defaults = app.session.prefs().raw_defaults.clone();
         finish_open_raw(app, index, params, None, &raw, &defaults)
     } else {
         commit_open_raw(app, &params, &raw, (!auto_tone).then_some(&params))
     };
-    if let Err(e) = r {
-        app.ui.status = e;
-        app.ui.status_error = true;
+    match r {
+        Ok(ref v) => {
+            note_filter_step_import_warnings(app, v, has_import_warnings, import_warning_status);
+            let pending = v.get("pending").and_then(Value::as_bool) == Some(true)
+                || v.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
+            if !pending && raw.older_process_version.is_some() {
+                apply_opened_older_version_status(app, &raw, has_import_warnings, None, notices_before);
+            }
+        }
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -652,6 +798,10 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     if pending.filter_step {
         // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
         // the document still opens in the workflow's colour space and depth.
+        let notices_before = app.ui.notices.len();
+        // Starting the background step emptied the status bar: anything in it now is another
+        // command's message, which the older-version note must not replace or join.
+        let status_untouched = app.ui.status.is_empty();
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
             let used = app.session.use_order();
@@ -670,20 +820,38 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         if let Some(document) = notify {
             document_ready(app, document);
         }
+        if let photocraft_engine::jobs::JobOutcome::Done(ref result) = e.outcome
+            && pending.raw.older_process_version.is_some()
+        {
+            // A conversion error's notice (after `notices_before`) keeps its error status.
+            if status_untouched {
+                apply_opened_older_version_status(app, &pending.raw, pending.has_import_warnings, pending.import_warning_status.as_deref(), notices_before);
+            }
+            app.tell_side_results(&e.command, result);
+            return true;
+        }
         // The usual filter reporting still applies.
         return false;
     }
     match &e.outcome {
-        photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
-            Ok(_) => {
-                if pending.remember {
-                    craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+        photocraft_engine::jobs::JobOutcome::Done(v) => {
+            let notices_before = app.ui.notices.len();
+            let imported: Vec<String> =
+                v.get("warnings").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect());
+            let has_import_warnings = has_actionable_import_warnings(&imported);
+            match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
+                Ok(ref res) => {
+                    if pending.remember {
+                        craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+                    }
+                    let filter_pending = res.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
+                    if !filter_pending {
+                        apply_opened_older_version_status(app, &pending.raw, has_import_warnings, None, notices_before);
+                    }
                 }
-                app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
-                app.ui.status_error = false;
+                Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
-        },
+        }
         photocraft_engine::jobs::JobOutcome::Failed(err) => {
             // The document stays open, developed with the defaults; from the dialog, it goes back
             // to the filmstrip with its settings, which may have no sidecar to keep them.

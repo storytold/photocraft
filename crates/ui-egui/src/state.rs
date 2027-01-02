@@ -833,6 +833,10 @@ pub struct UiState {
     /// not yet in the window's toast queue, newest last.
     #[serde(default)]
     pub notices: Vec<crate::notices::Notice>,
+    /// The notice (by id) in [`UiState::notices`] that lists the RAWs opened without a dialog
+    /// whose sidecar names an older process version, and the `(file, version)` pairs it lists.
+    #[serde(skip)]
+    pub older_version_batch: Option<(u64, Vec<(String, String)>)>,
     /// Non-modal release-check window; readable and controllable through `ui.inspect`/`ui.set`.
     #[serde(default)]
     pub updates_open: bool,
@@ -1028,6 +1032,7 @@ impl Default for UiState {
             status: String::new(),
             status_error: false,
             notices: Vec::new(),
+            older_version_batch: None,
             updates_open: false,
             gpu_fallback_notice: None,
             slow_refresh_noticed: Vec::new(),

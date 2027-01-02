@@ -13,7 +13,10 @@
 //! Control channel: `ui.menu.invoke {"id":"filter.cameraRaw","params":{"ui":{"set":{…},
 //! "commit":true | "cancel":true}}}`; the reply describes the dialog ([`describe`]). `{"ui":{"saveSettings":true}}`
 //! and `{"ui":{"loadSettings":true}}` run Save Settings… / Load Settings… (Camera Raw `.xmp` settings files, see
-//! [`photocraft_io::camera_raw_xmp`]) through the file dialog. The settings menu's fields (`syncSettings`,
+//! [`photocraft_io::camera_raw_xmp`]) through the file dialog, which answers at once: the pick's outcome (`applied`,
+//! `ignored`, and `olderProcessVersion` with `warning` for a file made for an older process version) is the reply's
+//! `loadedSettings` once the pick completes, `null` before that, after a cancelled or failed pick, and in a new
+//! session. The settings menu's fields (`syncSettings`,
 //! `copySettings`, `pasteSettings`, `resetToOpen`, `resetToDefault`, `applyPrevious`) go in `set`; Open and Done keep
 //! the shown raw's settings for Apply Previous Settings. Save Images (`saveImages`, `saveOptions`, `saveImagesSave`,
 //! `saveAsJpeg`, …) saves the selected raws through [`save_images`], the engine's `file.rawSaveImages` writer, as a
@@ -73,6 +76,7 @@ pub use save_images::on_save_event;
 pub fn on_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
     on_redevelop_event(app, e) || on_save_event(app, e)
 }
+pub(crate) use sidecar::older_process_version_note;
 pub use sidecar::sidecar_path;
 
 const PROXY_SIDE: usize = 900;
@@ -765,6 +769,9 @@ pub(crate) struct RawSession {
     pub(crate) original: CameraRaw,
     /// The develop the workspace reads.
     pub(crate) source: Arc<PcRawSource>,
+    /// Result of the most recent completed Load Settings… pick in this session, exposed to
+    /// automation via [`describe`].
+    pub(crate) last_settings_load: Option<Value>,
     /// The GPU develop, when the app may use one; the tests read it to check the pass.
     #[cfg(test)]
     pub(crate) gpu: Option<CameraRawGpu>,
@@ -869,6 +876,7 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
         "detailError": detail.error,
         "scope": scope,
         "hasScopeSelection": source.selection.is_some(),
+        "loadedSettings": session.last_settings_load,
     });
     drop(detail);
     // The vectorscope's counts for the Before/region pair; the workspace's own fields carry the pointer readout and the samplers' readouts.
