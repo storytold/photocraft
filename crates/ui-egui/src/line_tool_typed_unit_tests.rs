@@ -89,6 +89,11 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-3
 }
 
+/// Whether a range alert titled `title` is open.
+fn alert_titled(h: &Bar, title: &str) -> bool {
+    h.query_all_by_role(Role::AlertDialog).chain(h.query_all_by_role(Role::Dialog)).any(|n| n.accesskit_node().label().as_deref() == Some(title))
+}
+
 #[test]
 fn the_weight_keeps_a_typed_unit_and_reads_the_next_bare_number_in_it() {
     let mut h = bar(72, false);
@@ -101,6 +106,28 @@ fn the_weight_keeps_a_typed_unit_and_reads_the_next_bare_number_in_it() {
     assert_eq!(shown(&h, "Weight"), "2.5 cm");
     assert!(near(weight(&h), 70.8661), "2.5 cm at 72 ppi: {}", weight(&h));
     assert_eq!(shown(&h, "Stroke width"), format!("{} px", h.state().ui.tool_options.stroke_width), "the stroke width keeps its own unit");
+
+    // Past its range it takes the end, and its alert is titled "Weight", also while it shows centimetres.
+    type_into(&mut h, "Weight", "100");
+    assert_eq!(h.state().ui.tool_options.line_weight, 1000.0, "100 cm is held to 1000 px");
+    assert!(alert_titled(&h, "Weight"), "the range alert is titled Weight");
+}
+
+#[test]
+fn a_radius_past_its_range_in_another_unit_is_named_radius_and_w_and_h_stay_at_0_px_with_no_line() {
+    let mut h = bar(72, false);
+    let before = steps(&h);
+    for label in ["W", "H"] {
+        type_into(&mut h, label, "1 in");
+        assert_eq!(shown(&h, label), "0 px");
+    }
+    assert_eq!(steps(&h), before, "nothing to resize");
+
+    h.state_mut().ui.tool = Tool::Rectangle;
+    h.state_mut().ui.tool_options.shape_radius_unit = UnitKind::Centimetres;
+    h.run_steps(4);
+    type_into(&mut h, "Radius", "900000");
+    assert!(alert_titled(&h, "Radius"), "the range alert is titled Radius");
 }
 
 #[test]
@@ -125,6 +152,36 @@ fn w_and_h_take_a_typed_unit_each_for_itself() {
     type_into(&mut h, "W", "100 px");
     assert!(near(line_size(&h).0, 100.0), "100 px: {}", line_size(&h).0);
     assert_eq!(shown(&h, "W"), "100 px");
+
+    // A length outside the bar's units menus converts, and the field keeps the unit it had.
+    type_into(&mut h, "W", "1 ft");
+    assert!(near(line_size(&h).0, 864.0), "1 ft at 72 ppi: {}", line_size(&h).0);
+    assert_eq!(shown(&h, "W"), "864 px");
+}
+
+#[test]
+fn w_shows_a_kept_unit_for_an_active_line_only_and_enter_over_a_rounded_length_leaves_the_line() {
+    let mut h = bar(72, true);
+    super::LineField::W.keep(&h.ctx.clone(), UnitKind::Inches);
+    h.run_steps(2);
+    // 200 px show as a rounded number of inches.
+    let inches = shown(&h, "W");
+    assert!(inches.ends_with(" in"), "{inches}");
+    let before = (line_size(&h), steps(&h));
+    field(&h, "W").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!((line_size(&h), steps(&h)), before, "no resize");
+
+    let st = h.state().session.active().unwrap();
+    let (background, line) = (st.doc.layers.iter().next().unwrap().id.0, st.active_layer.unwrap().0);
+    assert_ne!(background, line, "the line is a layer of its own");
+    for (layer, want) in [(background, "0 px"), (line, inches.as_str())] {
+        h.state_mut().run("layer.select", json!({"layer": layer})).unwrap();
+        h.run_steps(3);
+        assert_eq!(shown(&h, "W"), want);
+    }
 }
 
 #[test]
@@ -133,15 +190,6 @@ fn w_converts_at_the_document_s_resolution() {
     type_into(&mut h, "W", "1 in");
     assert!(near(line_size(&h).0, 300.0), "1 in at 300 ppi: {}", line_size(&h).0);
     assert_eq!(shown(&h, "W"), "1 in");
-}
-
-/// A length outside the bar's units menus converts, and the field keeps the unit it had.
-#[test]
-fn feet_convert_but_the_field_stays_in_its_unit() {
-    let mut h = bar(72, true);
-    type_into(&mut h, "W", "1 ft");
-    assert!(near(line_size(&h).0, 864.0), "1 ft at 72 ppi: {}", line_size(&h).0);
-    assert_eq!(shown(&h, "W"), "864 px");
 }
 
 /// An arrowhead line refuses a size under its minimum: neither the line nor the field's unit changes.
@@ -153,72 +201,4 @@ fn a_refused_size_keeps_the_field_s_unit() {
     assert!(h.state().ui.status_error, "the size is refused");
     assert_eq!(line_size(&h), before);
     assert!(shown(&h, "W").ends_with(" px"), "{}", shown(&h, "W"));
-}
-
-/// 200 px show as a rounded number of inches; Enter over it unchanged is no resize.
-#[test]
-fn enter_on_an_unchanged_rounded_length_leaves_the_line() {
-    let mut h = bar(72, true);
-    super::LineField::W.keep(&h.ctx.clone(), UnitKind::Inches);
-    h.run_steps(2);
-    assert!(shown(&h, "W").ends_with(" in"), "{}", shown(&h, "W"));
-    let before = (line_size(&h), steps(&h));
-    field(&h, "W").click();
-    h.run_steps(2);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert_eq!((line_size(&h), steps(&h)), before);
-}
-
-#[test]
-fn w_and_h_stay_at_0_px_with_no_line() {
-    let mut h = bar(72, false);
-    let before = steps(&h);
-    for label in ["W", "H"] {
-        type_into(&mut h, label, "1 in");
-        assert_eq!(shown(&h, label), "0 px");
-    }
-    assert_eq!(steps(&h), before, "nothing to resize");
-}
-
-/// With another layer active W reads 0 px, and an active line shows the field's unit again.
-#[test]
-fn w_reads_0_px_again_once_the_line_is_not_active() {
-    let mut h = bar(72, true);
-    let st = h.state().session.active().unwrap();
-    let (background, line) = (st.doc.layers.iter().next().unwrap().id.0, st.active_layer.unwrap().0);
-    assert_ne!(background, line, "the line is a layer of its own");
-    type_into(&mut h, "W", "1 in");
-    h.state_mut().run("layer.select", json!({"layer": background})).unwrap();
-    h.run_steps(4);
-    assert_eq!(shown(&h, "W"), "0 px");
-    h.state_mut().run("layer.select", json!({"layer": line})).unwrap();
-    h.run_steps(4);
-    assert_eq!(shown(&h, "W"), "1 in");
-}
-
-/// Whether a range alert titled `title` is open.
-fn alert_titled(h: &Bar, title: &str) -> bool {
-    h.query_all_by_role(Role::AlertDialog).chain(h.query_all_by_role(Role::Dialog)).any(|n| n.accesskit_node().label().as_deref() == Some(title))
-}
-
-/// Past its range the Weight takes the end and its alert is titled "Weight", also while it shows centimetres.
-#[test]
-fn a_weight_past_its_range_in_another_unit_is_still_named_weight() {
-    let mut h = bar(72, false);
-    type_into(&mut h, "Weight", "1 cm");
-    type_into(&mut h, "Weight", "100");
-    assert_eq!(h.state().ui.tool_options.line_weight, 1000.0, "100 cm is held to 1000 px");
-    assert!(alert_titled(&h, "Weight"), "the range alert is titled Weight");
-}
-
-#[test]
-fn a_radius_past_its_range_in_another_unit_is_still_named_radius() {
-    let mut h = bar(72, false);
-    h.state_mut().ui.tool = Tool::Rectangle;
-    h.run_steps(2);
-    h.state_mut().ui.tool_options.shape_radius_unit = UnitKind::Centimetres;
-    h.run_steps(4);
-    type_into(&mut h, "Radius", "900000");
-    assert!(alert_titled(&h, "Radius"), "the range alert is titled Radius");
 }
