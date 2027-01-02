@@ -34,6 +34,7 @@ fn edit(app: &mut PhotocraftApp) {
     let ctx = testing::ctx(app);
     crate::type_tool::edit_active(app, &ctx).unwrap();
     testing::shown(app);
+    assert!(ctx.memory(|m| m.focused()).is_some(), "the editor has the keyboard");
 }
 
 fn shape(app: &PhotocraftApp) -> TextShape {

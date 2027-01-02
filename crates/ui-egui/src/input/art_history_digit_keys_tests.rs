@@ -1,5 +1,5 @@
 //! #31978: the number keys set the Art History Brush's own Opacity, and the next stroke paints
-//! with it. Real key presses through the app's keymap, on the canvas alone.
+//! with it. Key presses injected into the app's keymap, on the canvas alone.
 
 use egui::{Key, Modifiers};
 use serde_json::json;

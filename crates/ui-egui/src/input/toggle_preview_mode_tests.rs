@@ -25,8 +25,8 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
-fn event(key: Key, pressed: bool) -> Event {
-    Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
+fn event(key: Key, pressed: bool, repeat: bool) -> Event {
+    Event::Key { key, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE }
 }
 
 /// `events` in one frame, then the frame that runs the commands they fired.
@@ -35,9 +35,9 @@ fn send(app: &mut PhotocraftApp, events: Vec<Event>) {
     testing::frame(app);
 }
 
-/// `k` going down or up; down while it is held is an auto-repeat.
+/// `k` going down or up.
 fn key(app: &mut PhotocraftApp, k: Key, pressed: bool) {
-    send(app, vec![event(k, pressed)]);
+    send(app, vec![event(k, pressed, false)]);
 }
 
 fn show_all(app: &PhotocraftApp) -> bool {
@@ -65,7 +65,7 @@ fn n_shows_all_objects_only_while_it_is_held() {
     key(&mut a, Key::N, true);
     assert!(show_all(&a), "key down: Show all objects on");
     for _ in 0..2 {
-        key(&mut a, Key::N, true);
+        send(&mut a, vec![event(Key::N, true, true)]);
         assert!(show_all(&a), "a repeat keeps the preview on");
     }
     key(&mut a, Key::N, false);
@@ -78,7 +78,7 @@ fn n_shows_all_objects_only_while_it_is_held() {
     assert!(!show_all(&a), "release turns it off whatever it was before");
     // A press and release in one frame: on again first, so a tap that did nothing would show.
     a.ui.tool_options.object_show_all_objects = true;
-    send(&mut a, vec![event(Key::N, true), event(Key::N, false)]);
+    send(&mut a, vec![event(Key::N, true, false), event(Key::N, false, false)]);
     testing::frame(&mut a);
     assert!(!show_all(&a), "a tap leaves nothing behind");
     assert_eq!(history_len(&a), before, "the preview adds no history state");
@@ -91,12 +91,16 @@ fn n_does_nothing_with_another_tool_or_without_a_document() {
     a.ui.tool = Tool::ObjectSelection;
     key(&mut a, Key::N, true);
     assert!(!show_all(&a), "no document: N down changes nothing");
+    // Without a frame, which could turn the preview off again.
+    crate::tool_shortcuts::preview_mode_key(&mut a, FirePhase::Press);
+    assert!(!show_all(&a), "no document: the key changes no toggle");
     key(&mut a, Key::N, false);
     assert_eq!(a.ui.tool, Tool::ObjectSelection);
     a.run("file.new", json!({"width": 60, "height": 40})).unwrap();
     a.ui.tool = Tool::QuickSelection;
     let before = history_len(&a);
     key(&mut a, Key::N, true);
+    assert!(!show_all(&a), "Quick Selection: no preview while N is down");
     key(&mut a, Key::N, false);
     assert_eq!(a.ui.tool, Tool::QuickSelection, "N picks no tool");
     assert_eq!(history_len(&a), before, "no history state");
@@ -133,7 +137,7 @@ fn the_button_reads_pressed_while_n_is_held_and_a_focused_field_takes_n() {
     type H = Harness<'static, Box<PhotocraftApp>>;
     /// The runtime takes the key in the first frame and the app runs the command it fired in the next.
     fn key(h: &mut H, pressed: bool) {
-        h.event(event(Key::N, pressed));
+        h.event(event(Key::N, pressed, false));
         h.run_steps(2);
     }
     fn button_pressed(h: &H) -> bool {
@@ -149,10 +153,18 @@ fn the_button_reads_pressed_while_n_is_held_and_a_focused_field_takes_n() {
     assert!(show_all(h.state()) && button_pressed(&h), "the button reads pressed");
     key(&mut h, false);
     assert!(!show_all(h.state()) && !button_pressed(&h), "and off again");
+    // A tap over an on toggle: the button does not keep its pressed look.
+    h.state_mut().ui.tool_options.object_show_all_objects = true;
+    h.run_steps(2);
+    assert!(button_pressed(&h));
+    h.input_mut().events.extend([event(Key::N, true, false), event(Key::N, false, false)]);
+    h.run_steps(3);
+    assert!(!show_all(h.state()) && !button_pressed(&h), "a tap leaves the button off");
 
     let field = h.query_all_by_role(Role::TextInput).next().expect("a text field in the app");
     field.focus();
     h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the field has the keyboard");
     key(&mut h, true);
     assert!(!show_all(h.state()), "a focused field takes N: no preview");
     key(&mut h, false);

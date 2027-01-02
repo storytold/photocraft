@@ -37,7 +37,7 @@ fn press(app: &mut PhotocraftApp, digit: u8, shift: bool, now_ms: f64) {
     crate::opacity_keys::fired(app, &fired);
 }
 
-/// Send the current catalog command; the real-keys test below also sends the actual chord.
+/// Send the current catalog command; the keymap test below also sends the actual chord.
 fn alt_digit(app: &mut PhotocraftApp, key: egui::Key) {
     let digit = match key {
         egui::Key::Num0 => 0,
@@ -140,9 +140,9 @@ fn shift_pairs_and_smoothing_keep_the_current_shared_rules() {
     assert_eq!(a.session.tools.brush.mixer.flow, 0.45);
 }
 
-/// The real keys, Alt's Smoothing binding included, set these three values and nothing else, with the airbrush off and on.
+/// The keys in the app's keymap, Alt's Smoothing binding included, set these three values and nothing else, with the airbrush off and on.
 #[test]
-fn real_keys_set_only_mixer_wet_flow_and_smoothing_with_either_airbrush_mode() {
+fn keymap_keys_set_only_mixer_wet_flow_and_smoothing_with_either_airbrush_mode() {
     use crate::canvas::testing;
     use egui::{Key, Modifiers};
     let mut a = app(Tool::MixerBrush);
@@ -154,6 +154,7 @@ fn real_keys_set_only_mixer_wet_flow_and_smoothing_with_either_airbrush_mode() {
         [(false, [Key::Num4, Key::Num6, Key::Num3], [0.4, 0.6, 0.3]), (true, [Key::Num7, Key::Num2, Key::Num5], [0.7, 0.2, 0.5])]
     {
         a.session.tools.brush.build_up = build_up;
+        a.session.tools.brush.smoothing.enabled = false;
         let mut expected = (*a.session.tools.brush).clone();
         for (at, key, modifiers) in [(0, wet, Modifiers::NONE), (1, flow, Modifiers::SHIFT), (2, smoothing, Modifiers::ALT)] {
             testing::key(&mut a, key, modifiers);

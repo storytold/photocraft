@@ -1,5 +1,5 @@
 //! #31673: the number keys set the Adjustment Brush's Opacity, with Shift its Flow, and the next
-//! dab paints the mask with them. Real key presses through the app's keymap, on the canvas alone.
+//! dab paints the mask with them. Key presses injected into the app's keymap, on the canvas alone.
 
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -56,8 +56,10 @@ fn digits_set_opacity_and_shift_digits_set_flow() {
 #[test]
 fn a_dab_after_5_has_half_the_mask_value() {
     let mut a = app();
+    let layers = a.session.active().unwrap().doc.layers.len();
     let full = dab(&mut a);
     a.session.undo();
+    assert_eq!(a.session.active().unwrap().doc.layers.len(), layers, "Undo takes the first dab and its layer back");
     pause(&mut a);
     testing::key(&mut a, Key::Num5, Modifiers::NONE);
     let half = dab(&mut a);

@@ -77,9 +77,9 @@ fn magic_eraser_digits_leave_tolerance_layer_and_brush_alone() {
     assert_eq!(a.ui.tool_options.magic_eraser_opacity, 100.0, "unmeasured 00 keeps the first zero's value");
 }
 
-/// The real plain and Shift digits set the Magic Eraser's opacity, Alt digits don't, and no other option changes.
+/// In the app's keymap, plain and Shift digits set the Magic Eraser's opacity, Alt digits don't, and no other option changes.
 #[test]
-fn real_keys_set_magic_eraser_opacity_without_other_changes() {
+fn keymap_keys_set_magic_eraser_opacity_without_other_changes() {
     use crate::canvas::testing;
     use egui::{Key, Modifiers};
     let mut a = app(Tool::MagicEraser);
