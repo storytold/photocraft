@@ -220,12 +220,11 @@ fn a_slider_between_measured_values_lands_between_their_results() {
 #[test]
 fn unmeasured_cases_keep_the_older_maths() {
     let red = [200.0, 40.0, 40.0];
-    // Vibrance and Saturation together, and 32-bit documents.
-    for (v, s, depth) in [(40.0, -20.0, Some(SampleType::U8)), (0.0, -100.0, Some(SampleType::F32))] {
-        let got = run(&vibrance(v, s, false), red, depth);
-        let legacy = run(&vibrance(v, s, true), red, depth);
-        assert!(worst(got, legacy) <= 1e-3, "Vibrance {v}, Saturation {s}, {depth:?}: {got:?} vs {legacy:?}");
-    }
+    // 32-bit documents. (Vibrance and Saturation together at 8 bits is measured now; at 16 bits
+    // it still keeps the older maths, pinned in `vibrance_both_sliders_tests`.)
+    let got = run(&vibrance(0.0, -100.0, false), red, Some(SampleType::F32));
+    let legacy = run(&vibrance(0.0, -100.0, true), red, Some(SampleType::F32));
+    assert!(worst(got, legacy) <= 1e-3, "F32: {got:?} vs {legacy:?}");
 }
 
 /// Temperature, Tint, Vibrance, Saturation and the output per sample.

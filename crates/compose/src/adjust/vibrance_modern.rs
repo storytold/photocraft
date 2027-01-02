@@ -12,9 +12,10 @@
 //! measured values blends their outputs (from the unchanged colour below the first). Between the grid's levels the table is interpolated, so colours
 //! at the gamut edge, where positive values clip channels sharply, can land some levels off.
 //!
-//! Only these take this path ([`applies`]): one of the two sliders at a time, in an 8- or 16-bit
-//! RGB document. Vibrance and Saturation together, 32 bits and the other colour modes keep the
-//! older maths. Temperature and Tint run first, then the slider, all baked into one
+//! Only these take this path ([`applies`]): a single slider in an 8- or 16-bit RGB document, or
+//! both sliders together in an 8-bit RGB document. Both sliders together in 16-bit, 32 bits and
+//! the other colour modes keep the older maths. Temperature and Tint run first, then Saturation,
+//! then Vibrance, all baked into one
 //! [`super::temperature_tint::TABLE_SIZE`]-level table ([`rows`]) that the CPU samples with
 //! [`super::temperature_tint::sample`] and the GPU's Vibrance kernel as its Temperature and Tint table.
 
@@ -45,10 +46,15 @@ const RUNS: [&[u8]; 4] = [&POSITIVE, &NEGATIVE, &POSITIVE, &NEGATIVE];
 const TABLE_LEN: usize = TABLE_SIZE * TABLE_SIZE * TABLE_SIZE * 3;
 
 /// Whether a Vibrance of `vibrance` and `saturation` with Use Legacy `use_legacy` renders with the
-/// current method: Use Legacy off, exactly one of the two sliders non-zero, in an 8- or 16-bit RGB
-/// document (`depth` `None` reads as 8-bit, as for a single colour). Everything else keeps the older maths.
+/// current method: Use Legacy off, at least one of the two sliders non-zero, in an RGB document
+/// (`depth` `None` reads as 8-bit, as for a single colour). A single slider also takes this path
+/// at 16 bits; both sliders together only at 8 bits. Everything else keeps the older maths.
 pub fn applies(vibrance: f32, saturation: f32, use_legacy: bool, depth: Option<SampleType>, mode: ColorMode) -> bool {
-    !use_legacy && ((vibrance != 0.0) != (saturation != 0.0)) && depth != Some(SampleType::F32) && mode == ColorMode::Rgb
+    !use_legacy
+        && (vibrance != 0.0 || saturation != 0.0)
+        && depth != Some(SampleType::F32)
+        && !(vibrance != 0.0 && saturation != 0.0 && depth == Some(SampleType::U16))
+        && mode == ColorMode::Rgb
 }
 
 /// Every measured response, by run ([`RUNS`]) then slider value ascending, as .cube-ordered RGB in
@@ -126,16 +132,16 @@ fn stage(tables: &[Vec<Vec<f32>>; 4], axis: usize, value: f32, c: [f32; 3]) -> [
     std::array::from_fn(|k| lower[k] + (upper[k] - lower[k]) * w)
 }
 
-/// An encoded colour (0..1) through the current method's Vibrance `vibrance` and Saturation
-/// `saturation` (one of them 0), without Temperature and Tint; unchanged if the responses don't
-/// decode. For callers that run one colour, like the White balance eyedropper.
+/// An encoded colour (0..1) through the current method's Saturation `saturation` then Vibrance
+/// `vibrance`, without Temperature and Tint; unchanged if the responses don't decode. For callers
+/// that run one colour, like the White balance eyedropper.
 pub fn apply(c: [f32; 3], vibrance: f32, saturation: f32) -> [f32; 3] {
     let Some(tables) = responses() else { return c };
-    stage(tables, 1, saturation, stage(tables, 0, vibrance, c))
+    stage(tables, 0, vibrance, stage(tables, 1, saturation, c))
 }
 
-/// The table of Temperature `temperature` and Tint `tint` then Vibrance `vibrance` or Saturation
-/// `saturation` (each −100..=100) over the [`TABLE_SIZE`]-level grid, built without the cache.
+/// The table of Temperature `temperature` and Tint `tint`, then Saturation `saturation`, then
+/// Vibrance `vibrance` (each −100..=100) over the [`TABLE_SIZE`]-level grid, built without the cache.
 fn build(temperature: f32, tint: f32, vibrance: f32, saturation: f32) -> Option<Rows> {
     let tables = responses()?;
     let n = TABLE_SIZE;
@@ -146,7 +152,7 @@ fn build(temperature: f32, tint: f32, vibrance: f32, saturation: f32) -> Option<
         for g in 0..n {
             for r in 0..n {
                 let c = super::temperature_tint::through(temperature, tint, [level(r), level(g), level(b)]);
-                let c = stage(tables, 1, saturation, stage(tables, 0, vibrance, c));
+                let c = stage(tables, 0, vibrance, stage(tables, 1, saturation, c));
                 let i = ((b * n + g) * n + r) * 3;
                 flat[i..i + 3].copy_from_slice(&c);
             }
@@ -155,8 +161,8 @@ fn build(temperature: f32, tint: f32, vibrance: f32, saturation: f32) -> Option<
     Some(rows)
 }
 
-/// The table of Temperature `temperature`, Tint `tint`, then Vibrance `vibrance` or Saturation
-/// `saturation` with the current method, as LUT rows from the shared cache; `None` if the measured
+/// The table of Temperature `temperature`, Tint `tint`, then Saturation `saturation`, then
+/// Vibrance `vibrance` with the current method, as LUT rows from the shared cache; `None` if the measured
 /// responses don't decode.
 pub fn rows(temperature: f32, tint: f32, vibrance: f32, saturation: f32) -> Option<Rows> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -168,3 +174,7 @@ pub fn rows(temperature: f32, tint: f32, vibrance: f32, saturation: f32) -> Opti
 #[cfg(test)]
 #[path = "vibrance_sixteen_bit_tests.rs"]
 mod vibrance_sixteen_bit_tests;
+
+#[cfg(test)]
+#[path = "vibrance_both_sliders_tests.rs"]
+mod vibrance_both_sliders_tests;
