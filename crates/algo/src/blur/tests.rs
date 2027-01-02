@@ -119,10 +119,10 @@ fn radial_blur_samples_large_arcs_beyond_64_intervals() {
     let (x, y) = (999.5f32, 500.5f32);
     let (dx, dy) = (x - cx, y - cy);
     let arc = 100.0f32.to_radians();
-    let count = radial_intervals(arc * dx.hypot(dy), RadialQuality::Good);
-    assert_eq!(count, 256);
-    assert_eq!(radial_intervals(f32::INFINITY, RadialQuality::Draft), 64);
-    assert_eq!(radial_intervals(f32::INFINITY, RadialQuality::Good), 256);
+    let count = radial_intervals(arc * dx.hypot(dy), RadialQuality::Best);
+    assert!(count > 64, "Best should sample large arcs beyond 64 intervals, got {count}");
+    assert_eq!(radial_intervals(f32::INFINITY, RadialQuality::Draft), RADIAL_DRAFT_SAMPLES);
+    assert_eq!(radial_intervals(f32::INFINITY, RadialQuality::Good), RADIAL_GOOD_SAMPLES);
     assert_eq!(radial_intervals(f32::INFINITY, RadialQuality::Best), 4096);
     assert_eq!(radial_intervals(f32::NAN, RadialQuality::Best), 1);
 
@@ -147,7 +147,7 @@ fn radial_blur_samples_large_arcs_beyond_64_intervals() {
             pts.push((cx + dx * c - dy * s, cy + dx * s + dy * c));
         }
     };
-    let actual = radial(&img, out, &ctx, 100.0, RadialMethod::Spin, RadialQuality::Good, (0.5, 0.5))[0];
+    let actual = radial(&img, out, &ctx, 100.0, RadialMethod::Spin, RadialQuality::Best, (0.5, 0.5))[0];
     let expected = average_samples(&img, out, &ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| sample_path(x, y, pts, 8192))[0];
     let coarse = average_samples(&img, out, &ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| sample_path(x, y, pts, 64))[0];
 

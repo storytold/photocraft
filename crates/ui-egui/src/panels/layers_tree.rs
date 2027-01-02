@@ -1746,7 +1746,7 @@ fn reduced(frame: Rect, side: u32, stretch: f32, mut read: impl FnMut(i32, i32) 
 }
 
 /// [`reduced`] as a picture.
-fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
+pub(super) fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
     let (w, h, px) = reduced(frame, side, stretch, read);
     let pixels = px.into_iter().map(|c| {
         let [r, g, b, a] = rgba8(c);

@@ -14,8 +14,9 @@ const FILTER_ID: i32 = 2783;
 const TEMPLATE_KEY: &str = "__cameraRawPsd";
 const MAX_TEMPLATE_BYTES: usize = 1024 * 1024;
 
-// Exposure and sharpening radius are doubles; other observed controls are integer levels.
-const SCALARS: &[(&str, &str)] = &[
+/// Scalar Camera Raw Filter descriptor controls `(param, descriptor_key)`.
+/// Exposure (`Ex12`) and sharpening radius (`ShpR`) are doubles; other controls are integer levels.
+pub const SCALARS: &[(&str, &str)] = &[
     ("temperature", "Temp"),
     ("tint", "Tint"),
     ("exposure", "Ex12"),
@@ -62,25 +63,58 @@ const SCALARS: &[(&str, &str)] = &[
     ("vignetteMidpoint", "PCVM"),
     ("vignetteFeather", "PCVF"),
     ("vignetteRoundness", "PCVR"),
+    ("vignetteHighlights", "PCVH"),
+    ("shadowTint", "BlkB"),
 ];
-const ARRAYS: &[(&str, &[&str])] = &[
+
+/// Array Camera Raw Filter descriptor controls `(param, descriptor_keys)`.
+pub const ARRAYS: &[(&str, &[&str])] = &[
     ("curveSplits", &["PC_1", "PC_2", "PC_3"]),
     ("hslHue", &["HA_R", "HA_O", "HA_Y", "HA_G", "HA_A", "HA_B", "HA_P", "HA_M"]),
     ("hslSat", &["SA_R", "SA_O", "SA_Y", "SA_G", "SA_A", "SA_B", "SA_P", "SA_M"]),
     ("hslLum", &["LA_R", "LA_O", "LA_Y", "LA_G", "LA_A", "LA_B", "LA_P", "LA_M"]),
+    ("calibrationHue", &["RHue", "GHue", "BHue"]),
+    ("calibrationSat", &["RSat", "GSat", "BSat"]),
 ];
-const CURVES: &[(&str, &str)] = &[("pointCurve", "Crv "), ("pointCurveRed", "CrvR"), ("pointCurveGreen", "CrvG"), ("pointCurveBlue", "CrvB")];
 
-// These controls have no PhotoCraft counterpart yet. Their observed neutral values can be
-// retained in the template; active values must keep the entire filter opaque.
-const NEUTRAL_ONLY: &[(&str, i32)] = &[("LNRC", 0), ("CNRS", 50), ("MDis", 0), ("VigA", 0), ("VigM", 50), ("crfs", 100), ("TMMs", 0), ("PGTM", 0), ("RGBt", 0)];
+/// Point curve Camera Raw Filter descriptor controls `(param, descriptor_key)`.
+pub const CURVES: &[(&str, &str)] = &[("pointCurve", "Crv "), ("pointCurveRed", "CrvR"), ("pointCurveGreen", "CrvG"), ("pointCurveBlue", "CrvB")];
+
+/// Descriptor key for post-crop vignette style (`1` = highlightPriority, `2` = colorPriority, `3` = paintOverlay).
+pub const VIGNETTE_STYLE_KEY: &str = "PCVS";
+/// Command parameter name for post-crop vignette style.
+pub const VIGNETTE_STYLE_PARAM: &str = "vignetteStyle";
+/// Post-crop vignette style integer codes paired with their `filter.cameraRaw` JSON names.
+pub const VIGNETTE_STYLES: &[(i32, &str)] = &[(1, "highlightPriority"), (2, "colorPriority"), (3, "paintOverlay")];
+
+/// Controls with no PhotoCraft counterpart yet. Their observed neutral values can be
+/// retained; active values must keep the filter opaque / unsupported.
+pub const NEUTRAL_ONLY: &[(&str, i32)] =
+    &[("LNRC", 0), ("CNRS", 50), ("MDis", 0), ("VigA", 0), ("VigM", 50), ("crfs", 100), ("TMMs", 0), ("PGTM", 0), ("RGBt", 0)];
+
+/// Whether `(PrVN, PrVe)` is a verified Camera Raw processing version pair.
+pub fn is_verified_version(pr_vn: i32, pr_ve: i32) -> bool {
+    matches!((pr_vn, pr_ve), (5, 184_549_376) | (6, 251_920_384))
+}
+
+/// Maps a `PCVS` descriptor integer code to its `filter.cameraRaw` `vignetteStyle` name.
+pub fn vignette_style_from_code(code: i32) -> Option<&'static str> {
+    VIGNETTE_STYLES.iter().find(|(c, _)| *c == code).map(|(_, name)| *name)
+}
+
+/// Maps a `filter.cameraRaw` `vignetteStyle` name to its `PCVS` descriptor integer code.
+pub fn vignette_style_to_code(name: &str) -> Option<i32> {
+    VIGNETTE_STYLES.iter().find(|(_, n)| *n == name).map(|(code, _)| *code)
+}
 
 fn default_params() -> Option<J> {
     serde_json::to_value(CameraRaw::default()).ok()
 }
 
-fn known_key(key: &str) -> bool {
+/// Whether `key` is a recognised Camera Raw Filter descriptor key (either mapped or neutral-only).
+pub fn known_key(key: &str) -> bool {
     matches!(key, "CrVe" | "PrVN" | "PrVe" | "WBal")
+        || key == VIGNETTE_STYLE_KEY
         || SCALARS.iter().any(|(_, k)| *k == key)
         || ARRAYS.iter().any(|(_, keys)| keys.contains(&key))
         || CURVES.iter().any(|(_, k)| *k == key)
@@ -95,14 +129,15 @@ fn get_param_mut<'a>(params: &'a mut J, name: &str) -> Option<&'a mut J> {
     if let Some((wheel, field)) = name.split_once('.') { params.get_mut(wheel)?.get_mut(field) } else { params.get_mut(name) }
 }
 
-fn number_range(key: &str) -> std::ops::RangeInclusive<f64> {
+/// The accepted numeric range for a Camera Raw Filter descriptor key.
+pub fn number_range(key: &str) -> std::ops::RangeInclusive<f64> {
     match key {
         "Ex12" => -5.0..=5.0,
         "ShpR" => 0.5..=3.0,
         "Shrp" => 0.0..=150.0,
         "STSH" | "STHH" | "CgMH" | "CgGH" => 0.0..=360.0,
         "PC_1" | "PC_2" | "PC_3" | "ShpD" | "ShpM" | "LNR " | "LNRD" | "CNR " | "CNRD" | "STSS" | "STHS" | "CgMS" | "CgGS" | "CgBl" | "GRNA" | "GRNS"
-        | "GRNF" | "PCVM" | "PCVF" => 0.0..=100.0,
+        | "GRNF" | "PCVM" | "PCVF" | "PCVH" => 0.0..=100.0,
         _ => -100.0..=100.0,
     }
 }
@@ -139,10 +174,10 @@ fn read_curve(value: &Value) -> Option<J> {
 }
 
 fn descriptor_params(d: &Descriptor) -> Option<J> {
-    if !d.class_id.is(CLASS)
-        || !matches!((int(d, "PrVN"), int(d, "PrVe")), (Some(5), Some(184549376)) | (Some(6), Some(251920384)))
-        || !matches!(d.get("CrVe"), Some(Value::Text(_)))
-    {
+    let (Some(pr_vn), Some(pr_ve)) = (int(d, "PrVN"), int(d, "PrVe")) else {
+        return None;
+    };
+    if !d.class_id.is(CLASS) || !is_verified_version(pr_vn, pr_ve) || !matches!(d.get("CrVe"), Some(Value::Text(_))) {
         return None;
     }
     // A partial decode would omit active processing (masks, profiles, HDR or other settings)
@@ -172,6 +207,10 @@ fn descriptor_params(d: &Descriptor) -> Option<J> {
                 *params.get_mut(*param)?.get_mut(index)? = json!(read_number(d, key)?);
             }
         }
+    }
+    if d.get(VIGNETTE_STYLE_KEY).is_some() {
+        let style = vignette_style_from_code(int(d, VIGNETTE_STYLE_KEY)?)?;
+        *params.get_mut(VIGNETTE_STYLE_PARAM)? = json!(style);
     }
     validate_splits(&params).ok()?;
     // Use the same f32 representation as the editor so opening and confirming without changes
@@ -214,7 +253,10 @@ fn validate_splits(params: &J) -> Result<(), String> {
 }
 
 fn supported_param(key: &str) -> bool {
-    SCALARS.iter().any(|(p, _)| p.split('.').next() == Some(key)) || ARRAYS.iter().any(|(p, _)| *p == key) || CURVES.iter().any(|(p, _)| *p == key)
+    key == VIGNETTE_STYLE_PARAM
+        || SCALARS.iter().any(|(p, _)| p.split('.').next() == Some(key))
+        || ARRAYS.iter().any(|(p, _)| *p == key)
+        || CURVES.iter().any(|(p, _)| *p == key)
 }
 
 fn write_number(d: &mut Descriptor, key: &str, value: &J) -> Result<(), String> {
@@ -251,6 +293,14 @@ pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
     for (param, _) in CURVES {
         if params.get(*param).and_then(J::as_array).is_some_and(|v| v.len() > photocraft_algo::camera_raw::MAX_CURVE_POINTS) {
             return Err(format!("Camera Raw `{param}` has too many points"));
+        }
+    }
+    // `VignetteStyle::HighlightPriority` has `#[serde(other)]`, so validate the raw JSON value
+    // before deserializing to avoid silently mapping an unknown style to highlightPriority.
+    if let Some(style) = params.get(VIGNETTE_STYLE_PARAM) {
+        let name = style.as_str().ok_or("Camera Raw `vignetteStyle` must be a string")?;
+        if vignette_style_to_code(name).is_none() {
+            return Err(format!("Camera Raw `vignetteStyle` `{name}` is not supported"));
         }
     }
     let mut item = if let Some(raw) = object.get(TEMPLATE_KEY) {
@@ -334,6 +384,12 @@ pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
             }
         }
     }
+    let style = normalized.get(VIGNETTE_STYLE_PARAM).ok_or("missing Camera Raw vignetteStyle")?;
+    if original.get(VIGNETTE_STYLE_PARAM) != Some(style) {
+        let name = style.as_str().ok_or("Camera Raw `vignetteStyle` must be a string")?;
+        let code = vignette_style_to_code(name).ok_or("unsupported Camera Raw vignetteStyle")?;
+        set(&mut d, VIGNETTE_STYLE_KEY, Value::Integer(code));
+    }
     set(&mut item, "Fltr", Value::Descriptor(d));
     Ok(item)
 }
@@ -341,3 +397,7 @@ pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
 #[cfg(test)]
 #[path = "camera_raw_map/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "camera_raw_map_calibration_tests.rs"]
+mod calibration_tests;
