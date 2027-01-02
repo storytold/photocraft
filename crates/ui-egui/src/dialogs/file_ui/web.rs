@@ -400,7 +400,9 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
         Err(error) => return fail(error),
     };
     let k = (2048.0 / fw.max(fh)).min(1.0);
-    let signature = format!("{}|{rev}|{frame:?}", doc.id.0);
+    // A nudge of the floating piece (or cancelling it) doesn't change the revision, but changes the exported document.
+    let float = photocraft_engine::float_cmds::floating(st).map(|f| (f.layer.0, f.offset));
+    let signature = format!("{}|{rev}|{frame:?}|{float:?}", doc.id.0);
     let source = |settings: &WebSettings| {
         let doc = web_frame_document(&exported(), frame).map_err(|e| e.to_string())?;
         let size = json!({"width": (fw * k).round().max(1.0), "height": (fh * k).round().max(1.0), "resample": web_preview::proxy_resample(&p, k)});

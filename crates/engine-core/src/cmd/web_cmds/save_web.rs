@@ -267,9 +267,16 @@ fn html_table_refusal(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> R
     Ok(())
 }
 
+/// The checks on the slices of `doc` that a refused export must not get past: the chosen slice numbers exist, and the
+/// HTML table is not too large.
+fn slices_refusal(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<()> {
+    slice_pick(p, cmd, doc)?;
+    html_table_refusal(p, cmd, doc)
+}
+
 /// Drops the floating piece for the export and re-fits the slices, then runs `recheck` on the document the export
 /// writes: the re-fit after the drop can still move a slice (a scratch tile read back between the checks before the
-/// drop and here). A refusal takes the drop back and leaves the piece floating, so it changes nothing, as the checks
+/// drop and here), so the numbers asked for may no longer exist. A refusal takes the drop back and leaves the piece floating, so it changes nothing, as the checks
 /// before the drop do. Returns that document and whether every layer-based slice could be measured.
 pub(super) fn drop_for_export(
     s: &mut Session,
@@ -287,10 +294,10 @@ pub(super) fn drop_for_export(
     let slices_current = crate::slice_cmds::refresh(s);
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     if let Err(refused) = recheck(p, cmd, &doc) {
-        if stepped {
-            s.rollback();
-        }
-        if let (Some((f, _)), Some(st)) = (lifted, s.active_mut()) {
+        // The piece floats again only when the drop is undone: a rollback that is refused (a job is active) leaves the
+        // dropped pixels in the layer, and floating the piece over them would place it a second time.
+        let undone = !stepped || s.rollback();
+        if let (true, Some((f, _)), Some(st)) = (undone, lifted, s.active_mut()) {
             st.floating = Some(crate::float_cmds::Floating { revision: st.revision, ..f });
         }
         return Err(refused);
@@ -328,7 +335,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // The export shows the moved selection as it appears on the canvas. `Session::execute` leaves
     // it floating for this command (`keeps_floating`) so the checks above refuse without changing
     // anything; it is dropped here, for direct platform calls too.
-    let (mut doc, slices_current) = drop_for_export(s, p, cmd, html_table_refusal)?;
+    let (mut doc, slices_current) = drop_for_export(s, p, cmd, slices_refusal)?;
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());

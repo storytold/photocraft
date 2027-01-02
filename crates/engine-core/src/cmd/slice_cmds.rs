@@ -82,7 +82,8 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
 
 // ---------- geometry ----------
 
-/// Bounds of a layer's pixels plus its layer effects (groups: the union of their children).
+/// Bounds of a layer's pixels plus its layer effects (groups: the union of their children). A non-group layer's
+/// pixel bounds are first cut to what a plain hard-edged layer mask reveals (see [`masked`]).
 pub fn layer_bounds(l: &Layer) -> Rect {
     let own = match &l.content {
         LayerContent::Group(g) => match &g.artboard {
