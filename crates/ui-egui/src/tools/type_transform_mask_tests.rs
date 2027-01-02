@@ -244,6 +244,7 @@ fn an_invisible_ordinary_type_layer_keeps_todays_refusal() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = harness(app);
     hold(&mut h, type_command());

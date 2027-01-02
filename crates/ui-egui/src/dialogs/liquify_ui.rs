@@ -18,7 +18,7 @@ use craft::imaging::ui::liquify::{
     LiquifyStroke as StepStroke, LiquifyTool as StepTool, LiquifyWorkspace, MeshSize, StrokeEvent,
 };
 use craft::ui::canvas::{PixelRect, RasterSource};
-use craft::ui::dialog::{DialogId, HostedWorkspace};
+use craft::ui::dialog::{DialogId, HostedWorkspace, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::primitives::Revision;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use egui::{Color32, ColorImage};
@@ -894,6 +894,63 @@ impl LiquifyApp {
             layers: self.layers.clone(),
         }
     }
+}
+
+#[derive(PartialEq)]
+struct LockedPixels {
+    doc: DocId,
+    revision: u64,
+    layer: LayerId,
+}
+
+fn locked_pixels(app: &PhotocraftApp) -> Option<LockedPixels> {
+    let st = app.session.active()?;
+    let layer = st.active_layer?;
+    let l = st.doc.layer(layer)?;
+    if !st.doc.effective_locks(layer).transparency || st.doc.is_background(layer) || !matches!(l.content, photocraft_doc::LayerContent::Raster(_)) {
+        return None;
+    }
+    let (_, _, target) = crate::distort_ui::dialog_source(app, photocraft_engine::distort_cmds::LIQUIFY).ok()?;
+    (target == "pixels").then_some(LockedPixels { doc: st.doc.id, revision: st.revision, layer })
+}
+
+/// Warn before opening the workspace. Synthetic input and playback have nobody to ask, so they open it at once and
+/// get the warning next to the workspace, and in the status for input that drops the reply. A control-channel menu
+/// click is asked like a person's click: the client answers the prompt with `ui.dialog.confirm` or cancels it. A
+/// recorded stroke has no dialog to confirm.
+pub(crate) fn request_open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    let Some(target) = locked_pixels(app) else {
+        open(app, ctx)?;
+        return Ok(json!({"liquify": describe(app)}));
+    };
+    let message = tl!("Transparent pixels are locked on this layer. Liquify may give unexpected results at its edges.");
+    if app.automation_input || app.programmatic_playback {
+        open(app, ctx)?;
+        // An injected shortcut drops the returned value, so the warning is also put in the status.
+        app.ui.status = message.to_string();
+        app.ui.status_error = false;
+        return Ok(json!({"liquify": describe(app), "warning": message}));
+    }
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("Liquify"))
+        .icon(craft::behavior::IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .tag(target);
+    super::alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open question before starting Liquify.").to_owned())?;
+    Ok(json!({"warning": message}))
+}
+
+pub(crate) fn answer_transparency_warning(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(original) = answer.take_tag::<LockedPixels>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        if locked_pixels(app).as_ref() != Some(&original) {
+            super::alerts::report_error(app, tl!("Liquify could not open because the document or target changed."));
+        } else if let Err(error) = open(app, ctx) {
+            super::alerts::report_error(app, error);
+        }
+    }
+    true
 }
 
 /// Opens the workspace on the active layer.

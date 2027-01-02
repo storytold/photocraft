@@ -5,14 +5,15 @@ use craft::imaging::ui::{BlurKind, BlurPin, BlurPins, IrisShape, TiltBand};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
 use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use photocraft_engine::smart_cmds::{PIN_SPACE, PIN_SPACE_OBJECT};
 
 use crate::PhotocraftApp;
 use crate::blur_pins::{
-    COMMAND, IRIS, SPIN, TILT, document_bounds, initial, kind_of, object_space, pins_of, seed_saved_space, write_pins, write_selected_geometry,
+    COMMAND, IRIS, SPIN, SpinStrobe, TILT, document_bounds, initial, kind_of, object_space, pins_of, reconcile_strobes, seed_saved_space, write_pins,
+    write_selected_geometry,
 };
 
 fn app_with(selection: bool) -> Box<PhotocraftApp> {
@@ -168,7 +169,7 @@ fn each_kind_writes_the_engines_pin_payload() {
     let table = [
         (COMMAND, BlurPin::new(0.5, 0.5, 20.0), vec!["blur", "x", "y"]),
         (IRIS, iris, vec!["angle", "blur", "feather", "radiusX", "radiusY", "roundness", "x", "y"]),
-        (SPIN, spin, vec!["angle", "blurAngle", "radiusX", "radiusY", "x", "y"]),
+        (SPIN, spin, vec!["angle", "blurAngle", "radiusX", "radiusY", "strobeFlashDuration", "strobeFlashes", "strobeStrength", "x", "y"]),
     ];
     for (command, start, keys) in table {
         let kind = kind_of(command).unwrap();
@@ -478,4 +479,151 @@ fn bounds_of_a_transparent_object_are_kept_for_the_revision() {
 fn rect_of(app: &mut PhotocraftApp) -> [f64; 4] {
     let b = app.session.active().unwrap().doc.bounds();
     [f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)]
+}
+
+/// #32078: Spin Blur's strobe controls start at defaults on reopen, sync into the selected pin,
+/// disable when no spin is selected, and round-trip through a Smart Filter.
+#[test]
+fn spin_blur_strobe_controls_sync_and_smart_filter_round_trip() {
+    // Reopening starts at defaults even when remembered fields held other values.
+    let mut remembered = DialogFields::new();
+    remembered.set("strobeStrength", FieldValue::Int(80));
+    remembered.set("strobeFlashes", FieldValue::Int(9));
+    remembered.set("strobeFlashDuration", FieldValue::Int(12));
+    let (mut h, id) = open_gallery(SPIN, remembered);
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    assert_eq!(fields.number("strobeStrength"), Some(0.0));
+    assert_eq!(fields.number("strobeFlashes"), Some(4.0));
+    assert_eq!(fields.number("strobeFlashDuration"), Some(1.0));
+
+    // Editing the strobe rows writes into the selected pin's command payload.
+    let dialog = h.state_mut().framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+    dialog.set_field("strobeStrength", FieldValue::Int(75));
+    dialog.set_field("strobeFlashes", FieldValue::Int(6));
+    dialog.set_field("strobeFlashDuration", FieldValue::Int(12));
+    h.run_steps(2);
+    let sent = crate::filter_dialog::command_params(SPIN, h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields());
+    assert_eq!(sent["pins"][0]["strobeStrength"].as_i64(), Some(75));
+    assert_eq!(sent["pins"][0]["strobeFlashes"].as_i64(), Some(6));
+    assert_eq!(sent["pins"][0]["strobeFlashDuration"].as_i64(), Some(12));
+
+    // Without a selected spin, the three strobe rows are disabled and empty.
+    let dialog = h.state_mut().framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+    dialog.set_field("selected", FieldValue::Int(-1));
+    h.run_steps(2);
+    for label in ["Strobe Strength", "Strobe Flashes", "Strobe Flash Duration"] {
+        let spin = h
+            .query_all_by_label_contains(label)
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::SpinButton)
+            .unwrap_or_else(|| panic!("missing SpinButton for {label}"));
+        assert!(spin.accesskit_node().is_disabled(), "{label} should be disabled without a selected spin");
+        assert_eq!(spin.value().as_deref(), Some(""), "{label} should be empty without a selected spin");
+    }
+
+    // Smart Filter round-trip: two spins with distinct strobe settings keep both and select the recorded pin.
+    let mut app = app_with(false);
+    make_object(&mut app);
+    app.run(
+        SPIN,
+        json!({
+            "centerX": 0.7,
+            "centerY": 0.6,
+            "blurAngle": 60.0,
+            "radiusX": 0.25,
+            "radiusY": 0.25,
+            "angle": 0.0,
+            "strobeStrength": 50,
+            "strobeFlashes": 8,
+            "strobeFlashDuration": 10,
+            "pins": [
+                {"x": 0.2, "y": 0.3, "blurAngle": 30.0, "radiusX": 0.2, "radiusY": 0.2, "angle": 0.0, "strobeStrength": 100, "strobeFlashes": 2, "strobeFlashDuration": 7},
+                {"x": 0.7, "y": 0.6, "blurAngle": 60.0, "radiusX": 0.25, "radiusY": 0.25, "angle": 0.0, "strobeStrength": 50, "strobeFlashes": 8, "strobeFlashDuration": 10}
+            ]
+        }),
+    )
+    .unwrap();
+    let recorded = edit_smart(&mut app, |sm| sm.smart_filters[0].params.as_object().cloned().unwrap());
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+    let edit_id = crate::filter_dialog::open_smart_edit(&mut app, SPIN, &recorded, target).unwrap();
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(edit_id).unwrap();
+    assert_eq!(dialog.fields().int("selected"), Some(1), "reopening selects the recorded spin");
+    assert_eq!(dialog.fields().number("strobeStrength"), Some(50.0));
+    assert_eq!(dialog.fields().number("strobeFlashes"), Some(8.0));
+    assert_eq!(dialog.fields().number("strobeFlashDuration"), Some(10.0));
+    dialog.set_field("strobeStrength", FieldValue::Int(25));
+    let updated = crate::filter_dialog::command_params(SPIN, dialog.fields());
+    let tuple = |i: usize| ["strobeStrength", "strobeFlashes", "strobeFlashDuration"].map(|key| updated["pins"][i][key].as_i64());
+    assert_eq!(tuple(0), [Some(100), Some(2), Some(7)], "unselected spin keeps its strobe");
+    assert_eq!(tuple(1), [Some(25), Some(8), Some(10)], "selected spin gets the edit");
+}
+
+/// Spin Blur Smart Filters saved before strobe existed have pins without strobe keys:
+/// reopening them still matches and selects the recorded pin.
+#[test]
+fn reopening_pre_strobe_spin_filter_keeps_its_pin_selected() {
+    let mut fields = DialogFields::new();
+    let recorded = json!({
+        "centerX": 0.7,
+        "centerY": 0.6,
+        "blurAngle": 60.0,
+        "radiusX": 0.25,
+        "radiusY": 0.25,
+        "angle": 0.0,
+        "pins": [
+            {"x": 0.2, "y": 0.3, "blurAngle": 30.0, "radiusX": 0.2, "radiusY": 0.2, "angle": 0.0},
+            {"x": 0.7, "y": 0.6, "blurAngle": 60.0, "radiusX": 0.25, "radiusY": 0.25, "angle": 0.0}
+        ]
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    seed_saved_space(&mut fields, SPIN, &recorded);
+    assert_eq!(fields.int("selected"), Some(1), "pre-strobe spin pin should still match and be selected");
+}
+
+/// A pre-strobe pin renders its strobe at defaults, so a record whose rows hold other strobe values must not select it
+/// (the rows would overwrite the defaults on the pin).
+#[test]
+fn reopening_pre_strobe_spin_filter_with_non_default_strobe_row_selects_no_pin() {
+    let mut fields = DialogFields::new();
+    let recorded = json!({
+        "centerX": 0.7,
+        "centerY": 0.6,
+        "blurAngle": 60.0,
+        "radiusX": 0.25,
+        "radiusY": 0.25,
+        "angle": 0.0,
+        "strobeStrength": 100,
+        "pins": [
+            {"x": 0.7, "y": 0.6, "blurAngle": 60.0, "radiusX": 0.25, "radiusY": 0.25, "angle": 0.0}
+        ]
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    seed_saved_space(&mut fields, SPIN, &recorded);
+    assert_eq!(fields.int("selected"), None);
+}
+
+/// Deleting the first of two identical spin pins (same geometry, different strobe settings)
+/// removes the deleted pin's strobe and keeps the surviving pin's own strobe settings.
+#[test]
+fn deleting_first_of_two_identical_spin_pins_keeps_survivors_strobe() {
+    let bounds = [0.0, 0.0, 400.0, 300.0];
+    let mut pin = BlurPin::new(0.5, 0.5, 45.0);
+    pin.iris = Some(IrisShape::spin());
+    let mut before = BlurPins::new(BlurKind::Spin, bounds, pin);
+    before.pins.push(pin);
+    before.selected = Some(0);
+
+    let mut after = before.clone();
+    after.pins.remove(0);
+    after.selected = Some(0);
+
+    let first_strobe = SpinStrobe { strength: 80, flashes: 2, duration: 5 };
+    let second_strobe = SpinStrobe { strength: 35, flashes: 7, duration: 12 };
+    let mut strobes = vec![first_strobe, second_strobe];
+    reconcile_strobes(&before, &after, &mut strobes);
+    assert_eq!(strobes, vec![second_strobe], "surviving pin should keep its own strobe settings");
 }

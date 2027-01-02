@@ -226,8 +226,17 @@ fn indexed_bmp_is_palette_bmp() {
 fn indexed_bmp_warns_that_it_has_no_transparency() {
     let mut d = doc(ColorMode::Indexed);
     d.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 0, 0]], transparent: Some(0) });
+    d.layers[0].surface_mut().unwrap().write_pixel(0, 0, &[0.0, 0.0, 0.0, 0.0]);
     let r = photocraft_io::export(&d, "x.bmp", &Default::default()).unwrap();
     assert!(r.warnings.iter().any(|w| w.contains("no transparency")), "{:?}", r.warnings);
+}
+
+#[test]
+fn indexed_bmp_of_an_opaque_image_with_an_unused_transparent_entry_has_no_transparency_warning() {
+    let mut d = doc(ColorMode::Indexed);
+    d.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 0, 0]], transparent: Some(0) });
+    let r = photocraft_io::export(&d, "x.bmp", &Default::default()).unwrap();
+    assert!(!r.warnings.iter().any(|w| w.contains("no transparency")), "{:?}", r.warnings);
 }
 
 #[test]
