@@ -1,7 +1,5 @@
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use craft::theme::Srgba;
-use egui::vec2;
-use egui_kittest::Harness;
 use photocraft_color::{Color, ColorMode};
 use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
@@ -9,22 +7,14 @@ use serde_json::json;
 use super::*;
 use crate::color_picker_ui::{rgb_hex, testing};
 
-fn harness(ppp: f32) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
+/// A 16-bit document with a masked solid fill (returned) under the active layer "Other", without a window.
+fn fill_app() -> (Box<PhotocraftApp>, LayerId) {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 48, "depth": 16})).unwrap();
     let id = LayerId(s.execute("layer.newFillLayer.solidColor", json!({"color": "#33669980"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Other"})).unwrap();
-    let mut h =
-        Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(ppp).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
-        });
-    let ctx = h.ctx.clone();
-    let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
-    crate::control::handle(h.state_mut(), &ctx, &r);
-    h.run_steps(8);
-    (h, id)
+    (PhotocraftApp::new(s, crate::Services::default()), id)
 }
 
 /// A CMYK document with no fill layer yet.
@@ -67,8 +57,8 @@ fn close(a: [f32; 4], b: [f32; 4]) -> bool {
 
 #[test]
 fn new_solid_color_from_menu_cancel_keeps_document_and_history_unchanged() {
-    let (mut h, _) = harness(1.0);
-    let app = h.state_mut();
+    let (mut app, _) = fill_app();
+    let app = &mut *app;
     let before = app.session.active().unwrap().doc.clone();
     let active = app.session.active().unwrap().active_layer;
     let steps = app.session.active().unwrap().history.entries().len();
@@ -91,8 +81,8 @@ fn new_solid_color_from_menu_cancel_keeps_document_and_history_unchanged() {
 
 #[test]
 fn new_solid_color_from_menu_ok_creates_one_layer_with_chosen_or_default_color() {
-    let (mut h, _) = harness(1.0);
-    let app = h.state_mut();
+    let (mut app, _) = fill_app();
+    let app = &mut *app;
     let steps = app.session.active().unwrap().history.entries().len();
 
     // OK with the initial foreground colour still creates the fill layer.
@@ -148,8 +138,8 @@ fn hdr_solid_fill_creation_and_edit_keep_exact_rgb_and_edit_alpha() {
 
 #[test]
 fn new_solid_color_picker_rejects_a_different_active_document() {
-    let (mut h, _) = harness(1.0);
-    let app = h.state_mut();
+    let (mut app, _) = fill_app();
+    let app = &mut *app;
     let dialog = open_new(app).unwrap();
     testing::set_color(app, dialog, "#ff8800");
     app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
@@ -162,8 +152,8 @@ fn new_solid_color_picker_rejects_a_different_active_document() {
 
 #[test]
 fn picker_previews_without_editing_cancel_discards_and_ok_is_one_step() {
-    let (mut h, id) = harness(1.0);
-    let app = h.state_mut();
+    let (mut app, id) = fill_app();
+    let app = &mut *app;
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     let before = app.session.active().unwrap().doc.clone();
     let LayerContent::Fill(Fill::Solid(original)) = before.layer(id).unwrap().content else { panic!() };
@@ -211,8 +201,8 @@ fn picker_previews_without_editing_cancel_discards_and_ok_is_one_step() {
 
 #[test]
 fn unchanged_ok_keeps_imported_model_precision_and_alpha() {
-    let (mut h, id) = harness(1.0);
-    let app = h.state_mut();
+    let (mut app, id) = fill_app();
+    let app = &mut *app;
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     let color = Color { mode: ColorMode::Lab, c: [0.512345, 0.498765, 0.56789, 0.0], alpha: 0.345678 };
     app.run(cmds::SET, json!({"color": color})).unwrap();
@@ -224,8 +214,8 @@ fn unchanged_ok_keeps_imported_model_precision_and_alpha() {
 
 #[test]
 fn picker_never_applies_to_a_different_document_with_the_same_layer_id() {
-    let (mut h, id) = harness(1.0);
-    let app = h.state_mut();
+    let (mut app, id) = fill_app();
+    let app = &mut *app;
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     let dialog = open(app).unwrap();
     testing::set_color(app, dialog, "#ff0000");
@@ -240,8 +230,8 @@ fn picker_never_applies_to_a_different_document_with_the_same_layer_id() {
 #[test]
 fn cmyk_preview_thumbnail_cancel_and_ok_are_consistent() {
     let (command, mode) = ("image.mode.cmyk", ColorMode::Cmyk);
-    let (mut h, id) = harness(1.0);
-    let app = h.state_mut();
+    let (mut app, id) = fill_app();
+    let app = &mut *app;
     app.run(command, json!({})).unwrap();
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     let before = app.session.active().unwrap().doc.clone();

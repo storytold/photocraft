@@ -58,15 +58,16 @@ fn two_layers(app: &mut PhotocraftApp) {
     app.run("layer.select", json!({"layer": ids[1].0, "mode": "add"})).unwrap();
 }
 
-/// The whole app with the two-layer document, before the dialog opens.
+/// The app's dialogs over the two-layer document, without the rest of the window, before the dialog opens.
 fn harness() -> H {
-    let mut h = Harness::builder().with_size(vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.background_jobs = false;
-        two_layers(&mut app);
-        app
-    });
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    two_layers(&mut app);
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1600.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(3);
     h
 }

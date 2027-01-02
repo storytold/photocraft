@@ -19,13 +19,26 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 const PREF: &str = "general.useLegacyNewDocumentInterface";
 const ARTBOARD_TYPES: [&str; 4] = ["web", "mobile", "iconography", "artboard"];
 
-fn harness(legacy: bool) -> AppHarness {
+fn app(legacy: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("prefs.set", json!({"values": {"interface.language": "en"}})).unwrap();
     if legacy {
         app.run("prefs.set", json!({"path": PREF, "value": true})).unwrap();
     }
-    app_harness(app)
+    app
+}
+
+/// The app's dialogs with the preference on, without the rest of the window.
+fn harness() -> AppHarness {
+    let app = app(true);
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(2);
+    h
 }
 
 /// The open dialogs' ids and fields, the top one last.
@@ -40,11 +53,12 @@ fn classic(h: &AppHarness) -> bool {
     open[0].1.get("documentType").is_some()
 }
 
-/// Presses Ctrl+N with the preference on and returns the classic dialog.
+/// Runs File › New with the preference on and returns the classic dialog.
 fn open(h: &mut AppHarness) -> DialogId {
-    tap(h, Key::N, Modifiers::COMMAND);
-    h.run_steps(6);
-    assert!(classic(h), "Ctrl+N opens the classic dialog");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.new", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(classic(h), "File › New opens the classic dialog");
     dialogs(h)[0].0
 }
 
@@ -84,7 +98,7 @@ fn number(value: &Value) -> f64 {
 
 #[test]
 fn the_preference_picks_the_dialog_file_new_opens() {
-    let mut h = harness(false);
+    let mut h = app_harness(app(false));
     assert_eq!(h.state_mut().run("prefs.get", json!({"path": PREF})).unwrap(), json!(false), "off by default");
     tap(&mut h, Key::N, Modifiers::COMMAND);
     h.run_steps(6);
@@ -93,7 +107,9 @@ fn the_preference_picks_the_dialog_file_new_opens() {
     h.run_steps(4);
 
     h.state_mut().run("prefs.set", json!({"path": PREF, "value": true})).unwrap();
-    open(&mut h);
+    tap(&mut h, Key::N, Modifiers::COMMAND);
+    h.run_steps(6);
+    assert!(classic(&h), "on: Ctrl+N opens the classic dialog");
     tap(&mut h, Key::Escape, Modifiers::NONE);
     h.run_steps(4);
     assert!(dialogs(&h).is_empty(), "Escape closes it");
@@ -113,7 +129,7 @@ fn the_preference_picks_the_dialog_file_new_opens() {
 
 #[test]
 fn ok_creates_the_document_the_rows_describe() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     // The opening focus is in Name with its text selected, so typing replaces it.
     h.event(Event::Text("Leaflet".into()));
@@ -139,7 +155,7 @@ fn ok_creates_the_document_the_rows_describe() {
 
 #[test]
 fn the_name_counts_up_past_the_open_documents() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     assert_eq!(fields(&h, id)["name"], "Untitled-1");
     press(&mut h, "OK");
@@ -151,7 +167,7 @@ fn the_name_counts_up_past_the_open_documents() {
 
 #[test]
 fn each_type_applies_its_first_size_and_says_whether_it_makes_an_artboard() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     for (kind, first) in [
         ("usPaper", "letter"),
@@ -183,7 +199,7 @@ fn each_type_applies_its_first_size_and_says_whether_it_makes_an_artboard() {
 
 #[test]
 fn the_default_size_is_metric_and_an_edit_makes_it_custom() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     let shown = fields(&h, id);
     assert_eq!((&shown["documentType"], &shown["size"]["width"], &shown["size"]["height"]), (&json!("default"), &json!(1890), &json!(1417)));
@@ -203,7 +219,7 @@ fn the_default_size_is_metric_and_an_edit_makes_it_custom() {
 /// The classic dialog shows the same English metric names as Print and Info (#31078).
 #[test]
 fn the_classic_dialog_names_the_metric_units_as_print_and_info_do() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "heightUnit", json!("centimetres"));
     set(&mut h, id, "resolutionUnit", json!("pixelsPerCentimetre"));
@@ -218,7 +234,7 @@ fn the_classic_dialog_names_the_metric_units_as_print_and_info_do() {
 
 #[test]
 fn a_length_keeps_its_size_through_a_lower_resolution() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "documentType", json!("usPaper"));
     set(&mut h, id, "unit", json!("centimetres"));
@@ -234,7 +250,7 @@ fn a_length_keeps_its_size_through_a_lower_resolution() {
 
 #[test]
 fn a_length_survives_a_resolution_that_clamps_its_pixels() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "documentType", json!("usPaper"));
     set(&mut h, id, "unit", json!("centimetres"));
@@ -262,7 +278,7 @@ fn a_length_survives_a_resolution_that_clamps_its_pixels() {
 
 #[test]
 fn a_side_in_pixels_takes_its_length_from_the_new_resolution() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "documentType", json!("film"));
     set(&mut h, id, "size", json!({"width": 100, "height": 100}));
@@ -282,7 +298,7 @@ fn a_side_in_pixels_takes_its_length_from_the_new_resolution() {
 
 #[test]
 fn the_type_follows_an_artboard_flag_set_by_automation() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "documentType", json!("web"));
     set(&mut h, id, "artboard", json!(false));
@@ -293,7 +309,7 @@ fn the_type_follows_an_artboard_flag_set_by_automation() {
 
 #[test]
 fn an_artboard_type_refuses_another_pixel_aspect() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "documentType", json!("web"));
     let before = fields(&h, id);
@@ -305,7 +321,7 @@ fn an_artboard_type_refuses_another_pixel_aspect() {
 
 #[test]
 fn a_value_the_rows_cannot_show_is_refused() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     let before = fields(&h, id);
     let ctx = h.ctx.clone();
@@ -335,7 +351,7 @@ fn a_value_the_rows_cannot_show_is_refused() {
 
 #[test]
 fn a_remembered_pixel_aspect_that_is_gone_gives_way_to_square_pixels() {
-    let mut h = harness(true);
+    let mut h = harness();
     let mut last = serde_json::to_value(DocumentOptions::default()).unwrap();
     last["pixelAspect"] = json!("no-such-aspect");
     let last: DocumentOptions = serde_json::from_value(last).unwrap();
@@ -346,7 +362,7 @@ fn a_remembered_pixel_aspect_that_is_gone_gives_way_to_square_pixels() {
 
 #[test]
 fn a_remembered_profile_that_is_gone_gives_way_to_the_working_one() {
-    let mut h = harness(true);
+    let mut h = harness();
     let mut last = serde_json::to_value(DocumentOptions::default()).unwrap();
     last["profile"] = json!("no-such-profile.icc");
     let last: DocumentOptions = serde_json::from_value(last).unwrap();
@@ -364,7 +380,7 @@ fn rgb_profile(h: &AppHarness) -> String {
 
 #[test]
 fn a_refused_batch_of_fields_changes_nothing() {
-    let mut h = harness(true);
+    let mut h = harness();
     let rgb = rgb_profile(&h);
     let id = open(&mut h);
     // An edited artboard has no picked size. Setting its fields again one by one would pick the type's first size.
@@ -382,7 +398,7 @@ fn a_refused_batch_of_fields_changes_nothing() {
 
 #[test]
 fn the_default_size_has_pixels_at_the_lowest_print_resolution() {
-    let mut h = harness(true);
+    let mut h = harness();
     h.state_mut().session.edit_prefs(|prefs| {
         prefs.units_and_rulers.rulers = Unit::Centimeters;
         prefs.units_and_rulers.print_resolution = 0.025;
@@ -394,7 +410,7 @@ fn the_default_size_has_pixels_at_the_lowest_print_resolution() {
 
 #[test]
 fn a_color_mode_set_by_automation_drops_the_old_modes_profile() {
-    let mut h = harness(true);
+    let mut h = harness();
     let rgb = rgb_profile(&h);
     let id = open(&mut h);
     set(&mut h, id, "profile", json!(rgb));
@@ -412,7 +428,7 @@ fn a_color_mode_set_by_automation_drops_the_old_modes_profile() {
 #[test]
 fn the_default_size_takes_the_print_resolution() {
     for rulers in [Unit::Centimeters, Unit::Inches] {
-        let mut h = harness(true);
+        let mut h = harness();
         let print = |h: &mut AppHarness, ppi: f32| {
             h.state_mut().session.edit_prefs(|prefs| {
                 prefs.units_and_rulers.rulers = rulers;
@@ -432,7 +448,7 @@ fn the_default_size_takes_the_print_resolution() {
 
 #[test]
 fn a_number_past_the_range_alerts_and_takes_the_closest() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "documentType", json!("film"));
     type_number(&mut h, "Width", "400000");
@@ -444,7 +460,7 @@ fn a_number_past_the_range_alerts_and_takes_the_closest() {
 
 #[test]
 fn a_clipboard_image_is_offered_at_its_size() {
-    let mut h = harness(true);
+    let mut h = harness();
     h.state_mut().run("file.new", json!({"name": "Source", "width": 200, "height": 100})).unwrap();
     h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 123, "height": 45})).unwrap();
     h.state_mut().run("edit.copy", json!({})).unwrap();
@@ -455,7 +471,7 @@ fn a_clipboard_image_is_offered_at_its_size() {
 
 #[test]
 fn the_image_size_follows_the_values() {
-    let mut h = harness(true);
+    let mut h = harness();
     let id = open(&mut h);
     for (mode, depth, size) in [("Rgb", "Eight", "175.8K"), ("Grayscale", "Eight", "58.6K"), ("Bitmap", "One", "7.4K")] {
         set(&mut h, id, "size", json!({"width": 300, "height": 200}));
@@ -467,7 +483,7 @@ fn the_image_size_follows_the_values() {
 
 #[test]
 fn the_controls_line_up_at_one_edge() {
-    let mut h = harness(true);
+    let mut h = harness();
     open(&mut h);
     let left = |name: &str| h.get_by_role_and_label(Role::ComboBox, name).rect().left();
     let edge = left("Document Type");
@@ -479,8 +495,9 @@ fn the_controls_line_up_at_one_edge() {
 
 #[test]
 fn tab_reaches_every_row_and_button_in_order() {
-    let mut h = harness(true);
-    open(&mut h);
+    // The whole app, whose shortcuts and controls could take the keys from the dialog.
+    let mut h = app_harness(app(true));
+    let id = open(&mut h);
     for preset in ["Save Preset...", "Delete Preset..."] {
         assert!(h.get_by_role_and_label(Role::Button, preset).accesskit_node().is_disabled(), "{preset} is not available here");
     }
@@ -514,4 +531,8 @@ fn tab_reaches_every_row_and_button_in_order() {
     ];
     let known: Vec<&str> = reached.iter().map(String::as_str).filter(|name| rows.contains(name)).collect();
     assert_eq!(known, rows, "all stops: {reached:?}");
+
+    set(&mut h, id, "unit", json!("pixels"));
+    type_number(&mut h, "Width", "640");
+    assert_eq!(number(&fields(&h, id)["size"]["width"]), 640.0, "the typed number replaces the old one");
 }

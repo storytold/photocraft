@@ -16,16 +16,27 @@ use crate::color_picker_ui::testing;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// A white 64x48 document with a layer "Other" above the background, the foreground red, and the panels that could
-/// hide the Layers panel collapsed.
-fn harness() -> H {
+/// A white 64x48 document with a layer "Other" above the background.
+fn session() -> photocraft_engine::Session {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Other"})).unwrap();
+    s
+}
+
+/// The app on [`session`] with a red foreground, without its window: nothing is drawn.
+fn windowless() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(session(), crate::Services::default());
+    app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+    app
+}
+
+/// The whole app on [`session`] with a red foreground, and the panels that could hide the Layers panel collapsed.
+fn harness() -> H {
     let mut h =
         Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), session(), crate::Services::default())
         });
     let ctx = h.ctx.clone();
     let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
@@ -80,8 +91,8 @@ fn rgb_at(doc: &Document, x: i32, y: i32) -> [u8; 3] {
 
 #[test]
 fn the_canvas_shows_the_new_layer_and_follows_the_colour() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     let (doc, state) = before(app);
     let dialog = open_new(app).expect("the creation picker opens");
 
@@ -107,8 +118,8 @@ fn the_canvas_shows_the_new_layer_and_follows_the_colour() {
 
 #[test]
 fn the_canvas_key_moves_with_the_creation_pickers_colour() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     assert!(canvas_key(app).is_none());
     let dialog = open_new(app).unwrap();
     let opened = canvas_key(app).expect("the canvas version follows the creation picker");
@@ -120,8 +131,8 @@ fn the_canvas_key_moves_with_the_creation_pickers_colour() {
 /// canvas and the Layers panel versions follow the read-error generation, so both show the layer once it can be built.
 #[test]
 fn the_versions_move_when_scratch_pixels_fail_or_read_again() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     open_new(app).unwrap();
     let (canvas, panel) = (canvas_key(app).expect("followed by the canvas"), listed_key(app).expect("and by the Layers panel"));
     crate::scratch_reads::tests::simulate_read_error_transition();
@@ -133,8 +144,8 @@ fn the_versions_move_when_scratch_pixels_fail_or_read_again() {
 /// the panel and the canvas get of it has them again.
 #[test]
 fn the_copy_keeps_the_linked_file_stamps() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.linked_stamps.insert("art.png".into(), (1, 2));
     let stamps = app.session.active().unwrap().doc.metadata.linked_stamps.clone();
     open_new(app).unwrap();
@@ -146,8 +157,8 @@ fn the_copy_keeps_the_linked_file_stamps() {
 
 #[test]
 fn the_new_layer_is_masked_by_the_selection() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
     let (doc, state) = before(app);
     assert!(state.selection);
@@ -187,8 +198,8 @@ fn the_layers_panel_lists_the_new_layer_in_its_opening_colour() {
 
 #[test]
 fn cancel_leaves_the_document_and_history_as_before() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
     let (doc, state) = before(app);
     let dialog = open_new(app).unwrap();
@@ -221,8 +232,8 @@ fn escape_leaves_the_document_and_history_as_before() {
 
 #[test]
 fn ok_adds_the_previewed_layer_in_one_step_and_undo_removes_it() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     let (doc, state) = before(app);
     let dialog = open_new(app).unwrap();
     testing::set_color(app, dialog, "#00ff00");
@@ -251,8 +262,8 @@ fn undo_once(app: &mut PhotocraftApp, state: &Before) {
 /// Today's commit, pinned: OK records exactly one history state "New Color Fill Layer" with the picked colour.
 #[test]
 fn ok_records_one_history_state() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     let (doc, state) = before(app);
     let dialog = open_new(app).unwrap();
     testing::set_color(app, dialog, "#00ff00");
@@ -271,8 +282,8 @@ fn ok_records_one_history_state() {
 /// layer and layers while the picker is open, and their versions don't follow the picker's colour.
 #[test]
 fn properties_and_channels_keep_todays_behaviour() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     let (doc, state) = before(app);
     let dialog = open_new(app).unwrap();
     let _ = display_doc(app, 0);
@@ -289,8 +300,8 @@ fn properties_and_channels_keep_todays_behaviour() {
 /// Fill Behind isn't part of #26629 and keeps today's behaviour: no canvas copy while its picker is open.
 #[test]
 fn fill_behind_keeps_todays_behaviour() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     let (doc, state) = before(app);
     let dialog = open_fill_behind(app).unwrap();
     testing::set_color(app, dialog, "#00ff00");
@@ -335,13 +346,13 @@ fn in_own_process(test: &str) -> bool {
 /// options (which the copy's session takes over), compositing stays single-threaded as the user chose.
 #[test]
 fn building_the_copy_keeps_the_process_wide_settings() {
-    // Every other test's harness applies its preferences to the process as it starts, compositing threads included, so
+    // Every other test's app applies its preferences to the process as it starts, compositing threads included, so
     // this runs in a process of its own.
     if !in_own_process("building_the_copy_keeps_the_process_wide_settings") {
         return;
     }
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     app.session.edit_prefs(|p| {
         p.performance.multithreaded_compositing = false;
         p.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
@@ -380,8 +391,8 @@ fn assert_same_layers(shown: &Document, made: &Document) {
 #[test]
 fn the_new_layer_takes_the_selected_path_as_ok_does() {
     use photocraft_doc::vector::{Path, Subpath};
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     let square = Path::new(vec![Subpath::polygon(&[(4.0, 4.0), (30.0, 4.0), (30.0, 30.0), (4.0, 30.0)])]);
     app.session
         .edit("path", |doc, _| {
@@ -402,8 +413,8 @@ fn the_new_layer_takes_the_selected_path_as_ok_does() {
 /// background's): the canvas shows those, not the ones the RGB converts to.
 #[test]
 fn a_colour_picked_as_inks_before_previews_with_those_inks() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     app.run("file.new", json!({"width": 16, "height": 16, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
     let inks = [0.9, 0.1, 0.8, 0.05];
     app.run("tools.setColors", json!({"background": "#00ff00", "backgroundCmyk": inks})).unwrap();
@@ -419,8 +430,8 @@ fn a_colour_picked_as_inks_before_previews_with_those_inks() {
 /// the piece dropped, so the moved pixels stay where the canvas showed them and the fill is masked by the moved outline.
 #[test]
 fn a_floating_selection_previews_as_dropped() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
     app.run("edit.fillForeground", json!({})).unwrap();
     app.run("select.float", json!({"dx": 30, "dy": 20})).unwrap();
@@ -469,8 +480,8 @@ fn the_listed_layer_follows_the_snapped_opening_colour() {
 /// without inks, and OK gives it the inks it was picked as before (the background's), not the opening ones.
 #[test]
 fn a_hex_matching_the_opening_fill_previews_with_the_inks_ok_stores() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     app.run("file.new", json!({"width": 16, "height": 16, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
     let (opening, remembered) = ([0.1, 0.7, 0.2, 0.0], [0.9, 0.1, 0.8, 0.05]);
     let [r, g, b, _] = Color { mode: photocraft_color::ColorMode::Cmyk, c: opening, alpha: 1.0 }.to_rgba8();
@@ -489,8 +500,8 @@ fn a_hex_matching_the_opening_fill_previews_with_the_inks_ok_stores() {
 #[test]
 fn the_copy_reads_the_swatches_of_the_targeted_alpha_channel_or_mask() {
     for target in ["alpha channel", "layer mask"] {
-        let mut h = harness();
-        let app = h.state_mut();
+        let mut app = windowless();
+        let app = &mut *app;
         app.run("file.new", json!({"width": 16, "height": 16, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
         app.run("tools.setColors", json!({"background": "#ffffff", "backgroundCmyk": [0.9, 0.1, 0.8, 0.5]})).unwrap();
         if target == "layer mask" {
@@ -525,8 +536,8 @@ fn under_the_fill(shown: &Document, base: &Document) -> Document {
 /// next move of the piece tries again.
 #[test]
 fn a_floating_piece_that_cannot_be_placed_previews_nothing() {
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
     app.run("edit.fillForeground", json!({})).unwrap();
     app.run("select.float", json!({"dx": 30, "dy": 20})).unwrap();
@@ -563,8 +574,8 @@ fn unreadable_floating_pixels_preview_nothing_until_they_read_again() {
     }
     spill::use_test_volume_space();
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    let app = h.state_mut();
+    let mut app = windowless();
+    let app = &mut *app;
     // A Background alone, so every tile of the copy is one the placement writes. A duplicate floats, which leaves the
     // cut-out layer sharing the document's readable tiles: only the piece is damaged below.
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
