@@ -135,7 +135,8 @@ fn delete_again_removes_the_rest_of_the_subpath_and_then_the_path() {
         let mut app = square_and_two_lines();
         app.ui.tool = tool;
         let (n, count) = (steps(&app), layers(&app));
-        ctrl_click(&mut app, corner);
+        // A plain click is Direct Selection's own; its ⌘-click lends Path Selection (#13213).
+        testing::click(&mut app, corner, if tool == Tool::DirectSelection { Modifiers::NONE } else { Modifiers::COMMAND });
         press(&mut app, egui::Key::Delete);
         let ds = &app.ui.direct_selection;
         assert_eq!((&ds.anchors, &ds.shown), (&vec![[0, 0], [0, 1], [0, 2]], &Some(vec![0])), "{tag}: the rest of the square is selected");
