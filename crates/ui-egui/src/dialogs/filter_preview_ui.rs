@@ -31,7 +31,12 @@ fn subject(app: &PhotocraftApp, dialog: &HostedParamDialog) -> Option<Subject> {
     // The smart filter an open edits: the open's captured value, not a dialog field.
     let captured = crate::dialogs::params::captured(app, key);
     if crate::smart_filter_dialog::owns(key) {
-        let (command, params) = crate::smart_filter_dialog::blend_command(app, &captured, dialog.fields()).ok()?;
+        // A target another edit has made stale (or values OK would refuse) still has a pane: it falls back to the
+        // original, sized for the filter the open captured, instead of keeping the last blended picture.
+        let (command, params) = crate::smart_filter_dialog::blend_command(app, &captured, dialog.fields()).unwrap_or_else(|_| {
+            let field = |name: &str| captured.get(name).cloned().unwrap_or(Value::Null);
+            (key.to_owned(), serde_json::json!({"layer": field("layer"), "index": field("index")}))
+        });
         return Some(Subject { previewed: command.clone(), command, params });
     }
     if !shows(key) {

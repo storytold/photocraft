@@ -132,6 +132,13 @@ fn smart_filter_blending_options_keeps_updating_the_pane_with_the_canvas_off() {
     h.event(button(false));
     h.run_steps(2);
     assert_eq!(picture(&h).0, next);
+    // Another edit leaves the captured target stale: OK is refused and the canvas stops computing, so the pane falls back
+    // to the original instead of keeping the last blended picture.
+    h.state_mut().run("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
+    assert!(!canvas(&mut h));
+    assert_ne!(picture(&h).0, next, "a stale target shows the original");
+    h.run_steps(2);
+    assert_ne!(picture(&h).0, next, "and keeps showing it");
 }
 
 /// A smart filter's parameter editor with Preview off stops showing its cached result once another edit leaves the
