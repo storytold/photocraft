@@ -8,18 +8,51 @@ type VectorMaskSlot = std::sync::Arc<std::sync::OnceLock<photocraft_vector::Comp
 pub(crate) struct RenderVectorMasks {
     /// Compiled masks by content. Callers pass temporary clones (see `advanced.rs`), so an
     /// address cannot identify a mask: a dropped clone's address is reused by the next one.
-    masks: std::sync::Mutex<Vec<(photocraft_doc::VectorMask, VectorMaskSlot)>>,
+    masks: std::sync::Mutex<std::collections::HashMap<u64, Vec<(photocraft_doc::VectorMask, VectorMaskSlot)>>>,
+}
+
+/// Equal masks have equal fingerprints; unequal ones rarely share one.
+fn mask_fingerprint(mask: &photocraft_doc::VectorMask) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (mask.enabled, mask.linked, mask.density.to_bits(), mask.feather.to_bits(), mask.path.inverted, mask.path.fill_rule as u8, mask.path.subpaths.len())
+        .hash(&mut h);
+    for sub in &mask.path.subpaths {
+        (sub.closed, sub.op as u8, sub.knots.len()).hash(&mut h);
+        for k in &sub.knots {
+            (
+                k.anchor.x.to_bits(),
+                k.anchor.y.to_bits(),
+                k.in_ctrl.x.to_bits(),
+                k.in_ctrl.y.to_bits(),
+                k.out_ctrl.x.to_bits(),
+                k.out_ctrl.y.to_bits(),
+                k.smooth,
+            )
+                .hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 impl RenderVectorMasks {
     pub(crate) fn values(&self, mask: &photocraft_doc::VectorMask, rect: Rect) -> Vec<f32> {
         let slot = {
             let mut masks = self.masks.lock().unwrap_or_else(|e| e.into_inner());
-            match masks.iter().find(|(m, _)| m == mask) {
+            // A cheap content fingerprint picks the bucket, so a lookup compares only masks that
+            // already look alike instead of every mask the render has seen (quadratic in layers).
+            let bucket = masks.entry(mask_fingerprint(mask)).or_default();
+            match bucket.iter().find(|(m, _)| {
+                m.enabled == mask.enabled
+                    && m.linked == mask.linked
+                    && m.density.to_bits() == mask.density.to_bits()
+                    && m.feather.to_bits() == mask.feather.to_bits()
+                    && m.path == mask.path
+            }) {
                 Some((_, slot)) => slot.clone(),
                 None => {
                     let slot = VectorMaskSlot::default();
-                    masks.push((mask.clone(), slot.clone()));
+                    bucket.push((mask.clone(), slot.clone()));
                     slot
                 }
             }
@@ -50,6 +83,8 @@ pub(crate) struct Ctx<'a> {
     /// At most 1 MiB of tone tables, initialized once and shared by this render's tiles and bands.
     pub(crate) tone_luts: Vec<(&'a photocraft_doc::Adjustment, std::sync::OnceLock<[Vec<f32>; 4]>)>,
     pub(crate) vector_masks: RenderVectorMasks,
+    /// Feathered combined masks this render keeps across output tiles.
+    pub(crate) held_masks: super::masks::HeldMasks,
     pub(crate) cmyk_shapes: super::shape_split::RenderCmykShapes,
     pub(crate) projected_shapes: super::shape_split::RenderProjectedShapes,
     /// Effect maps used by this render, by cache key: built before the parallel tiles (see
@@ -83,6 +118,8 @@ pub(crate) struct Ctx<'a> {
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
     /// ([`adjust::tone_luts_depth_in`]); false for the split route's CMYK stand-ins.
     pub(crate) curve_levels: bool,
+    /// Native gradient inputs for the CMYK stand-in, kept out of whole-canvas caches.
+    pub(crate) ink_source: Option<(&'a Document, [usize; 3])>,
     /// The haze colours of this render's Dehaze layers (see [`HazeColours`]).
     pub(crate) haze: HazeColours,
 }
@@ -310,6 +347,7 @@ impl<'a> Ctx<'a> {
             mode: doc.mode,
             depth: doc.depth,
             vector_masks: RenderVectorMasks::default(),
+            held_masks: Default::default(),
             cmyk_shapes: Default::default(),
             projected_shapes: Default::default(),
             fx_maps: Default::default(),
@@ -321,6 +359,7 @@ impl<'a> Ctx<'a> {
             layer_keys: Default::default(),
             tone_luts: prepare_tones(&doc.layers, 0),
             curve_levels: true,
+            ink_source: None,
             haze: HazeColours::default(),
         }
     }

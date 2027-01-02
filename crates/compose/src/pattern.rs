@@ -39,14 +39,48 @@ struct PreparedState {
     reserved_bytes: usize,
 }
 
+#[derive(Default)]
+struct LiveTiles {
+    shared: HashMap<usize, Weak<Tile>>,
+    // Pin just the last direct surface so sequential output tiles can reuse its
+    // sparse index after all workers release it. Converted pixels stay weak.
+    recent_direct: Option<Arc<Tile>>,
+}
+
+impl LiveTiles {
+    fn remember(&mut self, key: usize, tile: &Arc<Tile>, direct: bool) {
+        if direct {
+            self.recent_direct = Some(Arc::clone(tile));
+        }
+        self.shared.retain(|_, w| w.strong_count() > 0);
+        self.shared.insert(key, Arc::downgrade(tile));
+    }
+}
+
 /// Patterns past the call's budget: converted one at a time under this lock, and shared by the
 /// workers using one at the same moment (a `Weak` per pattern), so the extra copies in memory are
 /// the patterns in use, not one per worker.
-#[derive(Default)]
 struct OverBudget {
-    live: Mutex<HashMap<usize, Weak<Tile>>>,
+    live: Mutex<LiveTiles>,
     warned: AtomicBool,
+    /// Bytes of working copies converted for patterns past the budget during this call.
+    converted: std::sync::atomic::AtomicU64,
+    /// Bytes the call may convert this way before it stops converting.
+    cap: u64,
 }
+
+impl Default for OverBudget {
+    fn default() -> Self {
+        Self { live: Mutex::default(), warned: AtomicBool::new(false), converted: std::sync::atomic::AtomicU64::new(0), cap: MAX_OVER_BUDGET_CONVERSION_BYTES }
+    }
+}
+
+/// Bytes of pattern working copies one rendering call converts again and again for patterns past
+/// its budget, before further requests sample the original surface directly. Every output tile converts such a
+/// pattern anew, so without a limit the work grows with tiles times pattern size. The limit is
+/// 32 conversions of the largest legal pattern, far past what a document that fits the budget
+/// (or a few patterns over it) needs.
+const MAX_OVER_BUDGET_CONVERSION_BYTES: u64 = 32 * photocraft_doc::pattern::MAX_WORKING_BYTES;
 
 /// Demand-prepared pixels owned by one rendering call, never by the document.
 pub(crate) struct PreparedPatterns<'a> {
@@ -214,7 +248,7 @@ impl<'a> PreparedPatterns<'a> {
                 // being built at once, not one per worker) and fine for a fallback: patterns
                 // that fit the budget never come here.
                 let mut live = self.over_budget.live.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(shared) = live.get(&key).and_then(Weak::upgrade) {
+                if let Some(shared) = live.shared.get(&key).and_then(Weak::upgrade) {
                     return Some(shared);
                 }
                 if !self.over_budget.warned.swap(true, Ordering::Relaxed) {
@@ -230,10 +264,24 @@ impl<'a> PreparedPatterns<'a> {
                         );
                     }
                 }
+                let cost = bytes? as u64;
+                if self
+                    .over_budget
+                    .converted
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(cost).filter(|&v| v <= self.over_budget.cap))
+                    .is_err()
+                {
+                    // Work is now proportional to requested samples, independent of
+                    // pattern dimensions. Match the normal tile's sample grid.
+                    let compact = p.pixel_count().saturating_mul(16) > photocraft_doc::pattern::MAX_WORKING_BYTES;
+                    let texels = Texels::Direct(Box::new(p.surface.clone()), self.space, compact);
+                    let tile = Arc::new(Tile::with_texels(p.width as usize, p.height as usize, texels, None));
+                    live.remember(key, &tile, true);
+                    return Some(tile);
+                }
                 let tile = self.build_tile(p).map(Arc::new)?;
-                live.retain(|_, w| w.strong_count() > 0);
                 if tile.source.is_some() {
-                    live.insert(key, Arc::downgrade(&tile));
+                    live.remember(key, &tile, false);
                 }
                 Some(tile)
             }
@@ -440,10 +488,14 @@ fn pattern_rgba_rows_in(p: &Pattern, space: impl Into<PatternSpace>, top: u32, b
     out.try_reserve_exact(pixels).ok()?;
     out.resize(pixels, [0.0f32; 4]);
     p.surface.read_rgba_into(Rect::new(0, top as i32, p.width as i32, bottom as i32), out);
-    let space = space.into();
+    convert_pattern(out, p.surface.format().mode, space.into());
+    Some(())
+}
+
+fn convert_pattern(out: &mut [[f32; 4]], source: ColorMode, space: PatternSpace) {
     let mode = space.mode();
     let paints_in = matches!(mode, ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Cmyk);
-    if paints_in && p.surface.format().mode != mode {
+    if paints_in && source != mode {
         if space == PatternSpace::ProfileGray
             && let Some(t) = rgb_to_profile_gray()
         {
@@ -454,7 +506,7 @@ fn pattern_rgba_rows_in(p: &Pattern, space: impl Into<PatternSpace>, top: u32, b
                     *q = [g, g, g, q[3]];
                 }
             }
-            return Some(());
+            return;
         }
         let fmt = PixelFormat::new(mode, SampleType::F32, true);
         let mut v = [0.0f32; 5];
@@ -463,7 +515,6 @@ fn pattern_rgba_rows_in(p: &Pattern, space: impl Into<PatternSpace>, top: u32, b
             *q = photocraft_raster::to_rgba(&fmt, v.get(..n).unwrap_or_default());
         }
     }
-    Some(())
 }
 
 /// The pattern colour (sRGB) to grey transform of [`PatternSpace::ProfileGray`]. `None` when the
@@ -509,6 +560,7 @@ const UNIT8: [f32; 256] = {
 
 /// A pattern's pixels as the sampler holds them.
 enum Texels {
+    Direct(Box<photocraft_raster::Surface>, PatternSpace, bool),
     /// Premultiplied `f32` RGBA, 16 bytes per pixel: any pattern that fits.
     Premultiplied(Vec<[f32; 4]>),
     /// Straight RGBA8, 4 bytes per pixel, premultiplied as each tap reads it (see [`UNIT8`]): a
@@ -594,6 +646,11 @@ impl Tile {
     /// `k`), and together they cover the pixel's whole footprint. `None` at 1 / [`MAX_TAPS`] and
     /// above, and when the copy is too large to hold: the taps then read the tile itself.
     fn minified(&self, inv_scale: f64) -> Option<Arc<Tile>> {
+        // Only a small direct tile may build a private prefilter (64 KiB
+        // per level). Larger ones filter at the requested taps instead.
+        if matches!(self.texels, Texels::Direct(..)) && self.w.saturating_mul(self.h) > 4096 {
+            return None;
+        }
         let spacing = inv_scale / MAX_TAPS as f64;
         if !spacing.is_finite() || spacing <= 1.0 {
             return None;
@@ -631,6 +688,7 @@ impl Tile {
         if w == 0 || h == 0 || len.checked_mul(std::mem::size_of::<[f32; 4]>())? > MAX_PREFILTER_BYTES {
             return None;
         }
+        let read_generation = photocraft_raster::spill::read_error_generation();
         let mut rows: Vec<[f32; 4]> = Vec::new();
         rows.try_reserve_exact(len).ok()?;
         let mut line: Vec<[f32; 4]> = Vec::new();
@@ -639,6 +697,11 @@ impl Tile {
             line.clear();
             line.extend((0..w).map(|x| self.at(x as i64, y as i64)));
             box_line(&line, k, |_, q| rows.push(q));
+        }
+        if let Texels::Direct(surface, ..) = &self.texels
+            && (photocraft_raster::spill::check_since(read_generation).is_err() || surface.scratch_health().is_err())
+        {
+            return None;
         }
         let mut out = vec_filled(len)?;
         for x in 0..w {
@@ -655,6 +718,18 @@ impl Tile {
         let yi = y.rem_euclid(self.h as i64) as usize;
         let i = yi * self.w + xi;
         match &self.texels {
+            Texels::Direct(surface, space, compact) => {
+                let mut p = surface.rgba(xi as i32, yi as i32);
+                convert_pattern(std::slice::from_mut(&mut p), surface.format().mode, *space);
+                if *compact {
+                    p = match surface.format().sample {
+                        SampleType::U8 => p.map(|v| UNIT8[(v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 as usize]),
+                        SampleType::U16 => p.map(|v| f32::from((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16) / 65535.0),
+                        _ => p,
+                    };
+                }
+                [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
+            }
             Texels::Premultiplied(px) => px.get(i).copied().unwrap_or_default(),
             Texels::Rgba8(px) => {
                 let [r, g, b, a] = px.get(i).copied().unwrap_or_default();
@@ -686,11 +761,17 @@ impl Tile {
         }
         let minified = self.minified(place.inv_scale);
         let tile = minified.as_deref().unwrap_or(self);
+        let direct_box = if matches!(tile.texels, Texels::Direct(..)) && place.inv_scale > MAX_TAPS as f64 {
+            let level = (place.inv_scale / MAX_TAPS as f64).log2().ceil() as usize;
+            1usize << level.min(PREFILTER_LEVELS)
+        } else {
+            0
+        };
         let mut acc = [0.0f32; 4];
         for j in 0..n {
             for i in 0..n {
                 let (u, v) = place.map(x + tap_offset(i, n), y + tap_offset(j, n));
-                let q = tile.sample_premul(u, v);
+                let q = if direct_box == 0 { tile.sample_premul(u, v) } else { tile.direct_box_sample(u, v, direct_box) };
                 for c in 0..4 {
                     acc[c] += q[c];
                 }
@@ -698,6 +779,35 @@ impl Tile {
         }
         let k = 1.0 / (n * n) as f32;
         unpremultiply([acc[0] * k, acc[1] * k, acc[2] * k, acc[3] * k])
+    }
+
+    /// Average the tap's footprint without a full-size converted tile. For
+    /// short boxes use the exact half-weight ends of box_line. For wider
+    /// boxes sample three equal intervals per axis, avoiding a power-of-two
+    /// stride on periodic artwork. Work stays independent of the tile size.
+    fn direct_box_sample(&self, u: f64, v: f64, width: usize) -> [f32; 4] {
+        let exact = width <= 4;
+        let n = if exact { width + 1 } else { 3 };
+        let axis = |i| {
+            if exact {
+                let weight = if i == 0 || i == width { 0.5 } else { 1.0 };
+                (i as f64 - width as f64 * 0.5, weight / width as f64)
+            } else {
+                (tap_offset(i, n) * width as f64, 1.0 / n as f64)
+            }
+        };
+        let mut sum = [0.0f64; 4];
+        for j in 0..n {
+            let (dy, wy) = axis(j);
+            for i in 0..n {
+                let (dx, wx) = axis(i);
+                let p = self.sample_premul(u + dx, v + dy);
+                for c in 0..4 {
+                    sum[c] += f64::from(p[c]) * wx * wy;
+                }
+            }
+        }
+        sum.map(|v| v as f32)
     }
 
     /// Bilinear, wrapping sample, premultiplied.
@@ -1114,6 +1224,30 @@ mod tests {
     }
 
     #[test]
+    fn patterns_past_the_budget_stop_converting_after_the_call_cap() {
+        let patterns = [checker()];
+        let one = patterns[0].working_bytes();
+        let mut uncached = PreparedPatterns::new(&patterns, 0);
+        uncached.over_budget.cap = 2 * one;
+        // Each tile that asks converts again (nothing keeps the copy alive between requests).
+        assert!(uncached.get(&patterns[0].id, "").is_some());
+        assert!(uncached.get(&patterns[0].id, "").is_some());
+        let direct = uncached.get(&patterns[0].id, "").unwrap();
+        assert!(matches!(direct.texels, Texels::Direct(..)));
+        let weak = Arc::downgrade(&direct);
+        drop(direct);
+        let direct = uncached.get(&patterns[0].id, "").unwrap();
+        assert!(Arc::ptr_eq(&direct, &weak.upgrade().unwrap()));
+        assert_eq!(uncached.over_budget.converted.load(Ordering::Relaxed), 2 * one);
+        let full = Tile::new(&patterns[0]).unwrap();
+        let placement = Placement::new(Rect::EMPTY, false, (0.3, 0.7), 0.045, 45.0);
+        assert_eq!(direct.sample_area(&placement, 0.5, 0.5), full.sample_area(&placement, 0.5, 0.5));
+        for i in -8..8 {
+            assert_eq!(direct.sample(i as f64, 0.5), full.sample(i as f64, 0.5));
+        }
+    }
+
+    #[test]
     fn identity_placement_tiles_exactly() {
         let patterns = [checker()];
         let prepared = PreparedPatterns::new(&patterns, PREPARED_PATTERN_BYTES);
@@ -1380,11 +1514,20 @@ mod tests {
                 }
             }
         }
-        let t = Tile::new(&Pattern::new("diagonals", s, 16, 16)).unwrap();
+        let patterns = [Pattern::new("diagonals", s, 16, 16)];
+        let t = Tile::new(&patterns[0]).unwrap();
+        let mut uncached = PreparedPatterns::new(&patterns, 0);
+        uncached.over_budget.cap = 0;
+        let direct = uncached.get(&patterns[0].id, "").unwrap();
+        assert!(matches!(direct.texels, Texels::Direct(..)));
         for scale in [0.045, 0.011] {
             for angle in [0.0, 15.0, 45.0] {
                 let place = Placement::new(Rect::EMPTY, false, (0.3, 0.7), scale, angle);
                 let px = render(&t, &place, Rect::new(0, 0, 64, 64));
+                for x in 0..8 {
+                    let p = direct.sample_area(&place, x as f64 + 0.5, 0.5);
+                    assert!((p[0] - 0.75).abs() < 0.05, "direct tile at {scale}, {angle} degrees");
+                }
                 let worst = px.iter().map(|p| (p[0] - 0.75).abs()).fold(0.0f32, f32::max);
                 assert!(worst < 0.05, "{scale} at {angle} degrees strays {worst} from the lines' mean");
                 assert!(px.iter().all(|p| p[3] == 1.0), "an opaque pattern stays opaque");

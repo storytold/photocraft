@@ -285,11 +285,31 @@ impl LayerMask {
             out.resize(n, 1.0);
             return;
         }
-        self.surface.read_region_into(r, out);
         let ch = self.surface.channels();
         if ch > 1 {
-            let v: Vec<f32> = out.chunks_exact(ch).map(|p| p[0]).collect();
-            *out = v;
+            // Read each tile once, even for a row too wide for the scratch budget.
+            // A whole tile has 256² pixels, each with at most five channels.
+            let width = r.width() as usize;
+            out.clear();
+            out.resize(n, 0.0);
+            let mut tile = Vec::new();
+            for coord in r.tiles() {
+                let part = coord.rect().intersect(&r);
+                if part.is_empty() {
+                    continue;
+                }
+                self.surface.read_region_into(part, &mut tile);
+                let x = part.x0.abs_diff(r.x0) as usize;
+                let y = part.y0.abs_diff(r.y0) as usize;
+                for (j, row) in tile.chunks_exact(part.width() as usize * ch).enumerate() {
+                    let start = (y + j) * width + x;
+                    for (v, pix) in out[start..].iter_mut().zip(row.chunks_exact(ch)) {
+                        *v = pix[0];
+                    }
+                }
+            }
+        } else {
+            self.surface.read_region_into(r, out);
         }
         if self.density < 1.0 {
             for v in out.iter_mut() {
@@ -2101,5 +2121,45 @@ mod id_tests {
         assert!(super::LayerId::fresh().0 > far);
         super::ensure_ids_above(3); // never moves backwards
         assert!(super::DocId::fresh().0 > far);
+    }
+}
+
+#[cfg(test)]
+mod mask_values_tests {
+    use super::*;
+    use photocraft_color::PixelFormat;
+
+    #[test]
+    fn a_wide_mask_row_keeps_each_tile_in_place() {
+        let mut mask = LayerMask::reveal_all();
+        mask.surface = Surface::new(PixelFormat::RGBA32F);
+        let r = Rect::new(-2, -1, 1 << 20, 1);
+        mask.surface.write_pixel(-1, -1, &[0.25, 0.5, 0.75, 1.0]);
+        mask.surface.write_pixel((1 << 20) - 1, 0, &[0.75, 0.5, 0.25, 1.0]);
+        let mut out = Vec::new();
+        mask.values_into(r, &mut out);
+        assert_eq!(out.len(), r.width() as usize * 2);
+        assert_eq!(out[1], 0.25);
+        assert_eq!(out.last(), Some(&0.75));
+        assert_eq!(out[r.width() as usize], 0.0);
+    }
+
+    #[test]
+    fn a_multichannel_mask_reads_its_first_channel_across_tiles() {
+        let (w, h) = (700u32, 400u32);
+        let mut surface = Surface::new(PixelFormat::RGBA32F);
+        let r = Rect::from_xywh(0, 0, w, h);
+        let mut data = vec![0.0f32; (w * h * 4) as usize];
+        for (i, p) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[0] = (i % 251) as f32 / 255.0;
+            p[1] = 0.9;
+        }
+        surface.write_region(r, &data);
+        let mut mask = LayerMask::reveal_all();
+        mask.surface = surface;
+        let mut out = Vec::new();
+        mask.values_into(r, &mut out);
+        assert_eq!(out.len(), (w * h) as usize);
+        assert!(out.iter().enumerate().all(|(i, v)| (*v - (i % 251) as f32 / 255.0).abs() < 1e-6));
     }
 }

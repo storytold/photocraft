@@ -1781,7 +1781,7 @@ proptest! {
         let inks = split::stand_in(&d, [3, 0, 3]);
         let render = |tile: i32| {
             let mut out = CmykBuffer::transparent(d.bounds());
-            let done = split::render_stand_ins(&inks, &inks, d.bounds(), 0, tile, |b| {
+            let done = split::render_stand_ins(None, &inks, &inks, d.bounds(), 0, tile, |b| {
                 super::place(&mut out, &b);
                 Ok::<(), ()>(())
             });

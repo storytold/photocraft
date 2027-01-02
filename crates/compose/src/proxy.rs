@@ -125,11 +125,16 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
     let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
     let area = Rect::new(b.x0.div_euclid(k), b.y0.div_euclid(k), up(b.x1), up(b.y1));
     let (kk, side) = (i64::from(k), i64::from(TILE_SIZE));
+    // The source pixel that result pixel `v` samples, kept on the surface: the first pixel of a surface at the
+    // i32 limit would sample below it.
+    let source = |v: i32| (i64::from(v) * kk).max(i64::from(i32::MIN));
     // The source tile that result pixel `from` samples, and where the pixels sampling it end.
     let run = |from: i32, end: i32| {
-        let tile = (i64::from(from) * kk).div_euclid(side);
+        let at = source(from);
+        let tile = at.div_euclid(side);
         let next = (tile + 1) * side;
-        let stop = next.div_euclid(kk) + i64::from(next.rem_euclid(kk) != 0);
+        // A pixel kept on the surface is a run of its own: the ones after it sample every `k`-th from their own place.
+        let stop = if at == i64::from(from) * kk { next.div_euclid(kk) + i64::from(next.rem_euclid(kk) != 0) } else { i64::from(from) + 1 };
         (tile as i32, stop.min(i64::from(end)) as i32)
     };
     // One job per result tile and row of source tiles, holding each source tile while it picks
@@ -145,7 +150,7 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
                 let src = src.bytes();
                 for y in ys.clone() {
                     let to = at(i64::from(x), i64::from(y - ys.start));
-                    let from = at(i64::from(x) * kk, (i64::from(y) * kk).rem_euclid(side));
+                    let from = at(source(x), source(y).rem_euclid(side));
                     pick(&mut rows[to..to + (x_end - x) as usize * bpp], &src[from..], bpp, k as usize);
                 }
             }
@@ -171,7 +176,15 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
         bands.into_iter().for_each(fill_band);
     };
     let tile = |c: TileCoord| (c, out.filled_tile(|dst| fill(dst, c.rect().intersect(&area))));
-    let tiles: Vec<(TileCoord, Arc<Tile>)> = super::par::map(&area.tiles().collect::<Vec<_>>(), |c| tile(*c));
+    // Only result tiles that some stored source tile feeds are built: the gap between distant tiles stays the
+    // default pixel (which is what the source holds there) instead of being visited tile by tile.
+    let mut todo = std::collections::BTreeSet::new();
+    for (c, _) in s.tiles() {
+        let r = c.rect();
+        let lower = |v: i32| if v == i32::MIN { v.div_euclid(k) } else { up(v) };
+        todo.extend(Rect::new(lower(r.x0), lower(r.y0), up(r.x1), up(r.y1)).intersect(&area).tiles());
+    }
+    let tiles: Vec<(TileCoord, Arc<Tile>)> = super::par::map(&todo.into_iter().collect::<Vec<_>>(), |c| tile(*c));
     out.put_tiles(tiles);
     out
 }
@@ -442,6 +455,31 @@ pub fn average_faithful(doc: &Document) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downsampling_distant_tiles_builds_only_their_own_output_tiles() {
+        // The rows between these pixels would be 2^30 wide and 2^29 tall at k = 2.
+        let fmt = photocraft_color::PixelFormat::RGBA8;
+        let mut s = Surface::new(fmt);
+        s.write_pixel(-1_000_000_000, -1_000_000_000, &[1.0, 0.0, 0.0, 1.0]);
+        s.write_pixel(1_000_000_000, 1_000_000_000, &[0.0, 1.0, 0.0, 1.0]);
+        let small = downsample(&s, 2);
+        assert_eq!(small.pixel(-500_000_000, -500_000_000), vec![1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(small.pixel(500_000_000, 500_000_000), vec![0.0, 1.0, 0.0, 1.0]);
+        assert!(small.tile_count() <= 2);
+        // A factor beyond the row-read limit samples pixel by pixel.
+        s.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+        let huge = downsample(&s, 1 << 20);
+        assert_eq!(huge.pixel(0, 0), s.pixel(0, 0));
+    }
+
+    #[test]
+    fn downsampling_keeps_the_saturated_lower_edge() {
+        let mut s = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        s.write_pixel(i32::MIN, i32::MIN, &[0.0, 1.0, 0.0, 1.0]);
+        let k = i32::MIN.div_euclid(3);
+        assert_eq!(downsample(&s, 3).pixel(k, k), vec![0.0, 1.0, 0.0, 1.0]);
+    }
     use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
     use photocraft_doc::vector::{Knot, Path, Subpath, VectorMask};
     use photocraft_doc::{Fill, FxCommon, GradientStyle, LayerMask};
