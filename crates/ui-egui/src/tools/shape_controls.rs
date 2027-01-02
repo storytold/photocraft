@@ -596,6 +596,24 @@ fn normal_rect([x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
     (w > 0.0 && h > 0.0 && [x, y, w, h].iter().all(|v| v.is_finite())).then_some([x, y, w, h])
 }
 
+/// A star's outer point `vertex` (between `prev` and `next`) as a corner widget: shown at radius `shown`, and stopping at
+/// `most`, the largest outer radius the star draws. The widget's own most is what `fillet` allows, half of each side, so
+/// its neighbours are put on the same two edges, far enough out that the half-side reach is `most`. A star whose outer
+/// points take no radius gets neighbours on the vertex itself, which have no widget.
+fn star_outer_corner(vertex: [f64; 2], prev: [f64; 2], next: [f64; 2], most: f64, shown: f64) -> CornerPoint {
+    let unit = |to: [f64; 2]| {
+        let (dx, dy) = (to[0] - vertex[0], to[1] - vertex[1]);
+        let length = dx.hypot(dy);
+        [dx / length, dy / length]
+    };
+    let (u1, u2) = (unit(prev), unit(next));
+    let half = (u1[0] * u2[0] + u1[1] * u2[1]).clamp(-1.0, 1.0).acos() / 2.0;
+    let reach = if most > 0.0 { 2.0 * most / half.tan() } else { 0.0 };
+    let reach = if reach.is_finite() { reach } else { 0.0 };
+    let along = |u: [f64; 2]| Point::new(vertex[0] + u[0] * reach, vertex[1] + u[1] * reach);
+    CornerPoint::new(Point::new(vertex[0], vertex[1]), along(u1), along(u2), shown, CornerKind::Round)
+}
+
 /// A shape layer's live shape as a widget target, if it has corners: a rectangle's four, each with its own
 /// radius; a polygon's top vertex, a star's outer points, or a triangle's three, sharing one.
 fn corner_target(layer: u64, live: &LiveShape) -> Option<CornerTarget> {
@@ -611,22 +629,35 @@ fn corner_target(layer: u64, live: &LiveShape) -> Option<CornerTarget> {
             let corners = (0..4).map(|i| CornerPoint::new(at(v[i]), at(v[(i + 3) % 4]), at(v[(i + 1) % 4]), radii[i], CornerKind::Round)).collect();
             Some(CornerTarget::new(layer, corners, true))
         }
-        LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box, .. } => {
+        LiveShape::Polygon { rect, sides, star_ratio, corner_radius, inner_corner_radius, fills_box } => {
             let [x, y, w, h] = normal_rect(rect)?;
-            if !(star_ratio.is_finite() && corner_radius.is_finite()) {
+            if !(star_ratio.is_finite() && corner_radius.is_finite() && inner_corner_radius.is_finite()) {
                 return None;
             }
             let sharp = shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box);
-            let vertices: Vec<[f64; 2]> = sharp.subpaths.first()?.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
+            let sub = sharp.subpaths.first()?;
+            let vertices: Vec<[f64; 2]> = sub.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
             let n = vertices.len();
             // A plain polygon (every vertex rounds, so vertex 1 does) has one widget, at its first vertex: the
             // top one, or for an even side count the first one of the flat top edge (#13314). A star keeps one
             // at each outer point; its inner points stay sharp, so they have no widget.
             let star = !shapes::polygon_rounds_vertex(star_ratio, 1);
+            // A star's outer points take what the whole edges leave after the inner arcs, as `round_star` draws
+            // them: the widgets show that radius and stop at that most, not at half an edge.
+            let star_limits = star.then(|| {
+                let shown = shapes::star_corner_radii(sub, corner_radius, inner_corner_radius).0;
+                (shapes::star_corner_radii(sub, 1e12, inner_corner_radius).0, shown)
+            });
             let corners = (0..n)
                 .filter(|&i| shapes::polygon_rounds_vertex(star_ratio, i))
                 .take(if star { n } else { 1 })
-                .map(|i| CornerPoint::new(at(vertices[i]), at(vertices[(i + n - 1) % n]), at(vertices[(i + 1) % n]), corner_radius.max(0.0), CornerKind::Round))
+                .map(|i| {
+                    let (vertex, prev, next) = (vertices[i], vertices[(i + n - 1) % n], vertices[(i + 1) % n]);
+                    match star_limits {
+                        Some((most, shown)) => star_outer_corner(vertex, prev, next, most, shown),
+                        None => CornerPoint::new(at(vertex), at(prev), at(next), corner_radius.max(0.0), CornerKind::Round),
+                    }
+                })
                 .collect();
             Some(CornerTarget::new(layer, corners, false))
         }
@@ -678,11 +709,15 @@ pub(crate) fn live_corners(app: &PhotocraftApp) -> Vec<CornerTarget> {
 }
 
 /// The radius `radius` a polygon's drag may reach: at most the smallest maximum over all the vertices that round,
-/// not only the one with a widget, so every corner rounds to the same radius. Other shapes keep `radius`.
+/// not only the one with a widget, so every corner rounds to the same radius. A star's is what `round_star` draws: the
+/// whole edges less the inner arcs. Other shapes keep `radius`.
 fn shared_radius(live: &LiveShape, radius: f64) -> f64 {
-    let LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } = *live else { return radius };
+    let LiveShape::Polygon { rect, sides, star_ratio, inner_corner_radius, fills_box, .. } = *live else { return radius };
     let Some([x, y, w, h]) = normal_rect(rect) else { return radius };
     let Some(sub) = shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box).subpaths.into_iter().next() else { return radius };
+    if !shapes::polygon_rounds_vertex(star_ratio, 1) {
+        return shapes::star_corner_radii(&sub, radius, inner_corner_radius).0;
+    }
     let v: Vec<[f64; 2]> = sub.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
     let n = v.len();
     let tightest = (0..n)
