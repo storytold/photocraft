@@ -779,6 +779,10 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if crate::presets::patterns::drop_does_nothing(s, id, params) {
         return Ok(None);
     }
+    // A style dropped where only the Background is makes it active and adds no History step, so the piece stays too.
+    if crate::presets::styles::drop_only_selects(s, id, params) {
+        return Ok(None);
+    }
     // Arrange Slice with the slice already at that end changes nothing, so the piece stays too.
     if crate::slice_cmds::arrange_does_nothing(s, id, params) {
         return Ok(None);

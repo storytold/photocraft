@@ -110,3 +110,70 @@ fn a_refused_style_leaves_a_floating_selection_floating() {
         assert!(s.active().unwrap().floating.is_some(), "{key}: still floating");
     }
 }
+
+// #32112: a style dropped on the canvas while a moved selection floats. A call that changes nothing (a malformed point, a
+// drop where only the Background is) leaves the piece floating and adds no History step.
+
+/// A 16×16 document with a red 8×8 square on the active layer, the layer's 4×4 corner floating 3 pixels away, and the
+/// name of a library style with effects.
+fn floating_piece_session() -> (Session, LayerId, String) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "square"})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    // Asked before the piece floats: any command but the floating ones drops it.
+    let library = s.execute("style.presets.list", json!({})).unwrap();
+    let mut styles = library["groups"].as_array().unwrap().iter().flat_map(|group| group["presets"].as_array().unwrap());
+    let style = styles.find(|style| style["effects"].as_array().is_some_and(|effects| !effects.is_empty())).unwrap()["name"].as_str().unwrap().to_owned();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "dy": 3})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    (s, layer, style)
+}
+
+#[test]
+fn a_malformed_point_leaves_a_floating_selection_floating() {
+    for at in [json!([1]), json!([1, 2, 3]), json!("1,2"), json!([1.5, 2]), json!([1, "2"]), json!([1, 5_000_000_000_i64])] {
+        let (mut s, layer, style) = floating_piece_session();
+        let before = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.entries();
+        let error = s.execute(APPLY, json!({"preset": style, "at": at})).unwrap_err().to_string();
+        assert!(error.contains("`at`"), "{at}: {error}");
+        let state = s.active().unwrap();
+        assert!(state.floating.is_some(), "{at}: still floating");
+        assert!(std::sync::Arc::ptr_eq(&state.doc, &before), "{at}: the document is untouched");
+        assert_eq!(state.history.entries(), steps, "{at}: no history step");
+        assert_eq!(state.active_layer, Some(layer), "{at}: the active layer stays");
+    }
+}
+
+#[test]
+fn a_drop_where_only_the_background_is_keeps_a_floating_selection_floating() {
+    // Away from the piece, then inside it: the piece is on the Background itself the second time.
+    for (on_background, at) in [(false, [15, 15]), (true, [13, 13])] {
+        let (mut s, layer, style) = floating_piece_session();
+        let background = s.active().unwrap().doc.layers[0].id;
+        if on_background {
+            s.execute("select.drop", json!({})).unwrap();
+            s.execute("layer.select", json!({"layer": background.0})).unwrap();
+            // The Background's 4×4 piece at (8, 8) floats to (11, 11), away from the square.
+            s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
+            s.execute("select.float", json!({"dx": 3, "dy": 3})).unwrap();
+            assert!(s.active().unwrap().floating.is_some());
+        }
+        let before = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.entries();
+        let reply = s.execute(APPLY, json!({"preset": style, "at": at})).unwrap();
+        assert_eq!(reply["layers"], json!([]), "{at:?}");
+        let state = s.active().unwrap();
+        assert_eq!(state.active_layer, Some(background), "{at:?}: the Background is active");
+        assert!(crate::float_cmds::floating(state).is_some(), "{at:?}: still floating ({layer:?} was active)");
+        assert!(std::sync::Arc::ptr_eq(&state.doc, &before), "{at:?}: the document is untouched");
+        assert_eq!(state.history.entries(), steps, "{at:?}: no history step");
+    }
+}

@@ -213,12 +213,18 @@ fn each_panel_uses_a_preset_its_own_way() {
         panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), gradient_drop, none)),
         run("pattern.presets.apply", json!({"pattern": "p", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
     );
+    // A style dropped on the canvas names the drop point (#32112); off the document it keeps going to the selected layers.
+    assert_eq!(
+        panel_act(&app, STYLES, &PresetEvent::drop_at(item("s"), gradient_drop, none)),
+        run("style.presets.apply", json!({"preset": "s", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+    );
     let canvas = canvas_drop_rect(&app).shrink(2.0);
     let bounds = app.session.active().unwrap().doc.bounds();
     let pasteboard = [canvas.left_top(), canvas.right_top(), canvas.left_bottom(), canvas.right_bottom()]
         .into_iter()
         .find(|p| crate::canvas::document_display::doc_point_at(&app, *p).is_some_and(|doc| !bounds.contains(doc.x.floor() as i32, doc.y.floor() as i32)))
         .expect("the canvas shows pasteboard around the small document");
+    assert_eq!(panel_act(&app, STYLES, &PresetEvent::drop_at(item("s"), pasteboard, none)), run("style.presets.apply", json!({"preset": "s"})));
     assert_eq!(panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), pasteboard, none)), None);
     assert_eq!(panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), pasteboard, none)), None);
     // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side, as one
