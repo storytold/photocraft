@@ -556,12 +556,16 @@ pub(crate) fn check_fits(w: u32, h: u32, needed: u64, available: Option<u64>) ->
     if needed.checked_add(RESERVE).is_some_and(|n| n <= available) {
         return Ok(());
     }
-    let gb = |b: u64| b as f64 / 1e9;
-    Err(IoError::Unsupported(format!(
-        "not enough memory to open this {w} × {h} px image: it needs about {:.1} GB and {:.1} GB is free",
-        gb(needed),
-        gb(available)
-    )))
+    // A phone photo and the process's remaining allowance can both round to
+    // "0.0 GB". Show the reserve too: the pixels alone may fit (#14757).
+    let reserve = size_text(RESERVE);
+    let reason = if needed == 0 {
+        format!("the {reserve} free-memory reserve is unavailable")
+    } else {
+        format!("it needs about {} plus a {reserve} reserve", size_text(needed))
+    };
+    let advice = low_memory_advice(&Some(available));
+    Err(IoError::Unsupported(format!("not enough memory to open this {w} × {h} px image: {reason}{advice}")))
 }
 
 /// Sets a thread-local mock memory snapshot for testing policy and import admission.
@@ -733,13 +737,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_imports_report_measured_memory_and_the_reserve() {
+        let refusal = |free| check_fits(4000, 3000, 45 << 20, Some(free)).unwrap_err().to_string();
+        let message = refusal(9 << 20);
+        assert!(message.contains("45 MiB") && message.contains("9 MiB") && message.contains("512 MiB"), "{message}");
+        assert!(!message.contains("0.0 GB"));
+        assert!(refusal(0).contains("no free memory"));
+        let covered = check_fits(4000, 3000, 0, Some(0)).unwrap_err().to_string();
+        assert!(covered.contains("512 MiB") && !covered.contains("0 B"), "{covered}");
+    }
+
+    #[test]
     fn an_import_that_does_not_fit_is_refused() {
         let gb = 1u64 << 30;
         assert!(check_fits(10, 10, 4 * gb, None).is_ok(), "unknown: no check");
         assert!(check_fits(10, 10, 4 * gb, Some(8 * gb)).is_ok());
         assert!(check_fits(10, 10, 4 * gb, Some(4 * gb + RESERVE)).is_ok());
         let e = check_fits(100_000, 100_000, 30 * gb, Some(16 * gb)).unwrap_err().to_string();
-        assert!(e.contains("not enough memory") && e.contains("100000 × 100000") && e.contains("32.2 GB"), "{e}");
+        assert!(e.contains("not enough memory") && e.contains("100000 × 100000") && e.contains("30.0 GiB"), "{e}");
         assert!(check_fits(10, 10, 4 * gb, Some(4 * gb)).is_err(), "no room for the reserve");
         assert!(check_fits(10, 10, u64::MAX, Some(u64::MAX)).is_err());
     }

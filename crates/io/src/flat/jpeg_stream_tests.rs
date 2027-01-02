@@ -317,6 +317,25 @@ fn the_tiles_are_admitted_against_free_memory_first() {
     assert!(import_jpeg_streamed_with("t", &bytes, &opts, &Interrupt::NONE, 0, || None).unwrap().is_some(), "unknown free memory is not a refusal");
 }
 
+/// #14757: the image can fit when part of its layer can live on the scratch disk.
+/// The decoder's working set and the free-memory reserve still need actual RAM.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn scratch_room_can_cover_streamed_tiles_but_never_decoder_buffers() {
+    let bytes = Jpeg::new(513, 520, ColorType::Rgb).bytes();
+    let opts = crate::ImportOptions::default();
+    let tiles = tile_bytes(513, 520, 4);
+    let room = crate::memory::RESERVE + tiles / 2;
+    let open = || import_jpeg_streamed_with("t", &bytes, &opts, &Interrupt::NONE, 0, || Some(room));
+    crate::memory::with_mock_scratch(Some(tiles / 2 - 1), || assert!(open().is_err()));
+    crate::memory::with_mock_scratch(Some(tiles / 2), || assert!(open().unwrap().is_some()));
+    crate::memory::with_mock_scratch(Some(2 * tiles), || {
+        let shape = Shape { width: 513, height: 520, layout: ChannelLayout::Rgb, sample: CSample::U8 };
+        assert!(RowStream::with_working(shape, tiles / 2 + 1, Some(room)).is_err());
+        assert!(RowStream::with_working(shape, 0, Some(crate::memory::RESERVE - 1)).is_err());
+    });
+}
+
 /// A size the default limits open is admitted by its tiles alone, as the whole-image path admits
 /// it, not refused for the decoder's groups, which a small image never fills.
 #[test]

@@ -1304,7 +1304,13 @@ impl RowStream {
     fn with_working(header: Shape, working: u64, available: Option<u64>) -> Result<Self, IoError> {
         let (_, target_layout, _, csample) = flat_target(header.layout, header.sample);
         let bpp = surface_format(target_layout, csample).bytes_per_pixel() as u64;
-        let needed = tile_bytes(header.width, header.height, bpp).saturating_add(working);
+        // Streamed JPEG and PNG tiles can spill just like streamed TIFF tiles (#14757).
+        // Only ask about scratch room when RAM alone would not suffice.
+        let tiles = tile_bytes(header.width, header.height, bpp);
+        let mut needed = tiles.saturating_add(working);
+        if available.is_some_and(|free| needed > free.saturating_sub(crate::memory::RESERVE)) {
+            needed = tiles.saturating_sub(crate::memory::scratch_credit(tiles)).saturating_add(working);
+        }
         crate::memory::check_fits(header.width, header.height, needed, available)?;
         Ok(Self {
             surface: Surface::new(surface_format(target_layout, csample)),
