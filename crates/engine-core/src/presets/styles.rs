@@ -249,7 +249,7 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
 }
 
 /// Writes a preset onto one layer: replaces its effects, or appends to them when `add`.
-fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: bool) {
+pub(crate) fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: bool) {
     if add {
         l.effects.items.extend(effects.iter().cloned());
     } else {
@@ -285,7 +285,11 @@ pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id != "style.presets.apply" || p.get("add").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
-    let ids = targets(s, p);
+    check_background(s, &targets(s, p), id)
+}
+
+/// The refusal of [`admit_apply`] for the command `id`.
+pub(crate) fn check_background(s: &Session, ids: &[photocraft_doc::LayerId], id: &str) -> Result<()> {
     if !ids.is_empty() && s.active().is_some_and(|d| ids.iter().all(|id| d.doc.is_background(*id))) {
         return Err(bad(id, "the Background can't have a style; nothing was applied"));
     }
@@ -295,7 +299,7 @@ pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
 /// Refuses a style when every layer it would go to has Lock All of its own (#32107). Several layers of which only some
 /// are locked still all take it (not measured). Not part of the command's `enabled` check: that one sees only the
 /// active layer, and would refuse a call whose `layers` name an unlocked one.
-fn check_locks(s: &Session, ids: &[photocraft_doc::LayerId]) -> Result<()> {
+pub(crate) fn check_locks(s: &Session, ids: &[photocraft_doc::LayerId]) -> Result<()> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     match ids.first() {
         Some(first) if ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all)) => crate::layer_style::check_not_lock_all(s, *first),
