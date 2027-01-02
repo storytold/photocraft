@@ -144,14 +144,23 @@ fn another_active_board_or_the_preference_changes_the_targets() {
     assert!(!pulls_at(&app, 350.0) && pulls_at(&app, 700.0), "B's guide alone");
 }
 
+/// With no board active a board's guide is not drawn, so it does not pull; Show Inactive Artboard Guides draws them as
+/// canvas guides, and they pull everywhere.
 #[test]
-fn with_no_active_board_every_guide_pulls_everywhere() {
+fn with_no_active_board_a_boards_guide_pulls_only_while_inactive_guides_are_shown() {
     let (mut app, ..) = app();
     app.run("select.deselectLayers", json!({})).unwrap();
     assert!(app.session.active().unwrap().active_layer.is_none());
-    let targets = targets(&app, 0, &[]);
     let kinds = craft::behavior::geometry::SnapKinds::ALL;
-    for (along, at) in [(Axis::Y, 350.0), (Axis::Y, 700.0), (Axis::X, 210.0)] {
-        assert!(targets.nearest_at(along, at, (600.0, 640.0), 1.0, kinds).is_some(), "the guide at {at}, beside every board");
+    for shown in [false, true] {
+        show_inactive(&mut app, shown);
+        let targets = targets(&app, 0, &[]);
+        for (along, at) in [(Axis::Y, 350.0), (Axis::Y, 700.0), (Axis::X, 210.0)] {
+            assert_eq!(
+                targets.nearest_at(along, at, (600.0, 640.0), 1.0, kinds).is_some(),
+                shown,
+                "the guide at {at}, beside every board, inactive guides shown: {shown}"
+            );
+        }
     }
 }

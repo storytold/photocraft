@@ -187,17 +187,14 @@ pub(crate) fn reveal_kind_at(app: &mut PhotocraftApp, vertical: bool, position: 
     app.reveal_guide_kinds(GuideKinds { canvas: !on_board, artboard: on_board });
 }
 
-/// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden.
+/// Runs `command`, which adds guides, and turns on both kinds of guide, as New Guide does, whatever was off before.
 pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
     let before = app.session.active().map(|st| st.doc.guides.clone()).unwrap_or_default();
     let result = app.run_typed(command, params)?;
-    if let Some(st) = app.session.active().filter(|st| GuideKinds::shown(app, Some(st.doc.id)).any()) {
-        let mut added = st.doc.guides.clone();
-        // The command adds its guides after those already there.
-        added.vertical.drain(..before.vertical.len().min(added.vertical.len()));
-        added.horizontal.drain(..before.horizontal.len().min(added.horizontal.len()));
-        let kinds = GuideKinds::among(&st.doc, &added);
-        app.reveal_guide_kinds(kinds);
+    let added_any =
+        app.session.active().is_some_and(|st| st.doc.guides.vertical.len() > before.vertical.len() || st.doc.guides.horizontal.len() > before.horizontal.len());
+    if added_any {
+        app.reveal_guide_kinds(GuideKinds::ALL);
     }
     Ok(result)
 }
@@ -206,7 +203,8 @@ pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: 
 /// rect, with whether it is the active one): its look and where it runs along its length, or `None` when it is not
 /// drawn (#8650). A guide of a board ([`crosses`]) runs only across that board; the active board wins over the
 /// others. A guide on no board is a canvas guide and runs across the whole view, as before. While no board is active
-/// every guide looks like a canvas guide, but `kinds` still hides a board's guide by its own kind (#26787).
+/// a board's guide is not drawn unless Show Inactive Artboard Guides is on; then it looks like a canvas guide.
+/// `kinds` hides a guide by its own kind too (#26787).
 fn place(boards: &[(bool, DocRect)], kinds: GuideKinds, looks: &Looks, vertical: bool, position: f64) -> Option<(Look, Option<(f64, f64)>)> {
     if !kinds.includes(on_any(boards, vertical, position)) {
         return None;
@@ -214,7 +212,8 @@ fn place(boards: &[(bool, DocRect)], kinds: GuideKinds, looks: &Looks, vertical:
     let on = |rect: &DocRect| crosses(rect, vertical, position);
     let span = |rect: &DocRect| if vertical { (rect.y0, rect.y1) } else { (rect.x0, rect.x1) };
     if !boards.iter().any(|(active, _)| *active) {
-        return Some((looks.canvas, None));
+        let on_board = on_any(boards, vertical, position);
+        return (!on_board || looks.inactive.is_some()).then_some((looks.canvas, None));
     }
     if let Some((_, rect)) = boards.iter().find(|(active, rect)| *active && on(rect)) {
         return Some((looks.board, Some(span(rect))));

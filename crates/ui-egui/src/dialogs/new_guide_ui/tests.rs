@@ -239,13 +239,13 @@ fn an_edit_onto_or_off_a_board_keeps_the_guide_shown() {
     }
 }
 
-/// #26787: a new guide shows even when only its kind was hidden, also over a hidden one at the same place; with every
-/// guide hidden it stays hidden.
+/// #26787, #29382: a new guide shows whichever kinds were hidden, also over a hidden one at the same place, and with
+/// every guide hidden too, as New Guide turns on both kinds.
 #[test]
-fn a_new_guide_shows_its_kind_unless_every_guide_is_hidden() {
+fn a_new_guide_shows_whichever_kinds_were_hidden() {
     let (canvas, artboard) = ("view.show.canvasGuides", "view.show.artboardGuides");
     for (position, hidden, shown) in
-        [(100.0, &[artboard][..], true), (300.0, &[canvas][..], true), (100.0, &[canvas, artboard][..], false), (300.0, &[canvas, artboard][..], false)]
+        [(100.0, &[artboard][..], true), (300.0, &[canvas][..], true), (100.0, &[canvas, artboard][..], true), (300.0, &[canvas, artboard][..], true)]
     {
         for already_there in [false, true] {
             let mut h = harness("pixels");

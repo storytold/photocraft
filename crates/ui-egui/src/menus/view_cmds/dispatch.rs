@@ -170,7 +170,11 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
         "targetPath" => path_targeted(app, doc) && !session(),
         "guides" => GuideKinds::among(doc, &doc.guides).any(),
         "canvasGuides" => GuideKinds::among(doc, &doc.guides).canvas,
-        "artboardGuides" => GuideKinds::among(doc, &doc.guides).artboard,
+        // With no active artboard they are drawn only while Show Inactive Artboard Guides is on.
+        "artboardGuides" => {
+            let board_active = st.active_layer.is_some_and(|id| doc.artboard_of(id).is_some());
+            GuideKinds::among(doc, &doc.guides).artboard && (board_active || app.session.prefs().guides_grid_and_slices.show_inactive_artboard_guides)
+        }
         "count" => doc.measurement.count_total() > 0,
         "notes" => !doc.notes.is_empty(),
         "mesh" => pin_warp(),
