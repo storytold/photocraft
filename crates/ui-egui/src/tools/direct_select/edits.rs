@@ -639,6 +639,49 @@ fn convert_handle_lock(app: &PhotocraftApp, r: PathRef, knot: KnotRef, side: Han
     raw.and_then(|raw| shift_lock(app, r, knot, Vec2::ZERO, raw, crate::stroke_constraint::handle_step_nearest_band)).unwrap_or(turned)
 }
 
+/// Inputs for the Convert Point ⇧ handle lock (#12739, #15881, #16597).
+pub(crate) struct ShiftLock {
+    pub(crate) tool: Tool,
+    pub(crate) began_mods: Mods,
+    pub(crate) shift: bool,
+    pub(crate) dragged: bool,
+    pub(crate) pointer_move: Option<Vec2>,
+}
+
+/// Applies the Convert Point ⇧ handle lock (#12739, #15881, #16597) to `change` when it applies,
+/// returning the locked edit, or `None` when the lock leaves `change` unchanged. Both the live
+/// drag preview (`vector_ui::overlay::show_paths`) and the commit ([`change_path`]) read this one
+/// rule, so the drawn handles always sit where the release commits.
+pub(crate) fn locked_edit(app: &PhotocraftApp, change: &PathEdit, refs: &[PathRef], lock: ShiftLock) -> Option<PathEdit> {
+    if !lock.shift || !lock.dragged {
+        return None;
+    }
+    let r = known(change.path(), refs)?;
+    if r == PathRef::Pen {
+        return None;
+    }
+    // The Convert Point tool's own gestures take the lock; its ⌘ form (Direct Selection) does not (#12739).
+    let convert_tool = lock.tool == Tool::ConvertPoint && !lock.began_mods.cmd;
+    match change {
+        PathEdit::Convert { path, knot, by, out: Some(out), alone, .. } if convert_tool => {
+            let locked = shift_lock(app, r, *knot, *by, *out, crate::stroke_constraint::handle_step_keep_x)?;
+            (locked != *out).then(|| PathEdit::convert_moved(*path, *knot, *by, Some(locked), *alone))
+        }
+        PathEdit::MoveHandle { path, knot, side, to, alone, .. } => {
+            // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
+            // the handle alone, take the lock (#16597); ⌘ with ⌥, the plain Direct Selection drag and the other tools' handle
+            // drags (the Add Anchor Point tool's, whose ⌥ drag also moves a handle alone) were not measured.
+            let alt_form = matches!(lock.tool, Tool::DirectSelection | Tool::Pen) && *alone && !lock.began_mods.cmd;
+            if !(convert_tool || alt_form) {
+                return None;
+            }
+            let locked = convert_handle_lock(app, r, *knot, *side, *to, lock.pointer_move);
+            (locked != *to).then(|| PathEdit::move_handle(*path, *knot, *side, locked, *alone))
+        }
+        _ => None,
+    }
+}
+
 /// How the pass that ends an edit left the pointer, for the Convert Point ⇧ lock (#12739).
 struct Release {
     /// ⇧ held at the gesture's end.
@@ -676,14 +719,8 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         return;
     }
     // The Convert Point tool names its steps as the reference does; the Pen's ⌥ and Direct
-    // Selection (Convert Point with ⌘ too) keep the commands' own names. The same flag gates
-    // the ⇧ handle lock: only the tool's own gestures take it, the ⌥/⌘-modifier versions of
-    // those gestures were not measured and stay as they are (#12739).
+    // Selection (Convert Point with ⌘ too) keep the commands' own names.
     let convert_tool = tool == Tool::ConvertPoint && !mods.cmd;
-    // The lock is a rule of the pointer gesture, so it needs `dragged`: an arrow-key nudge of a
-    // handle reaches here as a `Set` with ⇧ held, and ⇧ there only picks the larger step
-    // (craft-libs `NUDGE_FAR`). Locking that would cancel the nudge and still record a step.
-    let lock = convert_tool && release.shift && dragged;
     // A shape with only its own position lock keeps its path (#33383). A drag is told why; a click is refused silently.
     if convert_tool && super::ignores(app, &r) {
         let pulled = dragged && !matches!(change, PathEdit::Convert { out: None, .. });
@@ -692,6 +729,10 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         }
         return;
     }
+    // The lock is a rule of the pointer gesture (`dragged`): an arrow-key nudge of a handle arrives
+    // as a `Set` with ⇧ held, where ⇧ only picks the larger step (`NUDGE_FAR`).
+    let locked = locked_edit(app, change, refs, ShiftLock { tool, began_mods: mods, shift: release.shift, dragged, pointer_move: release.pointer_move });
+    let change = locked.as_ref().unwrap_or(change);
     match change {
         // Right after a delete the arrow keys move nothing: nobody picked the anchor it selected (#33474).
         PathEdit::MoveAnchors { .. } | PathEdit::MoveHandle { .. } if !dragged && app.ui.direct_selection.after_delete => {}
@@ -733,12 +774,6 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             command(app, r, "path.moveAnchors", params);
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
-            // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
-            // the handle alone, take the lock (#16597); ⌘ with ⌥, the plain Direct Selection drag and the other tools' handle
-            // drags (the Add Anchor Point tool's, whose ⌥ drag also moves a handle alone) were not measured.
-            let alt_form = matches!(tool, Tool::DirectSelection | Tool::Pen) && *alone && !mods.cmd;
-            let handle_lock = lock || (alt_form && release.shift && dragged);
-            let to = if handle_lock { convert_handle_lock(app, r, *knot, *side, *to, release.pointer_move) } else { *to };
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot, "handle": side_name(*side), "to": [to.x, to.y], "independent": alone});
             if convert_tool && *alone {
                 params["stepName"] = json!("Corner Drag");
@@ -756,7 +791,6 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
                 params["move"] = json!([by.x, by.y]);
             }
             if let Some(out) = out {
-                let out = if lock { shift_lock(app, r, *knot, *by, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
                 params["out"] = json!([out.x, out.y]);
             }
             // ⌥ held at the press on a corner: only the out handle is pulled out, as the preview shows it (#12740).
