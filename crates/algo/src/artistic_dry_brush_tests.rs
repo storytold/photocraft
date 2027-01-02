@@ -175,9 +175,6 @@ fn dry_brush_rounds_corners_keeps_checker_crisp_and_preserves_fresco() {
     assert!(fresco.iter().zip(&def).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) > 0.1);
 }
 
-/// Fresco output rendered before Dry Brush was split from it: flat, gradient and edge pixels.
-// Pre-split Fresco output was replaced by contour-only Fresco (#28465), covered in `artistic_fresco_tests`.
-
 #[test]
 fn dry_brush_large_brush_keeps_64px_ramp_smooth() {
     let ramp64 = rgb_surface(64, 64, |x, _| {
