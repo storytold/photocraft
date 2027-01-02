@@ -4850,6 +4850,35 @@ fn one_colour_areas_reduce_like_composited_ones() {
 }
 
 #[test]
+fn flat_photo_reduction_skips_float_tiles_without_changing_pixels() {
+    // A freshly opened JPEG is a locked RGBA8 Background. Vary every tile and cut the page
+    // through both tile and averaging cells, including the short bottom and right edges.
+    let mut doc = doc_white(533, 271);
+    let bounds = doc.bounds();
+    let pixels: Vec<u8> = (0..bounds.height()).flat_map(|y| (0..bounds.width()).flat_map(move |x| [x as u8, y as u8, (x + y) as u8, 255])).collect();
+    doc.layers[0].surface_mut().unwrap().write_interleaved(bounds, &pixels);
+    let page = Rect::new(7, 14, bounds.x1, bounds.y1);
+    let reduce = |d: &Document, fast, stats: &mut ReducedStats| {
+        reduced::render_reduced_cells(d, page, reduced::Cells::Factor(7), None, 128, fast, stats, photocraft_raster::Interrupt::NONE).unwrap()
+    };
+    let mut stats = ReducedStats::default();
+    let got = reduce(&doc, true, &mut stats);
+    assert_eq!(got, reduce(&doc, false, &mut ReducedStats::default()));
+    let sampled = render_sampled_with(&doc, page, 7, true, &mut stats);
+    assert_eq!(sampled, render_sampled_with(&doc, page, 7, false, &mut ReducedStats::default()));
+    assert_eq!(stats.composited, 0, "no source-resolution float composites for the photo");
+
+    // Background locks alone do not guarantee opacity, and masks change the composite.
+    doc.layers[0].surface_mut().unwrap().write_pixel(257, 103, &[1.0, 0.0, 0.0, 0.5]);
+    assert_eq!(reduce(&doc, true, &mut stats), reduce(&doc, false, &mut ReducedStats::default()));
+    assert!(stats.composited > 0 && stats.composited < doc.size.area());
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(Rect::new(170, 16, 410, 233), &[0.25]);
+    doc.layers[0].mask = Some(mask);
+    assert_eq!(reduce(&doc, true, &mut stats), reduce(&doc, false, &mut ReducedStats::default()));
+}
+
+#[test]
 fn one_colour_areas_sample_like_composited_ones() {
     // #9831: a sampled read (View › Pixel Art Preview) composites one-colour tiles once per colour, as the averaged
     // read does, and the rest only where it samples, with the same texels as compositing every row.
