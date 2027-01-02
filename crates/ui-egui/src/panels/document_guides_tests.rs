@@ -5,6 +5,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use photocraft_engine::prefs::GuideLineStyle;
 use serde_json::json;
 
 use super::properties;
@@ -122,6 +123,33 @@ fn every_view_toggle_shows_its_commands_state() {
     }
 }
 
+/// With Extras off, Smart Guides are on but not drawn: the View menu shows a dash, and the toggle shows released.
+#[test]
+fn a_toggle_of_something_hidden_by_extras_shows_released() {
+    let mut h = app_harness();
+    assert!(h.state().ui.view.extras, "Extras is on by default");
+    assert!(pressed(&h, "Smart Guides"));
+    h.state_mut().ui.view.extras = false;
+    h.run_steps(4);
+    assert!(crate::view_cmds::show_dashed(h.state(), "view.show.smartGuides"), "the menu draws the dash");
+    assert!(!pressed(&h, "Smart Guides"), "it is on but Extras hides it");
+    h.state_mut().ui.view.extras = true;
+    h.run_steps(4);
+    assert!(pressed(&h, "Smart Guides"), "and it shows again with Extras");
+}
+
+/// A key press on the focused toggle runs the command as a click does.
+#[test]
+fn the_smart_guides_toggle_works_by_keyboard() {
+    let mut h = app_harness();
+    assert!(h.state().ui.view.show.smart_guides);
+    button(&h, "Smart Guides").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(!h.state().ui.view.show.smart_guides, "Space turns smart guides off");
+}
+
 /// The dropdown shows the stored style, also after Preferences changed it, and picking an entry sets only the canvas
 /// guide style, through `prefs.set`.
 #[test]
@@ -131,7 +159,6 @@ fn the_style_dropdown_shows_and_sets_the_canvas_guide_style() {
     let (artboard, inactive) = (pref(&h, "artboard"), pref(&h, "inactive"));
     style_dropdown(&h).click();
     h.run_steps(4);
-    assert!(h.query_by_label("Lines").is_some() && h.query_by_label("Dashed Lines").is_some(), "the two entries are named");
     h.get_by_label("Dashed Lines").click();
     h.run_steps(4);
     assert_eq!(pref(&h, "guide"), "dashedLines");
@@ -141,6 +168,23 @@ fn the_style_dropdown_shows_and_sets_the_canvas_guide_style() {
     h.state_mut().run("prefs.set", json!({"path": "guidesGridAndSlices.guideStyle", "value": "lines"})).unwrap();
     h.run_steps(4);
     assert_eq!(style_dropdown(&h).accesskit_node().value().as_deref(), Some("Lines"));
+}
+
+/// The solid entry is one line across its box; the dashed one is several separate dashes along the same line, inside the box.
+#[test]
+fn the_dashed_entry_is_drawn_as_dashes_and_the_solid_one_as_a_line() {
+    let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(60.0, 20.0));
+    let solid = super::guide_style_segments(GuideLineStyle::Lines, rect);
+    let dashed = super::guide_style_segments(GuideLineStyle::Dashed, rect);
+    assert_eq!(solid.len(), 1, "one line");
+    assert!(dashed.len() > 3, "several dashes: {dashed:?}");
+    for [from, to] in solid.iter().chain(&dashed) {
+        assert!(rect.contains(*from) && rect.contains(*to), "inside the box: {from:?} {to:?}");
+        assert_eq!(from.y, rect.center().y);
+    }
+    assert!(dashed.iter().all(|[from, to]| to.x - from.x < solid[0][1].x - solid[0][0].x), "each dash is shorter than the line");
+    assert!(dashed.windows(2).all(|w| w[0][1].x < w[1][0].x), "with gaps between them");
+    assert!(super::guide_style_segments(GuideLineStyle::Dashed, egui::Rect::NOTHING).is_empty(), "nothing in an empty box");
 }
 
 /// Exactly two entries, solid then dashed.
@@ -183,6 +227,19 @@ fn the_row_fits_the_panel_at_its_default_width() {
         assert!(r.right() <= 300.0, "{name} ends at {} past the 300 pt panel", r.right());
     }
     assert!(style_dropdown(&h).rect().right() <= 300.0, "the style dropdown fits");
+}
+
+/// The Guides toggle stays clickable in a document with no guides, as it was: the View menu item is greyed then, the
+/// panel's toggle is not, and it still runs the command.
+#[test]
+fn the_guides_toggle_stays_enabled_without_guides() {
+    let mut h = app_harness();
+    assert!(!crate::menus::is_enabled(h.state(), "view.show.guides"), "the menu item is greyed in a new document");
+    assert!(!button(&h, "Guides").accesskit_node().is_disabled(), "the panel's toggle is not");
+    let before = pressed(&h, "Guides");
+    button(&h, "Guides").click();
+    h.run_steps(4);
+    assert_ne!(pressed(&h, "Guides"), before, "and a click runs the command");
 }
 
 /// Pinned, passes with and without the change: Lock Guides still runs its command.

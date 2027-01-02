@@ -350,43 +350,51 @@ fn guide_styles() -> [Entry<GuideLineStyle>; 2] {
     [Entry::new(GuideLineStyle::Lines, tl!("Lines")), Entry::new(GuideLineStyle::Dashed, tl!("Dashed Lines"))]
 }
 
-/// One guide style as a short horizontal line, solid or dashed, in the panel ink.
-fn paint_guide_style(style: GuideLineStyle, cx: &ContentPainterCx, rect: egui::Rect) {
+/// The segments of one guide style as a short horizontal line in `rect`: one for solid, a run of dashes for dashed.
+fn guide_style_segments(style: GuideLineStyle, rect: egui::Rect) -> Vec<[egui::Pos2; 2]> {
     if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return;
+        return Vec::new();
     }
-    let stroke = egui::Stroke::new(1.5, cx.ink());
     let y = rect.center().y;
     let (x0, x1) = (rect.left() + 2.0, rect.right() - 2.0);
     match style {
-        GuideLineStyle::Lines => {
-            cx.painter.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
-        }
+        GuideLineStyle::Lines => vec![[egui::pos2(x0, y), egui::pos2(x1, y)]],
         GuideLineStyle::Dashed => {
             const DASH: f32 = 4.0;
+            let mut segments = Vec::new();
             let mut x = x0;
             while x < x1 {
-                cx.painter.line_segment([egui::pos2(x, y), egui::pos2((x + DASH).min(x1), y)], stroke);
+                segments.push([egui::pos2(x, y), egui::pos2((x + DASH).min(x1), y)]);
                 x += DASH * 2.0;
             }
+            segments
         }
     }
 }
 
-/// One icon toggle for a view command: its id, icon, label, and the command's menu check and enabled state, read from
-/// the app before the panel draws.
+/// One guide style as a short horizontal line, solid or dashed, in the panel ink.
+fn paint_guide_style(style: GuideLineStyle, cx: &ContentPainterCx, rect: egui::Rect) {
+    let stroke = egui::Stroke::new(1.5, cx.ink());
+    for segment in guide_style_segments(style, rect) {
+        cx.painter.line_segment(segment, stroke);
+    }
+}
+
+/// One icon toggle for a view command: its id, icon, label, and the command's menu check, read from the app before the
+/// panel draws. The toggles stay enabled as they were: View › Show › Guides is greyed while no guide shows, and this
+/// panel's Guides toggle still runs the command then.
 struct ViewToggle {
     id: &'static str,
     icon: &'static str,
     label: &'static str,
     on: bool,
-    enabled: bool,
 }
 
 impl ViewToggle {
     fn of(app: &PhotocraftApp, (id, icon, label): (&'static str, &'static str, &'static str)) -> Self {
-        let on = crate::menus::checked(app, id).unwrap_or(false);
-        ViewToggle { id, icon, label, on, enabled: crate::menus::is_enabled(app, id) }
+        // An item the View menu draws with a dash (on, but hidden by Extras) shows nothing, so its toggle shows released.
+        let on = crate::menus::checked(app, id).unwrap_or(false) && !crate::view_cmds::show_dashed(app, id);
+        ViewToggle { id, icon, label, on }
     }
 }
 
@@ -395,7 +403,7 @@ impl ViewToggle {
 /// caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
 fn command_toggles(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, toggles: &[ViewToggle]) {
     for t in toggles {
-        let clicked = ToggleButton::new(t.label, Bind::given(t.on)).icon(IconId::new(t.icon)).icon_only().tooltip(t.label).enabled(t.enabled).show(ui);
+        let clicked = ToggleButton::new(t.label, Bind::given(t.on)).icon(IconId::new(t.icon)).icon_only().tooltip(t.label).show(ui);
         if clicked.events.committed().is_some() {
             run.push((t.id.to_string(), Value::Null));
         }
