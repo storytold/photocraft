@@ -775,6 +775,9 @@ pub struct ImportOptions {
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
+    /// The SVG becomes the source of a smart object, so its document keeps the size the smart object measures it at,
+    /// also when its shapes need more memory than allowed there.
+    pub svg_smart_object: bool,
     /// Open a one-page flat PDF that PhotoCraft saved at its saved pixel size, resolution and colour mode
     /// instead of rendering the page at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
     /// smart object or is placed into another document: those measure a PDF by its page at the import
@@ -799,6 +802,7 @@ impl Default for ImportOptions {
             svg_scale: 1.0,
             ignore_rotation: false,
             svg_unit_pixels: false,
+            svg_smart_object: false,
             pdf_own_flat: true,
         }
     }

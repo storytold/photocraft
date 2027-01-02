@@ -800,24 +800,22 @@ fn rasterized_groups_stop_at_the_aggregate_pixel_budget() {
 }
 
 #[test]
-fn strict_conversion_rejects_missing_pixels_but_preserves_shapes_without_caches() {
+fn strict_conversion_rejects_missing_pixels_but_draws_shapes_over_the_budget() {
     let raster = photocraft_codecs::Image::from_u8(1, 1, photocraft_codecs::ChannelLayout::Rgba, vec![0, 255, 0, 255]).unwrap();
     let png = photocraft_codecs::encode(&raster, photocraft_codecs::Format::Png, &Default::default()).unwrap();
     let image = embedded_image("image/png", &png);
     let shape = r#"<rect width="1" height="1" fill="red"/>"#;
-    let mixed = image_svg(&format!("{shape}{image}"));
     let parse_strict = |svg: &str| {
         let parsed = parse_bounded(svg.as_bytes(), MAX_RASTER_PIXELS).unwrap();
         assert_eq!(omitted_image_count(parsed.image_usage), 0);
         import_parsed_with_limits("budget", parsed, MAX_GROUP_DEPTH, None, false, 0, Policy::REJECT)
     };
-    let error = parse_strict(&mixed).unwrap_err();
+    let error = parse_strict(&image_svg(&image)).unwrap_err();
     assert!(error.to_string().contains("incomplete smart object contents"));
     let shapes = parse_strict(&image_svg(shape)).unwrap();
     assert_eq!(shapes.document.layers.len(), 1);
-    let LayerContent::Shape(shape) = &shapes.document.layers[0].content else { panic!("expected an editable shape") };
-    assert!(shape.cache.is_none());
-    let raster = photocraft_vector::render_shape(shape, shapes.document.pixel_format(), shapes.document.bounds());
+    // A shape without its pixels would be missing from the picture (#31735), so the drawing is one pixel layer.
+    let LayerContent::Raster(raster) = &shapes.document.layers[0].content else { panic!("expected a pixel layer") };
     assert_eq!(raster.rgba(0, 0), [1., 0., 0., 1.]);
 }
 
@@ -1428,7 +1426,7 @@ fn opens_at_a_chosen_scale() {
         assert_eq!((r.document.size.width, r.document.size.height), (20, 10), "{bad}");
     }
     let r = import_svg_scaled("a.svg", svg, MAX_GROUP_DEPTH, 10_000.0).unwrap();
-    assert_eq!(r.document.size.width, MAX_SIDE);
+    assert_eq!(r.document.size.width, MAX_OPEN_SIDE);
     assert!(r.warnings.iter().any(|w| w.contains("scaled down")), "{:?}", r.warnings);
     // `import_with_options` routes an SVG through its scale.
     let opts = crate::ImportOptions { svg_scale: 2.0, ..Default::default() };

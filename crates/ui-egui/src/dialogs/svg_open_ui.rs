@@ -177,10 +177,30 @@ fn open_dialog(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, natu
     }
 }
 
-/// Opens the dialog for `waiting`: Width and Height start at the drawing's own size.
+/// The size the dialog starts at: the drawing's own, or the largest in its proportions that opens (#31736).
+fn starting_size((w, h): (f32, f32)) -> (f64, f64) {
+    let largest = photocraft_io::svg::MAX_OPEN_SIDE as f32;
+    let fit = (largest / w).min(largest / h).min(1.0);
+    let side = |v: f32| f64::from((v * fit).round().max(1.0));
+    (side(w), side(h))
+}
+
+/// What the dialog says about a drawing too large to open at its own size, as the importer does for one it scales down
+/// itself. A drawing with parts too large for the offered size still opens smaller, and the importer's warning says so.
+fn size_limit_message((w, h): (f32, f32)) -> Option<String> {
+    let limit = photocraft_io::svg::MAX_OPEN_SIDE;
+    (w.max(h).round() > limit as f32).then(|| {
+        crate::i18n::fmt(
+            tl!("The drawing is {width} × {height} px, and at most {limit} px a side can be opened."),
+            &[("width", &format!("{w:.0}")), ("height", &format!("{h:.0}")), ("limit", &limit.to_string())],
+        )
+    })
+}
+
+/// Opens the dialog for `waiting` at its [`starting_size`].
 fn show(app: &mut PhotocraftApp, waiting: Waiting, changed: bool) {
     let Waiting { path, slot, natural: (w, h), source } = waiting;
-    let (width, height) = (f64::from(w.round().max(1.0)), f64::from(h.round().max(1.0)));
+    let (width, height) = starting_size((w, h));
     let mut fields = DialogFields::new();
     fields.set("width", width);
     fields.set("height", height);
@@ -188,11 +208,15 @@ fn show(app: &mut PhotocraftApp, waiting: Waiting, changed: bool) {
     fields.set(NATURAL_HEIGHT, f64::from(h));
     let captured = json!({"path": path, "source": source, "slot": slot});
     let name = crate::file_open::display_name(&path);
-    let max = f64::from(photocraft_io::svg::MAX_SIDE);
+    let max = f64::from(photocraft_io::svg::MAX_OPEN_SIDE);
+    let limited = size_limit_message((w, h));
     params::open_param_unsaved(app, KEY, fields, captured, move |fields: &mut DialogFields| {
         let mut rows = Vec::new();
         if changed {
             rows.push(Param::content_line("changed", changed_message()));
+        }
+        if let Some(limited) = &limited {
+            rows.push(Param::content_line("limited", limited.clone()));
         }
         rows.push(Param::read_only_text("file", tl!("File:"), Label::from(name.clone())));
         // Proportions are kept: Width and Height move together.

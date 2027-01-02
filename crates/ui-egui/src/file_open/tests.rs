@@ -2245,6 +2245,34 @@ fn an_svg_asks_for_its_size_when_picked_but_not_from_a_script() {
     assert_eq!(app.session.documents().first().map(|d| (d.doc.name.as_str(), d.doc.size.width)), Some(("drop.svg", 40)), "at the dropped slot, 2×");
 }
 
+/// #31736: the dialog offers a large drawing's own size up to 32000 px a side, and the largest that opens, with a notice, above that.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_open_svg_dialog_offers_up_to_32000_px_a_side() {
+    use egui_kittest::kittest::Queryable as _;
+    for (width, height, offered) in [(20_000, 12_000, (20_000, 12_000)), (300, 32_000, (300, 32_000)), (64_000, 32_000, (32_000, 16_000))] {
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="40" height="40" fill="#f00"/></svg>"##);
+        let (_dir, paths) = files("svg-large", &["poster.svg"], svg.as_bytes());
+        let mut app = svg_app(vec![chosen(&[paths[0].clone()])]);
+        app.open_dialog_file().unwrap();
+        answer(&mut app);
+        let shown = (svg_field(&app, "width"), svg_field(&app, "height"));
+        assert_eq!(shown, (Some(f64::from(offered.0)), Some(f64::from(offered.1))), "{width} x {height}");
+        let mut h = egui_kittest::Harness::builder()
+            .with_context(app.ctx().clone())
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        h.run_steps(3);
+        let notice = format!("The drawing is {width} × {height} px, and at most 32000 px a side can be opened.");
+        assert_eq!(h.query_by_label(&notice).is_some(), offered != (width, height), "{width} x {height}: the notice");
+        let app = h.state_mut();
+        let id = svg_dialog(app).unwrap();
+        crate::dialogs::testing::confirm(app, id).unwrap();
+        let opened = app.session.active().map(|d| (d.doc.size.width, d.doc.size.height));
+        assert_eq!(opened, Some(offered), "{width} x {height}");
+    }
+}
+
 /// #8910 review: a synthetic click on the Open SVG dialog's OK is judged as `file.open` for the
 /// dialog's own file, like `ui.dialog.confirm` is: a denied path opens nothing.
 #[test]
