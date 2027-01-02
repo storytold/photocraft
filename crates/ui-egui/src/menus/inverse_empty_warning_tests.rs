@@ -60,6 +60,22 @@ fn a_script_gets_the_flag_and_no_dialog() {
     assert!(!warned(&app), "the command itself opens nothing");
 }
 
+/// A control client's menu call, synthetic input and a playing action get the flag in the reply and no dialog.
+#[test]
+fn a_menu_call_by_automation_gets_the_flag_and_no_dialog() {
+    for set in [
+        |a: &mut PhotocraftApp| a.control_invoked = true,
+        |a: &mut PhotocraftApp| a.automation_input = true,
+        |a: &mut PhotocraftApp| a.programmatic_playback = true,
+    ] {
+        let mut app = app();
+        app.run("select.all", json!({})).unwrap();
+        set(&mut app);
+        assert_eq!(menu(&mut app), json!({"noPixels": true}));
+        assert!(!warned(&app), "no dialog for automation");
+    }
+}
+
 #[test]
 fn dont_show_again_silences_it_until_reset_all_warning_dialogs() {
     assert!(WARNING_DIALOG_KEYS.contains(&INVERSE_NO_PIXELS_PREF), "the reset finds the key");

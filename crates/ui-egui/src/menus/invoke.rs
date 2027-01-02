@@ -1412,7 +1412,9 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
 /// Select › Inverse, warning when it leaves nothing selected (#31843).
 fn run_inverse(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
     let result = app.run_typed(id, params)?;
-    if result.get("noPixels").and_then(Value::as_bool) == Some(true) {
+    // A control client, synthetic input or a playing action gets the reply flag and no dialog (#31843).
+    let by_automation = app.control_invoked || app.automation_input || app.programmatic_playback;
+    if result.get("noPixels").and_then(Value::as_bool) == Some(true) && !by_automation {
         let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), INVERSE_NO_PIXELS_PREF);
     }
     Ok(result)
