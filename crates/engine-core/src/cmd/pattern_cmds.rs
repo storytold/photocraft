@@ -765,14 +765,22 @@ pub(crate) fn build_fill_layer(doc: &mut Document, pat: &Pattern, p: &Value, def
     Ok(l)
 }
 
-/// Where the compositor anchors a Pattern Fill of `l` with Link with Layer `link`: the top-left of
+/// Where the compositor anchors a Pattern Fill of `l` with Link with Layer `link`: the layer's
+/// `fxrp` reference point ([`photocraft_compose::reference_anchor`]) when it has one, else the top-left of
 /// the layer's frame ([`photocraft_compose::fill_frame`]), which a layer mask made from a selection
 /// moves to the selection's corner (#19912). A stored phase is relative to it; the `phase` of
 /// `layer.newFillLayer.pattern` and `layer.fill.pattern.set`, and the Pattern Fill dialog, are
 /// relative to the document origin, so Snap to Origin puts the tiles there. A vector mask from a
 /// path keeps its anchor, as before, and an unlinked pattern is already anchored at the origin.
 pub fn phase_anchor(doc: &Document, l: &Layer, link: bool) -> (i32, i32) {
-    if !link || l.vector_mask.is_some() {
+    if !link {
+        return (0, 0);
+    }
+    // A layer with a finite `fxrp` reference point (a PSD's) tiles from it, whatever its masks.
+    if let Some((x, y)) = photocraft_compose::reference_anchor(l) {
+        return (x as i32, y as i32);
+    }
+    if l.vector_mask.is_some() {
         return (0, 0);
     }
     let frame = photocraft_compose::fill_frame(l, doc.bounds());

@@ -38,8 +38,8 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
 
 /// A Pattern Fill uses the CPU placement's origin and axes, including its quarter-turn adjustment
 /// and the tile axis that turn reads backwards.
-pub(super) fn fill_placement(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
-    let place = photocraft_compose::pattern::Placement::fill(frame, link, phase, scale, angle);
+pub(super) fn fill_placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let place = photocraft_compose::pattern::Placement::fill_anchored(anchor, link, phase, scale, angle);
     let (origin, cs, inv_scale) = place.parts();
     Placement { origin, cs, inv_scale, reversed: place.reversed() }
 }

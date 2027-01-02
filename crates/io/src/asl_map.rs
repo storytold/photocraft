@@ -223,7 +223,7 @@ mod tests {
         let mut surf = Surface::new(fmt);
         for y in 0..3 {
             for x in 0..4 {
-                surf.write_pixel(x, y, &[x as f32 / 4.0, y as f32 / 3.0, 0.5, 1.0]);
+                surf.write_pixel(x, y, &[x as f32 / 4.0, y as f32 / 4.0, 0.5, 1.0]);
             }
         }
         let mut p = Pattern::new("Grid", surf, 4, 3);

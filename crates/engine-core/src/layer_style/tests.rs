@@ -215,6 +215,32 @@ fn clear_and_undo() {
     assert_eq!(effects(&s).len(), 1);
 }
 
+/// Clearing a layer's style leaves a Pattern Fill's `fxrp` reference point, which its tiles are
+/// anchored at; another layer's reference point goes with its effects.
+#[test]
+fn clear_keeps_the_reference_point_of_a_pattern_fill_only() {
+    let mut s = session();
+    // The new Pattern Fill takes over the empty layer, so the raster layer comes after it.
+    let fill = photocraft_doc::LayerId(s.execute("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let raster = s.active().unwrap().active_layer.unwrap();
+    assert_ne!(raster, fill);
+    for id in [raster, fill] {
+        s.edit("seed", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.effects.reference = Some((11.4, 2.6));
+            // A blending change makes the layer a target of Clear Layer Style.
+            l.opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.layerStyle.clear", json!({"layer": id.0})).unwrap();
+    }
+    let reference = |id| s.active().unwrap().doc.layer(id).unwrap().effects.reference;
+    assert_eq!(reference(fill), Some((11.4, 2.6)));
+    assert_eq!(reference(raster), None);
+}
+
 #[test]
 fn style_mutations_discard_only_preserved_effect_blocks_and_undo_restores_them() {
     for action in ["clear", "delete", "replace", "add-delete"] {

@@ -196,3 +196,63 @@ fn an_unedited_fractional_phase_keeps_its_block_through_a_psd_round_trip() {
     let saved = PsdFile::from_bytes(&export(&opened, "x.psd", &ExportOptions::default()).expect("export").bytes).expect("parse");
     assert_eq!(ptfl(&saved), Some(data), "the unedited PtFl block is saved back as read");
 }
+
+#[test]
+fn psd_16bit_pattern_fill_applies_32768_scale_and_fxrp_offset() {
+    use craft_psd::patterns::{PsdPattern, write_pattern_block};
+    // 2x2 16-bit RGB pattern in Photoshop's 0..=32768 sample scale, rows (white, blue) and
+    // (blue, white), so the rounded row of the anchor shows.
+    let be = |samples: &[u16]| -> Vec<u8> { samples.iter().flat_map(|v| v.to_be_bytes()).collect() };
+    let psd_pat = PsdPattern {
+        mode: 3,
+        width: 2,
+        height: 2,
+        name: "16bit RB".into(),
+        id: "5a1d7e0c-0000-4000-8000-000000034745".into(),
+        palette: None,
+        depth: 16,
+        channels: vec![be(&[32768, 0, 0, 32768]), be(&[32768, 0, 0, 32768]), be(&[32768, 32768, 32768, 32768])],
+        alpha: None,
+    };
+    let patt = write_pattern_block(&[psd_pat]).unwrap();
+
+    let mut d = Document::new("fxrp16", Size::new(32, 16), ColorMode::Rgb, SampleType::U16);
+    let fill =
+        Fill::Pattern { name: "16bit RB".into(), scale: 1.0, id: "5a1d7e0c-0000-4000-8000-000000034745".into(), angle: 0.0, link: true, phase: (0.0, 0.0) };
+    let mut layer = Layer::new("Pattern Fill 1", LayerContent::Fill(fill));
+    // Non-integer fxrp rounds to whole pixels: (11.4, 2.6) -> (11, 3).
+    layer.effects.reference = Some((11.4, 2.6));
+    d.layers.push(layer);
+
+    let mut file = PsdFile::from_bytes(&export(&d, "x.psb", &ExportOptions { force_psb: true, ..Default::default() }).unwrap().bytes).unwrap();
+    file.global_blocks.retain(|b| !matches!(&b.key, b"Patt" | b"Pat2" | b"Pat3"));
+    file.global_blocks.push(craft_psd::TaggedBlock::new(*b"Pat2", patt));
+    // Drop cached pixels on the fill layer so composition renders from the 16-bit pattern + fxrp.
+    for l in file.layers_mut() {
+        if l.name() == "Pattern Fill 1" {
+            l.rect = craft_psd::Rect::default();
+            l.channels.clear();
+        }
+    }
+
+    let opened = import("x.psb", &file.to_bytes().unwrap()).unwrap().document;
+    let l = fill_layer(&opened);
+    assert_eq!(l.effects.reference, Some((11.4, 2.6)));
+    let rendered = drawn(&opened);
+    // At x = 11 (rounded fxrp.x = 11): white pixel at full strength (1.0, not ~0.5).
+    assert!(near(at(&rendered, 11, 3), WHITE), "x=11 white: {:?}", at(&rendered, 11, 3));
+    assert!(near(at(&rendered, 12, 3), BLUE), "x=12 blue: {:?}", at(&rendered, 12, 3));
+    // Rounded up to y = 3 (truncating would start the tile at y = 2): row 0 at y = 3, row 1 at y = 2 and 4.
+    assert!(near(at(&rendered, 11, 2), BLUE), "y=2 is the tile's second row: {:?}", at(&rendered, 11, 2));
+    assert!(near(at(&rendered, 12, 4), WHITE), "y=4 second row, x=12 white: {:?}", at(&rendered, 12, 4));
+}
+
+#[test]
+fn non_finite_fxrp_keeps_fill_frame_phase_shift_behavior() {
+    let area = Some(Rect::new(7, 3, 300, 200));
+    let expected = drawn(&document(area, true, (0.0, 0.0)));
+    let mut d = document(area, true, (0.0, 0.0));
+    d.layers[0].effects.reference = Some((f64::NAN, 0.0));
+    assert_eq!(written_phase(&reopen(&d)), (7.0, 3.0));
+    assert_eq!(drawn(&reopen(&d)).px, expected.px);
+}

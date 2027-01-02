@@ -1688,7 +1688,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-                        l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+                        // A Pattern Fill tiles from its `fxrp` reference point, which clearing effects must not move.
+                        let reference = match &l.content {
+                            photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Pattern { .. }) => l.effects.reference,
+                            _ => None,
+                        };
+                        l.effects = photocraft_doc::Effects { enabled: true, reference, ..Default::default() };
                         if !l.is_group() {
                             l.blend = BlendMode::Normal;
                             l.opacity = 1.0;

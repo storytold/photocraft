@@ -1101,7 +1101,8 @@ impl<'a> Planner<'a> {
                 let Some(pat) = photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) else { return Ok(empty) };
                 check_minified_pattern(*scale)?;
                 let frame = self.fill_frame(layer);
-                let paint = Paint::Pattern(pat, fill_placement(frame, *link, *phase, *scale, *angle));
+                let anchor = photocraft_compose::pattern_anchor(layer, frame);
+                let paint = Paint::Pattern(pat, fill_placement(anchor, *link, *phase, *scale, *angle));
                 let canvas = self.cx.canvas;
                 let s = self.paint(empty, empty, Cov::One, &paint, BlendMode::Normal, 1.0, 0, canvas, canvas);
                 if self.has_masks(layer) {

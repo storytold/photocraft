@@ -102,7 +102,7 @@ fn pattern_from_psd(p: &PsdPattern, oom: &mut Option<String>) -> Option<Pattern>
     }
     let mut refs: Vec<Option<&[u8]>> = channels.iter().take(cc).map(|c| Some(c.as_slice())).collect();
     let mut fill = vec![zero_sample(s); cc];
-    let mut invert = vec![mode == ColorMode::Cmyk; cc];
+    let mut invert = vec![mode == ColorMode::Cmyk && s != SampleType::U16; cc];
     if let Some(a) = &p.alpha {
         refs.push(Some(a.as_slice()));
         fill.push(max_sample(s));
@@ -116,8 +116,11 @@ fn pattern_from_psd(p: &PsdPattern, oom: &mut Option<String>) -> Option<Pattern>
         }
         Err(_) => return None,
     };
-    if mode == ColorMode::Lab && s == SampleType::U16 {
-        crate::pixels::lab16_chroma(&mut bytes, refs.len(), true);
+    if s == SampleType::U16 {
+        scale_u16_pattern_interleaved(&mut bytes, refs.len(), mode);
+        if mode == ColorMode::Lab {
+            crate::pixels::lab16_chroma(&mut bytes, refs.len(), true);
+        }
     }
     let mut surface = Surface::new(fmt);
     let result = surface.try_write_interleaved(Rect::new(0, 0, w as i32, h as i32), &bytes);
@@ -187,9 +190,16 @@ fn to_psd_in(p: &Pattern, remaining: &mut u64) -> Result<PsdPattern, String> {
             plane.extend_from_slice(sample);
         }
     }
-    for (plane, invert) in planes.iter_mut().zip(invert) {
+    for (c, (plane, invert)) in planes.iter_mut().zip(invert).enumerate() {
         if invert {
             crate::pixels::invert_plane(plane, fmt.sample);
+        }
+        if fmt.sample == SampleType::U16 && !(mode == ColorMode::Lab && (c == 1 || c == 2)) {
+            for sample in plane.as_chunks_mut::<2>().0 {
+                let v = u16::from_ne_bytes(*sample);
+                let q = ((u32::from(v) * 32768 + 32767) / 65535) as u16;
+                *sample = q.to_ne_bytes();
+            }
         }
         if cfg!(target_endian = "little") {
             for sample in plane.chunks_exact_mut(fmt.sample.bytes()) {
@@ -210,6 +220,33 @@ fn to_psd_in(p: &Pattern, remaining: &mut u64) -> Result<PsdPattern, String> {
         channels: planes,
         alpha,
     })
+}
+
+/// Converts Photoshop's 16-bit pattern samples (`0..=32768`) in native-endian interleaved bytes to
+/// the document's `0..=65535` scale, inverting CMYK ink channels afterwards and leaving Lab `a*`/`b*`
+/// for [`crate::pixels::lab16_chroma`].
+///
+/// Legacy PhotoCraft exports wrote raw `0..=65535` samples before scaling was added. When any
+/// non-chroma sample exceeds `32768`, keep the full-range `0..=65535` samples unscaled (still
+/// inverting CMYK inks) instead of clipping bright samples to white.
+fn scale_u16_pattern_interleaved(bytes: &mut [u8], ch: usize, mode: ColorMode) {
+    let scale = !bytes
+        .chunks_exact(ch * 2)
+        .any(|px| (0..ch).any(|c| !(mode == ColorMode::Lab && (c == 1 || c == 2)) && u16::from_ne_bytes([px[c * 2], px[c * 2 + 1]]) > 32768));
+    for px in bytes.chunks_exact_mut(ch * 2) {
+        for c in 0..ch {
+            if mode == ColorMode::Lab && (c == 1 || c == 2) {
+                continue;
+            }
+            let off = c * 2;
+            let raw = u16::from_ne_bytes([px[off], px[off + 1]]);
+            let mut val = if scale { ((u32::from(raw) * 65535 + 16384) / 32768).min(65535) as u16 } else { raw };
+            if mode == ColorMode::Cmyk && c < 4 {
+                val = 65535 - val;
+            }
+            px[off..off + 2].copy_from_slice(&val.to_ne_bytes());
+        }
+    }
 }
 
 /// A warning for each of `patterns` too large to paint: such a pattern fills with transparency,
@@ -357,7 +394,7 @@ mod tests {
         let n = fmt.channels();
         for y in 0..3 {
             for x in 0..5 {
-                let px: Vec<f32> = (0..n).map(|c| ((x * 3 + y * 7 + c as i32 * 5) % 11) as f32 / 10.0).collect();
+                let px: Vec<f32> = (0..n).map(|c| ((x * 3 + y * 7 + c as i32 * 5) % 9) as f32 / 8.0).collect();
                 surf.write_pixel(x, y, &px);
             }
         }
@@ -372,15 +409,82 @@ mod tests {
                     let p = pattern(mode, s, alpha);
                     let back = from_psd(&to_psd(&p).unwrap()).unwrap();
                     assert_eq!((&back.id, &back.name, back.width, back.surface.format()), (&p.id, &p.name, p.width, p.surface.format()));
-                    // Exact except float CMYK, whose stored inversion (1 − v) rounds.
+                    // 16-bit PSD patterns use 0..=32768 (one 15-bit quantization step on first export,
+                    // exact thereafter); float CMYK inversion (1 − v) rounds by 1 ULP.
+                    let tol = if s == SampleType::U16 { 2e-5 } else { 1e-6 };
                     let (a, b) = (back.surface.read_region(p.rect()), p.surface.read_region(p.rect()));
-                    assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-6), "{mode:?} {s:?} {alpha}");
-                    if !(mode == ColorMode::Cmyk && s == SampleType::F32) {
+                    assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < tol), "{mode:?} {s:?} {alpha}");
+                    if s == SampleType::U16 {
+                        let back2 = from_psd(&to_psd(&back).unwrap()).unwrap();
+                        assert_eq!(back2, back, "{mode:?} {s:?} {alpha}: second round-trip is exact");
+                    } else if !(mode == ColorMode::Cmyk && s == SampleType::F32) {
                         assert_eq!(back, p, "{mode:?} {s:?} {alpha}");
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn psd_16bit_pattern_samples_scale_from_32768_to_full_strength() {
+        let be = |samples: &[u16]| -> Vec<u8> { samples.iter().flat_map(|v| v.to_be_bytes()).collect() };
+        // Photoshop stores 16-bit pattern samples on 0..=32768 (15-bit fixed point): 32768 is white, 16384 is mid-grey.
+        let psd = PsdPattern {
+            mode: 3,
+            width: 3,
+            height: 1,
+            name: "16bit".into(),
+            id: "id-16bit".into(),
+            palette: None,
+            depth: 16,
+            channels: vec![be(&[0, 16384, 32768]), be(&[32768, 16384, 0]), be(&[16384, 32768, 16384])],
+            alpha: Some(be(&[32768, 16384, 32768])),
+        };
+        let pat = from_psd(&psd).expect("decodes 16-bit pattern");
+        let px = pat.surface.read_region(pat.rect());
+        assert!((px[0] - 0.0).abs() < 1e-5 && (px[1] - 1.0).abs() < 1e-5 && (px[2] - 0.5).abs() < 1e-4 && (px[3] - 1.0).abs() < 1e-5, "{px:?}");
+        assert!((px[4] - 0.5).abs() < 1e-4 && (px[5] - 0.5).abs() < 1e-4 && (px[6] - 1.0).abs() < 1e-5 && (px[7] - 0.5).abs() < 1e-4, "{px:?}");
+        assert!((px[8] - 1.0).abs() < 1e-5 && (px[9] - 0.0).abs() < 1e-5 && (px[10] - 0.5).abs() < 1e-4 && (px[11] - 1.0).abs() < 1e-5, "{px:?}");
+        assert_eq!(to_psd(&pat).unwrap(), psd, "Photoshop 0..=32768 values round-trip bit-for-bit");
+    }
+
+    #[test]
+    fn legacy_full_range_16bit_patterns_reopen_without_clipping() {
+        let be = |samples: &[u16]| -> Vec<u8> { samples.iter().flat_map(|v| v.to_be_bytes()).collect() };
+        // Legacy PhotoCraft exports wrote 0..=65535 directly; a sample > 32768 preserves full range.
+        let rgb = PsdPattern {
+            mode: 3,
+            width: 2,
+            height: 1,
+            name: "legacy-rgb".into(),
+            id: "legacy-rgb".into(),
+            palette: None,
+            depth: 16,
+            channels: vec![be(&[40_000, 65_535]), be(&[16_384, 32_768]), be(&[0, 50_000])],
+            alpha: None,
+        };
+        let decoded = from_psd(&rgb).unwrap();
+        let px = decoded.surface.read_region(decoded.rect());
+        assert!((px[0] - 40_000.0 / 65_535.0).abs() < 1e-5, "{px:?}");
+        assert!((px[1] - 16_384.0 / 65_535.0).abs() < 1e-5, "{px:?}");
+        assert!((px[4] - 32_768.0 / 65_535.0).abs() < 1e-5, "{px:?}");
+        assert!((px[5] - 50_000.0 / 65_535.0).abs() < 1e-5, "{px:?}");
+
+        let cmyk = PsdPattern {
+            mode: 4,
+            width: 1,
+            height: 1,
+            name: "legacy-cmyk".into(),
+            id: "legacy-cmyk".into(),
+            palette: None,
+            depth: 16,
+            channels: vec![be(&[40_000]), be(&[32_768]), be(&[0]), be(&[65_535])],
+            alpha: None,
+        };
+        let decoded_cmyk = from_psd(&cmyk).unwrap();
+        let cpx = decoded_cmyk.surface.read_region(decoded_cmyk.rect());
+        assert!((cpx[0] - (1.0 - 40_000.0 / 65_535.0)).abs() < 1e-5, "{cpx:?}");
+        assert!((cpx[1] - (1.0 - 32_768.0 / 65_535.0)).abs() < 1e-5, "{cpx:?}");
     }
 
     #[test]

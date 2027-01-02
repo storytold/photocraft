@@ -57,3 +57,29 @@ fn invalid_properties_leave_a_floating_selection_and_history_untouched() {
         assert_eq!(st.history.past_len(), history);
     }
 }
+
+/// A linked Pattern Fill with a finite `fxrp` reference point tiles from it (rounded), as the
+/// compositor does, so the phase commands measure from the same point whatever the masks are.
+#[test]
+fn a_linked_pattern_fill_anchors_its_phase_at_the_fxrp_reference_point() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let id = LayerId(session.execute(CREATE, json!({"pattern": "Checkerboard"})).unwrap()["layer"].as_u64().unwrap());
+    let anchor = |session: &crate::Session, link: bool| {
+        let st = session.active().unwrap();
+        crate::pattern_cmds::phase_anchor(&st.doc, st.doc.layer(id).unwrap(), link)
+    };
+    let set = |session: &mut crate::Session, reference: Option<(f64, f64)>| {
+        session
+            .edit("reference", |doc, _| {
+                doc.layer_mut(id).unwrap().effects.reference = reference;
+                Ok(())
+            })
+            .unwrap();
+    };
+    set(&mut session, Some((11.4, 2.6)));
+    assert_eq!(anchor(&session, true), (11, 3));
+    assert_eq!(anchor(&session, false), (0, 0), "an unlinked pattern is anchored at the origin");
+    set(&mut session, Some((f64::NAN, 2.6)));
+    assert_eq!(anchor(&session, true), (0, 0), "a non-finite reference is no reference");
+}
