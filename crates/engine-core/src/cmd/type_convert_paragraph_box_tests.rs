@@ -210,3 +210,22 @@ fn right_to_left_right_with_end_indent_keeps_its_widest_line_in_place() {
     s.execute("type.convertToPointText", json!({"layer": id.0})).unwrap();
     assert!((widest(&s, id) - before).abs() < 0.05, "to point text, {} from {before}", widest(&s, id));
 }
+
+#[test]
+fn mixed_direction_first_right_to_left_right_keeps_wider_left_to_right_line_in_place() {
+    let widest = |s: &Session, id: LayerId| {
+        let (text, _) = text_and_ink(s, id);
+        let l = super::layout_at(72.0, text);
+        let line = l.lines.iter().max_by(|a, b| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0))).unwrap();
+        text.transform.m[4] + f64::from(line.x0)
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
+    let result = s.execute("type.create", json!({"x": 100, "y": 200, "text": "short\nA long second line", "font": "Inter", "size": 24})).unwrap();
+    let id = LayerId(result["layer"].as_u64().unwrap());
+    s.execute("type.setStyle", json!({"layer": id.0, "range": [0, 5], "direction": "rtl", "align": "right"})).unwrap();
+    s.execute("type.setStyle", json!({"layer": id.0, "range": [6, 24], "direction": "ltr", "align": "right"})).unwrap();
+    let before = widest(&s, id);
+    s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+    assert!((widest(&s, id) - before).abs() < 0.05, "to a box, {} from {before}", widest(&s, id));
+}

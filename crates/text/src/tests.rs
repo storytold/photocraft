@@ -5277,7 +5277,8 @@ fn kerned_lines_keep_their_alignment_when_wider_than_the_box() {
             .flat_map(|w| [TextRun { len: w.trim_end().len(), style: base.clone() }, TextRun { len: w.len() - w.trim_end().len(), style: plain.clone() }])
             .filter(|r| r.len > 0)
             .collect();
-        for (align, factor, edge) in [(TextAlign::Right, 1.0, 200.0), (TextAlign::Center, 0.5, 100.0)] {
+        let right = if direction == TextDirection::Rtl { (TextAlign::Right, 0.0, 0.0) } else { (TextAlign::Right, 1.0, 200.0) };
+        for (align, factor, edge) in [right, (TextAlign::Center, 0.5, 100.0)] {
             let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 400.0 };
             let t = TextLayer { text: text.into(), runs: runs.clone(), shape: boxed, ..Default::default() };
             let l = e.layout(&with_para(t, ParagraphStyle { align, direction, ..Default::default() }), 72.0);

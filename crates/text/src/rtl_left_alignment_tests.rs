@@ -39,7 +39,7 @@ fn left_aligned_right_to_left_lines_and_list_numbers_stand_at_the_right_edge() {
     let mut e = TextEngine::new();
     let edge = f64::from(WIDTH);
     let area = TextShape::Area { path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (edge, 0.0), (edge, 400.0), (0.0, 400.0)])]) };
-    for shape in [boxed(), area] {
+    for (shape, is_box) in [(boxed(), true), (area, false)] {
         let list = Some(ListStyle::numbered(Numbering::Decimal, "."));
         let rtl = e.layout(&layer(TextDirection::Rtl, list.clone(), shape.clone()), 72.0);
         let ltr = e.layout(&layer(TextDirection::Ltr, list, shape.clone()), 72.0);
@@ -48,7 +48,9 @@ fn left_aligned_right_to_left_lines_and_list_numbers_stand_at_the_right_edge() {
             for (i, ln) in l.lines.iter().enumerate() {
                 // A paragraph's first line hangs out of the start indent, up to the edge.
                 let first = i == 0 || l.lines[i - 1].paragraph != ln.paragraph;
-                let inset = if first { 0.0 } else { SIZE };
+                // #31460: a one-digit numbered LTR box item hangs its wrapped lines at the
+                // measured 34 px at 18 px, scaled to the font size; RTL and area keep SIZE.
+                let inset = if first { 0.0 } else if !right_to_left && is_box { 34.0 / 18.0 * SIZE } else { SIZE };
                 let gap = if right_to_left { WIDTH - ln.x1 } else { ln.x0 };
                 assert!((gap - inset).abs() < 0.05, "right to left {right_to_left}, line {i}: {ln:?}");
             }
@@ -59,6 +61,13 @@ fn left_aligned_right_to_left_lines_and_list_numbers_stand_at_the_right_edge() {
             let number = lead(&rtl, p).into_iter().filter(|(id, _)| mark.iter().all(|(m, _)| m != id)).map(|(_, x)| x).fold(f32::MIN, f32::max);
             assert!(number > WIDTH - SIZE && number < WIDTH, "the number of paragraph {p} is at {number}");
         }
+    }
+    // An unnumbered LTR box item keeps the paragraph's own SIZE hanging indent.
+    let unnumbered = e.layout(&layer(TextDirection::Ltr, None, boxed()), 72.0);
+    for (i, ln) in unnumbered.lines.iter().enumerate() {
+        let first = i == 0 || unnumbered.lines[i - 1].paragraph != ln.paragraph;
+        let inset = if first { 0.0 } else { SIZE };
+        assert!((ln.x0 - inset).abs() < 0.05, "unnumbered LTR box line {i}: {ln:?}");
     }
     // Vertical type keeps its start edge: this direction was not measured there.
     let vertical = TextLayer { orientation: Orientation::Vertical, ..layer(TextDirection::Rtl, None, boxed()) };

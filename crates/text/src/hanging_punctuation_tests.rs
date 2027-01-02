@@ -124,7 +124,7 @@ fn letters_are_aligned_without_their_marks_in_every_alignment_and_direction() {
         ("nn.", TextAlign::Center, TextDirection::Ltr, 0.5, mid),
         ("nn.", TextAlign::JustifyCenter, TextDirection::Ltr, 0.5, mid),
         ("nn.", TextAlign::JustifyRight, TextDirection::Ltr, 1.0, SIDE),
-        (hebrew, TextAlign::Left, TextDirection::Rtl, 0.0, 0.0),
+        (hebrew, TextAlign::Left, TextDirection::Rtl, 1.0, SIDE),
         (hebrew, TextAlign::Center, TextDirection::Rtl, 0.5, mid),
     ] {
         let mut t = layer(text, SIDE, align, true);

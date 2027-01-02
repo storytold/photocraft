@@ -573,7 +573,12 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Val
     // shift the box so that baseline stays at the point-text anchor (y = 0).
     let boxed = layout_at(dpi, &probe);
     let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
-    if let Some((widest, _)) = widest_rtl_box_line(t, &l)
+    let widest = if ps.set_from_left(false) {
+        l.lines.iter().enumerate().max_by(|(_, a), (_, b)| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0))).map(|(index, _)| index)
+    } else {
+        widest_rtl_box_line(t, &l).map(|(index, _)| index)
+    };
+    if let Some(widest) = widest
         && l.lines.len() == boxed.lines.len()
         && let (Some(point), Some(boxed)) = (l.lines.get(widest), boxed.lines.get(widest))
     {

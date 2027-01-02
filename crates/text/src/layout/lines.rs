@@ -936,13 +936,13 @@ impl Para<'_> {
             TextAlign::Right if fits => 1.0,
             _ => start,
         };
-        left + if self.ps.set_from_left(self.env.vertical) {
+        left + (if self.ps.set_from_left(self.env.vertical) && fits {
             -first
         } else if f.rtl {
             0.0
         } else {
             first
-        } + free * factor
+        }) + free * factor
     }
 
     /// The left edge of the room a box or area line has. The start indent of a paragraph set from
@@ -1170,11 +1170,11 @@ impl Para<'_> {
         let (mut left, mut right) = (hang(first), hang(last));
         if first == last {
             // A mark alone on its line hangs off the edge `line_start` sets the line against.
-            match self.ps.align {
+            let align = if self.env.wraps { self.ps.box_align(self.env.vertical) } else { self.ps.align };
+            match align {
                 TextAlign::Center => (left, right) = (0.0, 0.0),
                 TextAlign::JustifyCenter if f.last => (left, right) = (0.0, 0.0),
                 TextAlign::Left => right = 0.0,
-                TextAlign::Right if self.env.wraps && self.ps.set_from_left(self.env.vertical) => right = 0.0,
                 TextAlign::Right => left = 0.0,
                 TextAlign::JustifyRight if f.last => left = 0.0,
                 _ => *(if f.rtl { &mut left } else { &mut right }) = 0.0,
