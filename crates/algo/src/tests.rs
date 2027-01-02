@@ -524,10 +524,16 @@ fn high_pass_box_path_matches_exact_gaussian_and_has_no_tile_seams() {
         }
         assert!(max_diff < 0.01, "radius {radius}: max_diff {max_diff} exceeded 0.01");
 
-        // Multi-tile seam check: compare two tile sizes on a 160x160 surface spanning multiple tiles.
-        let a = apply_tiled(&src, &FilterParams::HighPass { radius }, area, area, None, 16, Some(area));
-        let b = apply_tiled(&src, &FilterParams::HighPass { radius }, area, area, None, 64, Some(area));
-        assert_eq!(a.read_region(area), b.read_region(area), "radius {radius} should be tile-independent");
+        // Seam check. The box path ignores the tile size and splits the work at fixed multiples of
+        // the strip width, so the same picture moved by a few pixels meets those boundaries at
+        // different columns and rows. A seam tied to the strips would then appear at other places
+        // in the picture, and the moved result would differ from the original one.
+        let (dx, dy) = (37, 11);
+        let moved_area = Rect::new(area.x0 + dx, area.y0 + dy, area.x1 + dx, area.y1 + dy);
+        let mut moved_src = Surface::new(PixelFormat::RGBA32F);
+        moved_src.write_region(moved_area, &orig);
+        let moved = apply_in(&moved_src, &FilterParams::HighPass { radius }, moved_area, moved_area, None, moved_area);
+        assert!(got == moved.read_region(moved_area), "radius {radius} should not depend on where the strip boundaries fall");
     }
 }
 
