@@ -3,7 +3,7 @@
 use super::{AdjustValue, DialogId, PhotocraftApp, hosted, hosted_mut, open, open_params};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 const COMMAND: &str = "image.adjustments.selectiveColor";
@@ -79,15 +79,18 @@ fn alt_reset_clears_every_range_and_keeps_the_chosen_color_and_method() {
     h.run_steps(3);
     h.get_by_label("Absolute").click();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::ComboBox, "Colors").click();
-    h.run_steps(2);
-    h.get_by_label("Blues").click();
+    h.get_by_role_and_label(Role::RadioButton, "Blues").click();
     h.run_steps(3);
     press_reset(&mut h);
     check_rows(&h, "absolute");
-    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Colors").value().as_deref(), Some("Blues"));
+    assert!(checked(&h, "Blues"), "Reset keeps the range shown");
     reopen(&mut h, id, true);
-    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Colors").value().as_deref(), Some("Reds"));
+    assert!(checked(&h, "Reds"), "a new opening shows Reds");
+}
+
+/// Whether the range swatch `name` is the checked one.
+fn checked(h: &App, name: &str) -> bool {
+    h.get_by_role_and_label(Role::RadioButton, name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 #[test]

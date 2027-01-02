@@ -5,7 +5,7 @@
 //! A pass applies only the edit events of its own input (the controls report only those), so a second pass in one
 //! frame never applies an earlier pass's events again.
 
-use craft::behavior::{EditEvent, Mixed, Preview};
+use craft::behavior::{CancelReason, EditEvent, Mixed, Preview};
 use craft::font_manager::axes::{FontAxis, NamedInstance};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{
@@ -1007,6 +1007,8 @@ struct ParagraphTarget {
     document: Option<u64>,
     /// `None`: the defaults for new type.
     params: Option<serde_json::Value>,
+    /// The name of the control the gesture began in.
+    label: Option<std::sync::Arc<str>>,
 }
 
 /// Applies the Paragraph controls' events in order, one history step per gesture. In an edit of an existing
@@ -1015,14 +1017,26 @@ pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEven
     begin_gestures(app, events);
     // Runs every frame: only a change names the edit's state.
     let mut changes = false;
+    // The target of a gesture that the host's change cancelled in this pass, for the `Set` of the text its field still holds:
+    // a press that moves the caret or ends the edit also takes the focus, and the field then commits what it shows.
+    let mut cancelled: Option<ParagraphTarget> = None;
     for event in events {
         let key = event.id().map(|id| egui::Id::unique("photocraft.paragraph-gesture-target").with(id));
         let document = app.session.active_tracked().map(|st| st.source());
-        if let (EditEvent::Begin { .. }, Some(key)) = (event, key) {
+        if let (EditEvent::Begin { label, .. }, Some(key)) = (event, key) {
             let params = paragraph_formatting_params(app);
-            app.ctx().data_mut(|data| data.insert_temp(key, ParagraphTarget { document, params }));
+            let target = ParagraphTarget { document, params, label: Some(label.clone()) };
+            app.ctx().data_mut(|data| data.insert_temp(key, target));
         }
-        let begun = key.and_then(|key| app.ctx().data(|data| data.get_temp::<ParagraphTarget>(key)));
+        let mut begun = key.and_then(|key| app.ctx().data(|data| data.get_temp::<ParagraphTarget>(key)));
+        if let EditEvent::Cancel { reason: CancelReason::HostChanged, .. } = event {
+            cancelled = begun.clone();
+        }
+        if let EditEvent::Set { label, .. } = event
+            && cancelled.as_ref().is_some_and(|target| target.label.as_ref() == Some(label))
+        {
+            begun = cancelled.take();
+        }
         if let Some(props) = applied(event).as_ref().and_then(paragraph_props)
             && begun.as_ref().is_none_or(|begun| begun.document == document)
         {

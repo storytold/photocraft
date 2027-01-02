@@ -140,7 +140,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             offset_edit = Some(([off[0], y], id));
         }
         // The W/H chain: with it on, `cloneSource.set` gives a new W or H to both (#27606).
-        let mut size = Mixed::each([Some(slot.scale[0]), Some(slot.scale[1])]);
+        // A slot from before the range can hold a value past it, such as 800 %. The fields show the value an edit of W or H
+        // stores for it, the end of the range: an edit that the command brings into the range would else change the value
+        // under the running edit, which the field then ends.
+        let shown = slot.scale.map(|scale| scale.clamp(1.0, 400.0));
+        let mut size = Mixed::each([Some(shown[0]), Some(shown[1])]);
         // A slot from before the range can hold a ratio that no pair inside it keeps, such as 800:1. A link is shown off
         // for it, and an edit of W or H turns it off: following that ratio, typing would change nothing.
         let [w, h] = slot.scale;
@@ -150,10 +154,16 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
         if let Some(new) = out.edit.events.landed() {
             let gesture = out.edit.events.last().and_then(EditEvent::id);
-            if let Some(w) = new[0].same().copied().flatten().filter(|w| (w - slot.scale[0]).abs() > 1e-9) {
+            if let Some(w) = new[0].same().copied().flatten().filter(|w| (w - shown[0]).abs() > 1e-9) {
                 set = Some((json!({"width": w}), gesture));
-            } else if let Some(h) = new[1].same().copied().flatten().filter(|h| (h - slot.scale[1]).abs() > 1e-9) {
+            } else if let Some(h) = new[1].same().copied().flatten().filter(|h| (h - shown[1]).abs() > 1e-9) {
                 set = Some((json!({"height": h}), gesture));
+            } else if slot.scale != shown && matches!(out.edit.events.ended(), Some(EditEvent::Commit { .. } | EditEvent::Set { .. })) {
+                // An edit that ended on the value shown, such as a 400 typed over the 400 that an older 800 % shows: it is no
+                // visit of the field (a focus or a blur without typing ends no edit), so it brings the stored scale in. Both
+                // shown values go, as a call that gives both stores them as given: with the link on, a lone one would set the
+                // other field to it, and the value the user typed in H would be lost.
+                set = Some((json!({"width": shown[0], "height": shown[1]}), gesture));
             }
             if slot.linked
                 && !keepable

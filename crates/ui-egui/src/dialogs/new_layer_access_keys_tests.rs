@@ -128,8 +128,19 @@ fn the_labels_underline_their_letters_while_alt_is_held() {
     let clip = CLIP.find("clipping").expect("the clipping word");
     let (at, letter, _) = shown.iter().find(|(_, _, text)| text == CLIP).expect("the clipping label underlines a letter while Alt is held");
     assert_eq!((*at, letter.as_str()), (clip + 3, "p"), "on the first p of clipping, not the p of previous");
-    for (letter, label) in [("N", "Name"), ("C", "Color"), ("M", "Mode"), ("O", "Opacity"), ("n", NEUTRAL)] {
+    for (letter, label) in [("N", "Name"), ("C", "Color"), ("M", "Mode"), ("O", "Opacity")] {
         assert!(shown.iter().any(|(_, l, text)| l == letter && text.starts_with(label)), "{label} underlines {letter}: {shown:?}");
     }
+    assert!(!shown.iter().any(|(_, _, text)| text == NEUTRAL), "with mode Normal the neutral box is greyed and has no key to show: {shown:?}");
     assert!(!none.iter().any(|(_, _, text)| text == CLIP), "no underline without Alt");
+}
+
+/// A row that takes no key underlines no letter, so the neutral fill's `n` shows only where Alt+N reaches the box.
+#[test]
+fn the_neutral_box_underlines_its_letter_while_it_is_enabled() {
+    let mut h = dialog(Some(BlendMode::Multiply));
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(2);
+    let shown = underlined(&h);
+    assert!(shown.iter().any(|(_, l, text)| l == "n" && text.starts_with(NEUTRAL)), "{NEUTRAL} underlines n: {shown:?}");
 }

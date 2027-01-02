@@ -60,7 +60,7 @@ fn press_reset(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 }
 
 fn preserve_checkbox(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<Toggled> {
-    h.get_by_label("Preserve Luminosity").accesskit_node().toggled()
+    h.get_by_label("Preserve luminosity").accesskit_node().toggled()
 }
 
 #[test]

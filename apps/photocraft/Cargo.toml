@@ -114,7 +114,7 @@ x11rb = { version = "=0.13.2", default-features = false, features = ["image", "r
 # image/png only. Already in Cargo.lock (arboard's wayland-data-control); pinned exactly.
 wl-clipboard-rs = { version = "=0.9.4", default-features = false }
 # Wayland desktop color selection through the existing XDG portal transport.
-zbus = "=5.19.0"
+zbus = "=5.19.2"
 # Caption button glyphs from the desktop's icon theme (`caption_style.rs`): SVG paths only, no
 # text or images. Already in Cargo.lock (photocraft-io).
 craft-svg = { workspace = true }
