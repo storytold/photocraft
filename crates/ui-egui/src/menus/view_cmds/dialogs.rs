@@ -691,7 +691,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
             let units = craft::ui::runtime::env::Env::of_root(app.ctx()).units();
             let mut fields = DialogFields::new();
-            fields.set("name", FieldValue::Text(name));
+            fields.set("name", FieldValue::Text(name.clone()));
+            fields.set(crate::dialogs::filter_dialog::SUGGESTED_ARTBOARD_NAME, FieldValue::Text(name));
             fields.set("preset", FieldValue::Text(String::new()));
             fields.set("width", FieldValue::Number(w));
             fields.set("height", FieldValue::Number(h));

@@ -2775,7 +2775,8 @@ impl Session {
             let typed = crate::actions_record::typed_layer(self, id, &params);
             let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
             let params = crate::actions_record::recorded_params(self, id, params);
-            let params = crate::actions_record::portable(self, id, params, before);
+            let mut params = crate::actions_record::portable(self, id, params, before);
+            crate::actions_record::note_unnamed_artboard(self, id, &mut params);
             // A step a control client runs while the user records keeps automation's gate.
             for recorded in &hooks.step_recorded {
                 recorded(self, automation, id, &params);

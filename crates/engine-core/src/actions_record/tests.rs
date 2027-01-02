@@ -115,6 +115,257 @@ fn another_layer_is_named() {
 }
 
 #[test]
+fn a_recorded_default_artboard_name_is_generated_again_on_each_playback() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Boards"})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let action = s.execute("actions.get", json!({"action": "Boards"})).unwrap();
+    assert!(action["steps"][0][1].get("name").is_none(), "the suggested name is not part of the recorded step: {action}");
+
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("actions.play", json!({"action": "Boards"})).unwrap();
+    s.execute("actions.play", json!({"action": "Boards"})).unwrap();
+
+    let names: Vec<_> = s.active().unwrap().doc.artboards().into_iter().map(|(_, name, _)| name.to_owned()).collect();
+    assert!(names.contains(&"Artboard 1".to_owned()), "first playback keeps the generated name: {names:?}");
+    assert!(names.contains(&"Artboard 2".to_owned()), "second playback gets the next name: {names:?}");
+}
+
+#[test]
+fn a_recorded_explicit_artboard_name_is_kept() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Named board"})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Cover", "rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let action = s.execute("actions.get", json!({"action": "Named board"})).unwrap();
+    assert_eq!(action["steps"][0][1]["name"], "Cover", "an explicitly entered name remains recorded");
+}
+
+#[test]
+fn an_explicit_artboard_name_equal_to_the_suggestion_is_kept() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Explicit board"})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Artboard 1", "rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Explicit board"})).unwrap();
+    assert_eq!(action["steps"][0][1]["name"], "Artboard 1");
+}
+
+#[test]
+fn a_recorded_visibility_change_follows_the_new_artboard_on_playback() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Hidden board"})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Hidden board"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    let new_board = doc.artboards().into_iter().find(|(_, name, _)| *name == "Artboard 2").unwrap().0;
+    assert!(!doc.layer(new_board).unwrap().visible, "the new board must be hidden");
+}
+
+#[test]
+fn a_recorded_reselect_follows_the_new_artboard_when_its_name_changes() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Reselect board"})).unwrap();
+    let created = s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": created})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    // Remove the recorded board and leave only Artboard 5, so replay creates Artboard 6 instead of Artboard 1.
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Artboard 5", "rect": [0, 0, 16, 16]})).unwrap();
+
+    let played = s.execute("actions.play", json!({"action": "Reselect board"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    let active = st.active_layer.unwrap();
+    let name = &st.doc.layer(active).unwrap().name;
+    assert_eq!(name, "Artboard 6", "re-selecting must target the newly generated artboard");
+}
+
+#[test]
+fn a_disabled_earlier_artboard_step_does_not_shift_a_later_reselect() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Two boards"})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    let second = s.execute("layer.new.artboard", json!({"rect": [24, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": second})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    // Disable step 0 (first unnamed artboard). Step 1 (second board) must still match the select step.
+    s.execute("actions.toggle", json!({"action": "Two boards", "step": 0, "enabled": false})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Artboard 5", "rect": [60, 0, 16, 16]})).unwrap();
+
+    let played = s.execute("actions.play", json!({"action": "Two boards"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Artboard 6");
+}
+
+#[test]
+fn appending_a_recording_keeps_artboard_keys_distinct_across_takes() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Appended boards"})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    // Resume recording into the same action and create/reselect a second unnamed board.
+    s.execute("actions.record", json!({"action": "Appended boards"})).unwrap();
+    let second = s.execute("layer.new.artboard", json!({"rect": [24, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": second})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Appended boards"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    let active_name = &st.doc.layer(st.active_layer.unwrap()).unwrap().name;
+    assert_eq!(active_name, "Artboard 2", "second take must reselect board B, not board A: {active_name}");
+}
+
+#[test]
+fn a_file_script_artboard_does_not_shift_later_recorded_artboard_keys() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Script then board"})).unwrap();
+    // Simulate executing an unnamed artboard creation inside an open File > Scripts > Browse run.
+    let mark = s.journal.len();
+    s.recording.script_files.push((mark, None));
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    s.recording.script_files[0].1 = Some(s.journal.len());
+
+    let direct = s.execute("layer.new.artboard", json!({"rect": [24, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": direct})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let action = s.execute("actions.get", json!({"action": "Script then board"})).unwrap();
+    let create_key = action["steps"][0][1]["_artboardKey"].as_u64();
+    let select_key = action["steps"][2][1]["_createdArtboard"].as_u64();
+    assert_eq!(create_key, Some(0), "script creation must not consume a key: {action}");
+    assert_eq!(select_key, Some(0), "select must reference the direct creation's key: {action}");
+
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Script then board"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Artboard 1");
+}
+
+#[test]
+fn batch_tracks_unnamed_artboard_keys_per_input() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Batch board"})).unwrap();
+    let created = s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": created})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("history.undo", json!({})).unwrap();
+    let ran = s.execute("file.automate.batch", json!({"source": "open", "action": "Batch board"})).unwrap();
+    assert!(ran["errors"].as_array().is_some_and(Vec::is_empty), "{ran}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Artboard 1");
+}
+
+#[test]
+fn record_again_keeps_artboard_key_for_later_reselect() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Edited board"})).unwrap();
+    let created = s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": created})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("history.undo", json!({})).unwrap();
+    let updated = s.execute("actions.recordAgain", json!({"action": "Edited board", "step": 0, "params": {"rect": [0, 0, 24, 24]}})).unwrap();
+    assert!(updated.get("error").is_none(), "{updated}");
+    let action = s.execute("actions.get", json!({"action": "Edited board"})).unwrap();
+    assert_eq!(action["steps"][0][1]["_artboardKey"], 0, "recordAgain must preserve _artboardKey: {action}");
+
+    s.execute("history.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Edited board"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Artboard 1");
+}
+
+#[test]
+fn duplicating_a_keyed_artboard_step_assigns_a_new_key() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Dup board"})).unwrap();
+    let created = s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": created})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("actions.duplicate", json!({"action": "Dup board", "step": 0})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Dup board"})).unwrap();
+    assert_eq!(action["steps"][0][1]["_artboardKey"], 0);
+    assert_eq!(action["steps"][1][1]["_artboardKey"], 1, "duplicate must get a distinct key: {action}");
+
+    s.execute("history.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Dup board"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Artboard 1", "original key 0 must stay mapped to the first board");
+}
+
+#[test]
+fn batch_step_list_preserves_artboard_map_across_nested_play() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Empty child"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let steps = json!([
+        ["layer.new.artboard", {"rect": [0, 0, 16, 16], "_artboardKey": 0}],
+        ["actions.play", {"action": "Empty child"}],
+        ["layer.select", {"layer": background}],
+        ["layer.select", {"_createdArtboard": 0}]
+    ]);
+    let ran = s.execute("file.automate.batch", json!({"source": "open", "steps": steps})).unwrap();
+    assert!(ran["errors"].as_array().is_some_and(Vec::is_empty), "{ran}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Artboard 1");
+}
+
+#[test]
+fn duplicating_a_recorded_artboard_step_advances_the_recording_key() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Dup while recording"})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.duplicate", json!({"action": "Dup while recording", "step": 0})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [24, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let action = s.execute("actions.get", json!({"action": "Dup while recording"})).unwrap();
+    let k0 = action["steps"][0][1]["_artboardKey"].as_u64().unwrap();
+    let k1 = action["steps"][1][1]["_artboardKey"].as_u64().unwrap();
+    let k2 = action["steps"][2][1]["_artboardKey"].as_u64().unwrap();
+    assert_eq!((k0, k1, k2), (0, 1, 2), "keys must remain distinct: {action}");
+}
+
+#[test]
 fn selecting_a_layer_is_always_by_name() {
     let mut s = session();
     let shade = new_layer(&mut s, "Shade");

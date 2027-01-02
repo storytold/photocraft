@@ -241,8 +241,54 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
             object.insert("layer".into(), json!(layer.0));
         }
     }
+    if matches!(id, "layer.new.artboard" | "layer.new.artboardFromLayers")
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove(ARTBOARD_KEY);
+    }
+    if id == "layer.select"
+        && let Some(key) = p.get("_createdArtboard")
+    {
+        let key = key.as_u64().ok_or_else(|| bad(id, "invalid recorded artboard key"))?;
+        let layer = s
+            .recording
+            .played_unnamed_artboards
+            .get(&key)
+            .copied()
+            .ok_or_else(|| bad(id, format!("recorded artboard {key} was not created during playback")))?;
+        if let Some(object) = p.as_object_mut() {
+            object.remove("_createdArtboard");
+            object.insert("layer".into(), json!(layer.0));
+        }
+    }
     crate::atn_cmds::omit_recorded_artboard_name(id, &mut p);
     Ok(p)
+}
+
+/// Internal step metadata identifying an unnamed artboard creation recorded in an action (#36117).
+pub const ARTBOARD_KEY: &str = "_artboardKey";
+
+/// Extracts the stable creation key from an unnamed artboard creation step, if present (#36117).
+pub fn artboard_key(id: &str, params: &Value) -> Option<u64> {
+    matches!(id, "layer.new.artboard" | "layer.new.artboardFromLayers").then(|| params.get(ARTBOARD_KEY).and_then(Value::as_u64)).flatten()
+}
+
+/// Computes the next unused `_artboardKey` for appending new recordings to `action`.
+pub(crate) fn next_artboard_key(action: &Action) -> u64 {
+    action
+        .steps
+        .iter()
+        .filter_map(|step| step.params.get(ARTBOARD_KEY).or_else(|| step.params.get("_createdArtboard")).and_then(Value::as_u64))
+        .max()
+        .map_or(0, |max| max.saturating_add(1))
+}
+
+/// Records the layer id returned by an unnamed artboard creation step during playback so later
+/// `layer.select` steps referencing `_createdArtboard` target the newly generated board (#36117).
+pub fn note_played_artboard(s: &mut Session, key: Option<u64>, reply: &Value) {
+    if let (Some(key), Some(board)) = (key, reply.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId)) {
+        s.recording.played_unnamed_artboards.insert(key, board);
+    }
 }
 
 /// The failure for a played Save step whose document `target` (the one active when the step
@@ -783,6 +829,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     s.recording.target = Some((s.journal.len(), idx));
     s.recording.began = s.journal.len();
     s.recording.script_files.clear();
+    s.recording.unnamed_artboards.clear();
+    s.recording.next_artboard_key = s.actions().list.action(idx).map_or(0, next_artboard_key);
     crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
@@ -905,6 +953,8 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
     flush_recording(s)?;
     s.recording.target = None;
     s.recording.script_files.clear();
+    s.recording.unnamed_artboards.clear();
+    s.recording.next_artboard_key = 0;
     let action = &s.actions().list.actions()[idx];
     Ok(json!({"action": action.name, "steps": action.steps.len()}))
 }
@@ -953,6 +1003,7 @@ fn nested_step_failure(step: usize, id: &str, error: String, result: Value) -> V
 
 /// Run enabled steps from `from`, retaining child results when nested work fails.
 fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<Value>) {
+    let previous_boards = std::mem::take(&mut s.recording.played_unnamed_artboards);
     let mut ran = 0u64;
     let mut failed = None;
     for (i, ActionStep { command: id, params }) in action.enabled_steps().skip_while(|(i, _)| *i < from) {
@@ -990,6 +1041,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             ran += 1;
             continue;
         }
+        let artboard_key = artboard_key(id, params);
         match playback_params(s, id, params).and_then(|p| if saves_smart_contents(s, id) { s.execute(SAVE_CONTENTS, json!({})) } else { s.execute(id, p) }) {
             Ok(value) => {
                 // A nested batch or action that stopped at a limit stops this action too.
@@ -1005,6 +1057,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                     failed = Some(nested_step_failure(i, id, error, value));
                     break;
                 }
+                note_played_artboard(s, artboard_key, &value);
                 ran += 1;
             }
             Err(e) => {
@@ -1017,6 +1070,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             }
         }
     }
+    s.recording.played_unnamed_artboards = previous_boards;
     (ran, failed)
 }
 

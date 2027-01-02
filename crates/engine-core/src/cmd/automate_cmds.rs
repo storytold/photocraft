@@ -1066,29 +1066,37 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
             // Raw Defaults resolution, the Color Settings policy and the read-only source mark -
             // not a bare import (#13711 review MEDIUM-3).
             crate::file_cmds::open_bytes_as(s, &file_name(input), &read_file(input)?, None, Some(input.clone()))?;
-            for (id, params) in &steps {
-                if crate::file_cmds::batch_save_point(id) {
-                    continue;
-                }
-                // A droplet run inside a script charges each step to the script's total, as Batch does.
-                if s.recording.script_depth > 0 {
-                    if s.recording.script_steps >= MAX_SCRIPT_STEPS {
-                        return Err(EngineError::Other(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")));
+            let previous_boards = std::mem::take(&mut s.recording.played_unnamed_artboards);
+            let step_result = (|| -> Result<()> {
+                for (id, params) in &steps {
+                    if crate::file_cmds::batch_save_point(id) {
+                        continue;
                     }
-                    s.recording.script_steps += 1;
+                    // A droplet run inside a script charges each step to the script's total, as Batch does.
+                    if s.recording.script_depth > 0 {
+                        if s.recording.script_steps >= MAX_SCRIPT_STEPS {
+                            return Err(EngineError::Other(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")));
+                        }
+                        s.recording.script_steps += 1;
+                    }
+                    let artboard_key = crate::actions_cmds::artboard_key(id, params);
+                    let params = crate::actions_cmds::playback_params(s, id, params)?;
+                    let response = s.execute(id, params)?;
+                    // A nested batch, droplet or played action that hit the nesting or shared playback
+                    // limit fails this input too, instead of letting it pass as processed - Batch's own
+                    // step-loop promotion, mirrored so the stop reaches the outermost answer.
+                    if let Some(limit) = crate::actions_cmds::limit_stop(&response) {
+                        return Err(EngineError::BatchLimit(limit));
+                    }
+                    if let Some(error) = crate::actions_cmds::nested_failure(id, &response) {
+                        return Err(EngineError::Other(error));
+                    }
+                    crate::actions_cmds::note_played_artboard(s, artboard_key, &response);
                 }
-                let params = crate::actions_cmds::playback_params(s, id, params)?;
-                let response = s.execute(id, params)?;
-                // A nested batch, droplet or played action that hit the nesting or shared playback
-                // limit fails this input too, instead of letting it pass as processed - Batch's own
-                // step-loop promotion, mirrored so the stop reaches the outermost answer.
-                if let Some(limit) = crate::actions_cmds::limit_stop(&response) {
-                    return Err(EngineError::BatchLimit(limit));
-                }
-                if let Some(error) = crate::actions_cmds::nested_failure(id, &response) {
-                    return Err(EngineError::Other(error));
-                }
-            }
+                Ok(())
+            })();
+            s.recording.played_unnamed_artboards = previous_boards;
+            step_result?;
             Ok(())
         })();
         if let Err(error) = ran {

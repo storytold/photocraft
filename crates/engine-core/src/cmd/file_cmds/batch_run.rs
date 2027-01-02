@@ -1574,6 +1574,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 if owns_history {
                     crate::actions_cmds::begin_document_history(scratch, &action_name);
                 }
+                let previous_boards = std::mem::take(&mut scratch.recording.played_unnamed_artboards);
                 let result = (|| -> std::result::Result<bool, FileFailure> {
                     let mut saved: Option<Arc<Document>> = None;
                     for (id, params) in &steps {
@@ -1599,6 +1600,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             }
                             continue;
                         }
+                        let artboard_key = crate::actions_cmds::artboard_key(id, params);
                         let params = crate::actions_cmds::playback_params(scratch, id, params)?;
                         let r = scratch.execute(id, params)?;
                         // A nested batch, droplet or played action that hit the nesting or shared playback
@@ -1612,6 +1614,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         if let Some(error) = crate::actions_cmds::nested_failure(id, &r) {
                             return Err(FileFailure { error: EngineError::Other(error), result: Some(r) });
                         }
+                        crate::actions_cmds::note_played_artboard(scratch, artboard_key, &r);
                     }
                     // While the saved document is still open the steps after the save reach the result too
                     // (#3058), so it is saved after the action as usual. Closed after its save, or with another
@@ -1639,6 +1642,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     }
                 })();
+                scratch.recording.played_unnamed_artboards = previous_boards;
                 if owns_history {
                     crate::actions_cmds::finish_document_history(scratch);
                 }
@@ -1992,33 +1996,41 @@ impl OpenedBatch {
             }
             let position = s.documents().iter().position(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?;
             s.set_active(position);
+            let previous_boards = std::mem::take(&mut s.recording.played_unnamed_artboards);
             let mut saved: Option<(Arc<Document>, u64)> = None;
-            for (command, params) in steps {
-                // A recorded Save is a step too: Batch writes the output for it.
-                charge_script_step(s)?;
-                if batch_save_point(command) {
-                    // A save point isn't executed, so the gate wouldn't see it: ask it here, as the
-                    // folder source does, before the output is written.
-                    if let Some(gate) = s.authorize {
-                        gate(command, params)?;
-                    }
-                    let state = s.active_mut().ok_or(EngineError::NoDocument)?;
-                    saved = Some((state.doc.clone(), state.revision));
-                    // With no destination nothing is written, so the document stays changed.
-                    if command != "file.saveACopy" && self.planned.is_some() {
-                        if marked.is_none() {
-                            marked = Some((state.doc.id.0, state.saved_revision));
+            let step_result = (|| -> std::result::Result<(), FileFailure> {
+                for (command, params) in steps {
+                    // A recorded Save is a step too: Batch writes the output for it.
+                    charge_script_step(s)?;
+                    if batch_save_point(command) {
+                        // A save point isn't executed, so the gate wouldn't see it: ask it here, as the
+                        // folder source does, before the output is written.
+                        if let Some(gate) = s.authorize {
+                            gate(command, params)?;
                         }
-                        state.saved_revision = state.revision;
+                        let state = s.active_mut().ok_or(EngineError::NoDocument)?;
+                        saved = Some((state.doc.clone(), state.revision));
+                        // With no destination nothing is written, so the document stays changed.
+                        if command != "file.saveACopy" && self.planned.is_some() {
+                            if marked.is_none() {
+                                marked = Some((state.doc.id.0, state.saved_revision));
+                            }
+                            state.saved_revision = state.revision;
+                        }
+                        continue;
                     }
-                    continue;
+                    let artboard_key = crate::actions_cmds::artboard_key(command, params);
+                    let params = crate::actions_cmds::playback_params(s, command, params)?;
+                    let response = s.execute(command, params)?;
+                    if let Some(error) = crate::actions_cmds::nested_failure(command, &response) {
+                        return Err(FileFailure { error: EngineError::Other(error), result: Some(response) });
+                    }
+                    crate::actions_cmds::note_played_artboard(s, artboard_key, &response);
                 }
-                let params = crate::actions_cmds::playback_params(s, command, params)?;
-                let response = s.execute(command, params)?;
-                if let Some(error) = crate::actions_cmds::nested_failure(command, &response) {
-                    return Err(FileFailure { error: EngineError::Other(error), result: Some(response) });
-                }
-            }
+                Ok(())
+            })();
+            s.recording.played_unnamed_artboards = previous_boards;
+            step_result?;
             let Some(paths) = &self.planned else { return Ok(()) };
             let out = paths.get(index).ok_or_else(|| EngineError::Other("batch output plan is incomplete".into()))?;
             // The snapshot and the revision it carries: a successful write below preserved exactly
