@@ -22,6 +22,37 @@ fn layers_clipped_to_a_filter_that_does_not_run_still_show() {
     assert!(p[0] > 0.9 && p[1] < 0.1 && p[2] < 0.1, "the clipped red layer shows: {p:?}");
 }
 
+#[test]
+fn zero_fill_keeps_a_blur_from_changing_coverage_in_special_blends() {
+    use crate::{Buffer, Ctx, InfallibleBufferAlloc, pattern};
+
+    let doc = Document::new("edge", Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&doc, &patterns);
+    let mut filter = Layer::new("Blur", LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: Default::default() }));
+    // Feed the compositor a blur of a red edge, with alpha spread onto the clear side.
+    let mut edge = Buffer::transparent(doc.bounds());
+    edge.px[0] = [1.0, 0.0, 0.0, 1.0];
+    let mut blur = Buffer::filled(doc.bounds(), [1.0, 0.0, 0.0, 0.25]);
+    blur.px[0][3] = 0.75;
+    let blend = |layer: &Layer| {
+        let mut out = edge.clone();
+        let mask = crate::mask_vals(layer, doc.bounds(), &cx);
+        super::blend_adjusted_with(layer, &[], blur.clone(), mask, &mut out, &cx, &InfallibleBufferAlloc).unwrap();
+        out
+    };
+    for mode in [photocraft_color::BlendMode::Difference, photocraft_color::BlendMode::HardMix] {
+        filter.blend = mode;
+        for mask in [None, Some(photocraft_doc::LayerMask::reveal_all())] {
+            filter.mask = mask;
+            filter.fill_opacity = 1.0;
+            assert!(blend(&filter).px[1][3] > 0.0, "{mode:?}: full Fill spreads the edge");
+            filter.fill_opacity = 0.0;
+            assert_eq!(blend(&filter), edge, "{mode:?}: zero Fill leaves the edge alone");
+        }
+    }
+}
+
 /// Blend If that hides a filter layer everywhere leaves a 32-bit backdrop exactly as it was, values
 /// past white included: hiding the layer must not clip the backdrop to 0..1.
 #[test]

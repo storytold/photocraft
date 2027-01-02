@@ -159,6 +159,12 @@ pub(crate) fn blend_adjusted_with<A: BufferAlloc>(
     let rect = backdrop.rect;
     let opacity = layer.opacity * layer.fill_opacity;
     let with_alpha = filter_layer::is_filter(layer);
+    // Even the special eight leave the backdrop alone at zero Fill. Their neutral
+    // colour cannot undo a filter's change of alpha, such as a blur over transparency.
+    if with_alpha && layer.fill_opacity == 0.0 && !clipped.iter().any(|c| c.visible) {
+        recycle_mask(mv);
+        return Ok(());
+    }
     // Clipped layers onto an adjustment are uncommon; they composite atop the adjusted result.
     if let Err(e) = advanced::composite_clipped_with(clipped, &mut adjusted, cx, alloc) {
         recycle_mask(mv);
