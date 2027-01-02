@@ -1772,10 +1772,75 @@ fn gallery_working_samples(params: &FilterParams) -> usize {
     }
 }
 
+/// Bounds of pixels within `bounds` whose selection coverage is positive (`> 0.0`).
+/// Unlike `Surface::content_bounds`, this remains accurate when the selection's default pixel is
+/// selected (for example, a default-1 or inverted selection).
+fn selected_coverage_bounds(sel: &Surface, bounds: Rect) -> Option<Rect> {
+    if bounds.is_empty() {
+        return None;
+    }
+    let default_selected = sel.default_pixel().first().is_some_and(|&v| v > 0.0);
+    if !default_selected {
+        let sb = sel.content_bounds().intersect(&bounds);
+        return (!sb.is_empty()).then_some(sb);
+    }
+    let diff = sel.content_bounds();
+    let ch = sel.channels();
+    if sel.tile_count() == 0 || diff.is_empty() || ch == 0 {
+        return Some(bounds);
+    }
+    let stored: std::collections::HashSet<photocraft_geom::TileCoord> = sel.tiles().map(|(tc, _)| *tc).collect();
+    let mut acc = Rect::EMPTY;
+    if bounds.x0 < diff.x0 {
+        acc = acc.union(&Rect::new(bounds.x0, bounds.y0, bounds.x0.saturating_add(1), bounds.y1));
+    }
+    if bounds.x1 > diff.x1 {
+        acc = acc.union(&Rect::new(bounds.x1.saturating_sub(1), bounds.y0, bounds.x1, bounds.y1));
+    }
+    if bounds.y0 < diff.y0 {
+        acc = acc.union(&Rect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y0.saturating_add(1)));
+    }
+    if bounds.y1 > diff.y1 {
+        acc = acc.union(&Rect::new(bounds.x0, bounds.y1.saturating_sub(1), bounds.x1, bounds.y1));
+    }
+    if acc.contains_rect(&bounds) {
+        return Some(bounds);
+    }
+    for tc in bounds.tiles() {
+        let r = tc.rect().intersect(&bounds);
+        if r.is_empty() || acc.contains_rect(&r) {
+            continue;
+        }
+        if !stored.contains(&tc) {
+            acc = acc.union(&r);
+            if acc.contains_rect(&bounds) {
+                return Some(bounds);
+            }
+            continue;
+        }
+        let Ok(data) = sel.try_read_region(r) else {
+            return Some(bounds);
+        };
+        let w = r.width() as usize;
+        for (idx, px) in data.chunks_exact(ch).enumerate() {
+            if px.first().is_some_and(|&v| v > 0.0) {
+                let x = r.x0.saturating_add((idx % w) as i32);
+                let y = r.y0.saturating_add((idx / w) as i32);
+                acc = acc.union(&Rect::new(x, y, x.saturating_add(1), y.saturating_add(1)));
+            }
+        }
+        photocraft_raster::scratch::give(data);
+        if acc.contains_rect(&bounds) {
+            return Some(bounds);
+        }
+    }
+    (!acc.is_empty()).then_some(acc)
+}
+
 /// Edge used by Extrude to drop incomplete cells; only scans `selection` when masking is on.
 fn extrude_edge_bounds(params: &FilterParams, selection: Option<&Surface>, bounds: Rect) -> Rect {
     if matches!(params, FilterParams::Extrude { mask_incomplete: true, .. }) {
-        selection.map(Surface::content_bounds).filter(|b| !b.is_empty()).map_or(bounds, |sb| sb.intersect(&bounds))
+        selection.and_then(|sel| selected_coverage_bounds(sel, bounds)).unwrap_or(bounds)
     } else {
         bounds
     }

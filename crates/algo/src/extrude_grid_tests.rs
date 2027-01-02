@@ -59,3 +59,24 @@ fn a_cell_larger_than_the_image_gives_four_that_meet_in_the_middle() {
     let out = run(&source, &extrude(ExtrudeType::Blocks, 255.0, 0.0, false), image);
     assert_eq!(out.read_region(image), source.read_region(image));
 }
+
+#[test]
+fn default_one_selection_uses_selected_coverage_as_mask_edge() {
+    let image = Rect::new(0, 0, 64, 64);
+    let inner = Rect::new(16, 16, 48, 48);
+    let mut selection = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[1.0]);
+    for y in image.y0..image.y1 {
+        for x in image.x0..image.x1 {
+            if !inner.contains(x, y) {
+                selection.write_pixel(x, y, &[0.0]);
+            }
+        }
+    }
+    let source = rgb(image, |_, _| GREY);
+    let out = apply_in(&source, &extrude(ExtrudeType::Pyramids, 16.0, 30.0, true), image, image, Some(&selection), image);
+    let changed = |r: Rect| (r.y0..r.y1).any(|y| (r.x0..r.x1).any(|x| out.pixel(x, y)[..] != GREY[..]));
+    assert!(changed(Rect::new(16, 16, 32, 32)), "complete interior cell should be extruded");
+    assert!(!changed(Rect::new(32, 16, 48, 32)), "cell ending at the right selection edge must stay unchanged");
+    assert!(!changed(Rect::new(16, 32, 32, 48)), "cell ending at the bottom selection edge must stay unchanged");
+    assert!(!changed(Rect::new(32, 32, 48, 48)), "corner cell ending at selection edges must stay unchanged");
+}
