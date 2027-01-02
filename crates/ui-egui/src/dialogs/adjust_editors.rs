@@ -605,19 +605,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |values| AdjustValue::Exposure { values })
         }
         ("vibrance", AdjustValue::Vibrance { values, use_legacy }) => {
-            // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
-            // Tint, Vibrance, Saturation; the values vector is in the same order.
-            let words = Env::of(ui).words::<AdjustWords>();
-            // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and
-            // unitless in Properties, percent in the dialog. So they start from those rows.
-            let rows = || if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) };
-            let mut fields = rows();
-            let names = [("temperature", crate::i18n::t("Temperature").to_string().into()), ("tint", words.tint.clone())];
-            for (field, (key, label)) in fields.iter_mut().zip(names) {
-                field.key = key;
-                field.label = label;
-            }
-            fields.extend(rows());
+            let fields = vibrance_fields(ui, context.is_dialog());
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
@@ -767,6 +755,30 @@ pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool
     side_dialog_rows(ui, tl!("Exposure"), &fields, values, "exposure")
 }
 
+fn vibrance_fields(ui: &Ui, dialog: bool) -> Vec<AdjustField> {
+    // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
+    // Tint, Vibrance, Saturation; the values vector is in the same order.
+    let words = Env::of(ui).words::<AdjustWords>();
+    // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and
+    // unitless in Properties, percent in the dialog. So they start from those rows.
+    let rows = || if dialog { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) };
+    let mut fields = rows();
+    let names = [("temperature", crate::i18n::t("Temperature").to_string().into()), ("tint", words.tint.clone())];
+    for (field, (key, label)) in fields.iter_mut().zip(names) {
+        field.key = key;
+        field.label = label;
+    }
+    fields.extend(rows());
+    fields
+}
+
+pub(crate) fn vibrance_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
+    let AdjustValue::Vibrance { values, .. } = value else { return false };
+    let fields = vibrance_fields(ui, true);
+    let edit = AdjustSliders::new(tl!("Vibrance"), &fields, Bind::bound(values)).show(ui);
+    edit.submitted && !edit.unparsed
+}
+
 /// The modal Posterize controls: the Levels field and slider, as in Properties.
 pub(crate) fn posterize_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Posterize { values } = value else { return false };
@@ -809,6 +821,9 @@ mod levels_dialog_layout_tests;
 
 #[cfg(test)]
 mod posterize_layout_tests;
+
+#[cfg(test)]
+mod vibrance_layout_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.

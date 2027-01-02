@@ -166,7 +166,7 @@ impl GalleryFilter {
     /// Whether the filter reads the foreground / background colours. Derived
     /// from the params notation, plus the filters whose pixel code reads the
     /// colours without listing them (issue #709): Colored Pencil uses the
-    /// background as paper tint, Neon Glow mixes foreground over background.
+    /// background as paper tint, and Neon Glow uses both colours to select its tone and glow calculation.
     pub fn uses_colours(self) -> bool {
         matches!(self, Self::ColoredPencil | Self::NeonGlow) || self.params_doc().contains("\"foreground\"") || self.params_doc().contains("\"background\"")
     }

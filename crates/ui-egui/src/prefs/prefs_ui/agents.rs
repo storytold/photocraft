@@ -38,6 +38,7 @@ pub(super) fn sync_agent_link(app: &mut PhotocraftApp, ctx: &egui::Context) {
         link.note(LinkProblem::App(problem));
     }
     app.services.set_automation(automation);
+    crate::panels::apply_data_set_ui::discard_stale_owner(app);
     // Actions automation records keep the policy as their gate when the user plays them, as they
     // do with `--control` (`PhotocraftApp::new`); the gate stays once agents have connected.
     app.session.automation_gate = app.session.automation_gate.or(app.services.automation_authorize);

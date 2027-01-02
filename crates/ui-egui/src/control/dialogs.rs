@@ -289,15 +289,18 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk, &[("rasterize", "proceed"), ("dontRasterize", "alternate"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::warp_text_faux_bold_prompt::WarpFauxBold, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::purge_prompt::PurgeAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::restore_all_frames_prompt::RestoreAllAsk, &[("discard", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_text_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::panels::libraries_panel::DeleteAsk, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::type_styles_clash_prompt::StylesClash, &[("replace", "proceed"), ("skip", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -360,6 +363,7 @@ pub(crate) fn map_request(app: &PhotocraftApp, id: DialogId, field: &str, value:
         let mapped = value.as_str().and_then(|v| row.values.iter().find(|(from, _)| *from == v)).map_or(value, |(_, to)| json!(to));
         return vec![(row.to.to_string(), mapped)];
     }
+    let value = if key.as_deref() == Some("layer.new.artboard") { crate::view_cmds::dialogs::new_artboard_size_write(field, value) } else { value };
     vec![(field.to_string(), hex_as_color(&current, field, value))]
 }
 
@@ -417,6 +421,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
@@ -445,6 +455,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // The question of Load Character Styles and Load Paragraph Styles reads the picked file at the answer; Cancel reads nothing.
     if !answers_cancel(app, id)
         && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
@@ -452,6 +468,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         return Some(command);
     }
     let key = key_of(app, id)?;
+    // Open SVG's OK opens the file the dialog was opened for: it is judged as `file.open` of it.
+    if key == crate::dialogs::svg_open_ui::KEY {
+        return crate::dialogs::svg_open_ui::command(app);
+    }
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.
     if key == crate::dialogs::hdr_sources_dialog::KEY {
@@ -460,6 +480,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
+    // Save As's ICC Profile question is no command, but its OK writes the file it holds back (#26063): it is judged as
+    // that Save As, with the picked path and the box's answer.
+    if key == crate::save_as_icc_ui::KIND {
+        let embed = fields_of(app, id).get(crate::save_as_icc_ui::EMBED).and_then(Value::as_bool).unwrap_or(true);
+        return Some(crate::save_as_icc_ui::held_command(app, embed));
     }
     // New Channel opened by Alt on Save selection as channel runs `select.saveSelection`, so it is judged as that.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some()
@@ -811,7 +837,9 @@ fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Reply {
     // Cancel on either workspace question answers No, which opens the dialog that asked it again.
     let declines_delete = is_prompt::<crate::workspace_ui::DeleteAsk>(app, id);
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id);
-    let cancelled = crate::dialogs::cancel(app, ctx, id);
+    // A refusal an earlier Escape left is not this reply's.
+    crate::variables_ui::take_control_refusal(app);
+    let cancelled = crate::dialogs::cancel(app, ctx, id).and_then(|()| crate::variables_ui::take_control_refusal(app).map_or(Ok(()), Err));
     let opened = if declines_delete {
         delete_workspace_dialog(app)
     } else if declines_replace {
