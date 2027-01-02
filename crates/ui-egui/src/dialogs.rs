@@ -373,8 +373,13 @@ pub(crate) mod params {
         };
         let remembers = save.is_some();
         let canvas = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
+        // Form history restores entire field snapshots without running row change callbacks.
+        // In a reopened Create Droplet form this could restore old replacement consent after
+        // changing the path or action. Keep local field editing, but not whole-form history,
+        // for this replacement-capable opening. Fresh forms and every other dialog keep history.
+        let history = key != file_forms::CREATE_DROPLET || !captured["previousDroplet"].is_string();
         let dialog = HostedParamDialog::new(app.ctx(), key, fields, move |fields| {
-            let mut dialog = build(fields).history(true);
+            let mut dialog = build(fields).history(history);
             if let Some(save) = &save {
                 dialog = dialog.remember(save.clone());
             }
