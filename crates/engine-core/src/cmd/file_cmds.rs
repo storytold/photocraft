@@ -766,6 +766,10 @@ mod file_info_history_page_tests;
 mod file_info_media_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/file_info_unchanged_ok_tests.rs"]
+mod file_info_unchanged_ok_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/file_info_gps_tests.rs"]
 mod file_info_gps_tests;
 

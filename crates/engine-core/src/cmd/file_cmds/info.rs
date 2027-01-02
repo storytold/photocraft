@@ -647,7 +647,8 @@ fn decode_char_refs(s: &str) -> Option<String> {
 const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
 
 /// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
-/// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953).
+/// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953)
+/// once a field is edited. OK without an edit writes no packet, yet the page still shows that one.
 /// A stored packet without an RDF element (malformed) is shown as it is while no field is edited,
 /// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
 /// for it.
@@ -754,11 +755,8 @@ fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
         .into_iter()
         .filter_map(|key| {
             let value = p.get(key)?;
-            let unchanged = if key == "keywords" && xmp.is_some_and(|stored| !stored.trim().is_empty()) {
-                current.get(key).is_some_and(|stored| same_keywords(value, stored))
-            } else {
-                current.get(key) == Some(value)
-            };
+            let unchanged =
+                if key == "keywords" { current.get(key).is_some_and(|stored| same_keywords(value, stored)) } else { current.get(key) == Some(value) };
             (!unchanged).then(|| (key.to_owned(), value.clone()))
         })
         .collect();
