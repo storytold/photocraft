@@ -125,6 +125,8 @@ mod styles_panel_none_thumbnail_tests;
 #[cfg(test)]
 mod swatches_menu_shortcut_tests;
 pub mod swatches_ui;
+#[cfg(test)]
+mod timeline_frame_rate_dialog_tests;
 pub(super) mod timeline_ui;
 pub(crate) mod title_bar;
 pub(crate) mod tool_commands;

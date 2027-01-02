@@ -309,7 +309,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     // The Timeline docks below the canvas; it lays out its own tracks.
     PanelEntry {
-        rows: |_| vec![PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys))],
+        rows: timeline_rows,
         states: timeline_source_states,
         run: timeline_run,
         ..panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body)
@@ -334,12 +334,28 @@ enum TimelineCommand {
     EnableShortcutKeys,
 }
 
+/// Set Timeline Frame Rate… first, then the shortcut-keys option.
+fn timeline_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = super::timeline_ui::panel_rows(app);
+    rows.push(PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys)));
+    rows
+}
+
 fn timeline_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let on = super::timeline_ui::shortcut_keys(app);
-    derived_states(app, name, &on, || vec![(CommandRef::from(TimelineCommand::EnableShortcutKeys), CommandState::new().enabled(true).checked(on))])
+    let has_timeline = app.session.is_enabled(super::timeline_ui::SET_FRAME_RATE);
+    derived_states(app, name, &(on, has_timeline), || {
+        vec![
+            (CommandRef::new(super::timeline_ui::SET_FRAME_RATE), CommandState::new().enabled(has_timeline)),
+            (CommandRef::from(TimelineCommand::EnableShortcutKeys), CommandState::new().enabled(true).checked(on)),
+        ]
+    })
 }
 
 fn timeline_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if super::timeline_ui::run_fired(app, ctx, command) {
+        return true;
+    }
     if TimelineCommand::from_ref(command) != Some(TimelineCommand::EnableShortcutKeys) {
         return false;
     }

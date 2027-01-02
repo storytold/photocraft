@@ -33,8 +33,9 @@ const TICKS: i64 = 600;
 /// Longest timeline imported, in frames (a longer one is not imported); the engine's `timeline.*`
 /// commands have the same cap.
 const MAX_DURATION: usize = 1_000_000;
-/// Highest frame rate imported; the engine's `timeline.*` commands have the same cap.
-const MAX_FPS: f64 = 1000.0;
+/// Highest frame rate imported: the engine's `timeline.create` and `timeline.setProps` cap
+/// (`MAX_TIMELINE_FPS`, the Timeline Frame Rate dialog's `1..=5000`), so every rate the app stores reads back.
+const MAX_FPS: f64 = 5000.0;
 
 fn raw(doc: &Document) -> Option<&[u8]> {
     doc.metadata.psd_resources.iter().rfind(|(id, _, _)| *id == TIMELINE).map(|(_, _, d)| d.as_slice())

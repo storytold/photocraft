@@ -17,9 +17,10 @@ use craft::ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContaine
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::menu::PanelRow;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::commands::{CommandScope, focus_within};
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::commands::{CommandRef, CommandScope, focus_within};
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::{focused_rec, keyboard_in_menu};
 use craft::ui::runtime::frame::request_repaint_after;
 use craft::ui::runtime::{keys, pointer};
@@ -29,6 +30,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+
+/// The command id the Timeline panel menu's "Set Timeline Frame Rate…" row fires (#32232).
+pub(crate) const SET_FRAME_RATE: &str = "timeline.setProps";
+
+/// The Timeline panel menu's own rows, before the dock's rows.
+pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    vec![PanelRow::Labelled(Label::from(tl!("Set Timeline Frame Rate…")), CommandRef::new(SET_FRAME_RATE))]
+}
+
+/// Runs a fired command of the Timeline panel menu; `false` when the command is not the panel's.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id != SET_FRAME_RATE {
+        return false;
+    }
+    if app.session.is_enabled(SET_FRAME_RATE) {
+        let _ = crate::view_cmds::dialogs::open_timeline_frame_rate(app);
+    }
+    true
+}
 
 /// Scope key under which the panel menu's "Enable Timeline Shortcut Keys" option is remembered across launches.
 const SHORTCUT_KEYS_SCOPE: &str = "photocraft.timeline.shortcutKeys";
@@ -156,6 +176,13 @@ impl TimelineUi {
     pub fn playing(&self) -> bool {
         self.clock.is_playing()
     }
+}
+
+/// The frame rate as the Timeline Frame Rate field shows it: up to three decimals, no trailing zeros
+/// (`30`, `23.976`).
+fn fps_text(fps: f32) -> String {
+    let text = format!("{:.3}", f64::from(fps));
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// Stops playback with the playhead at the frame the active document shows. For a stop that comes from outside
@@ -326,7 +353,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if !created {
                 ui.set_invisible();
             }
-            Text::new(format!("{:.0} fps", tl.fps)).shade(Shade::Muted).show(ui);
+            Text::new(format!("{} fps", fps_text(tl.fps))).shade(Shade::Muted).show(ui);
         });
     });
 
@@ -556,6 +583,19 @@ mod tests {
         h.get_by_label(TransportWords::default().play_stop.as_str()).click();
         h.run_steps(2);
         assert!(h.state().ui.timeline.playing());
+    }
+
+    /// The panel reads the rate as the Timeline Frame Rate dialog sets it, not rounded to a whole number.
+    #[test]
+    fn the_panel_shows_fractional_frame_rates() {
+        for (fps, shown) in [(30.0, "30 fps"), (23.976, "23.976 fps"), (29.97, "29.97 fps"), (12.5, "12.5 fps"), (5000.0, "5000 fps")] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+            app.run("timeline.create", json!({"duration": 10, "fps": fps})).unwrap();
+            let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(|ui, app| body(app, ui), app);
+            h.run_steps(2);
+            assert!(h.query_by_label(shown).is_some(), "{fps} fps reads {shown}");
+        }
     }
 
     #[test]

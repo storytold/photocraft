@@ -13,8 +13,10 @@ use crate::{EngineError, Result, Session};
 /// Longest timeline, in frames: every frame becomes a surface in a new video layer and a file in
 /// Render Video, so `duration` is capped well before it can exhaust memory or overflow (#1009).
 pub(crate) const MAX_DURATION: usize = 1_000_000;
-/// Highest frame rate; larger values only come from mistakes and become `inf` as `f32` (#1009).
-const MAX_FPS: f32 = 1000.0;
+/// Highest video-layer frame rate; larger values only come from mistakes and become `inf` as `f32` (#1009).
+pub(crate) const MAX_FPS: f32 = 1000.0;
+/// Highest timeline frame rate, matching the Timeline Frame Rate dialog's `1..=5000` range (#32232).
+const MAX_TIMELINE_FPS: f32 = 5000.0;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
@@ -71,16 +73,21 @@ fn duration_param(cmd: &str, p: &Value) -> Result<Option<usize>> {
         .ok_or_else(|| bad(cmd, format!("`duration` must be a whole number of frames from 1 to {MAX_DURATION}, got {v}")))
 }
 
-/// The optional `fps` param, rejected unless it's a finite number in `(0, MAX_FPS]` (#1009).
-pub(crate) fn fps_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
+/// The optional `fps` param, rejected unless it's a finite number in `(0, max]` (#1009).
+fn fps_param_up_to(cmd: &str, p: &Value, max: f32) -> Result<Option<f32>> {
     let Some(v) = p.get("fps").filter(|v| !v.is_null()) else { return Ok(None) };
     v.as_f64()
-        .filter(|f| f.is_finite() && *f > 0.0 && *f <= f64::from(MAX_FPS))
+        .filter(|f| f.is_finite() && *f > 0.0 && *f <= f64::from(max))
         .map(|f| f as f32)
         // A rate too small for `f32` becomes 0, which is no rate.
         .filter(|f| *f > 0.0)
         .map(Some)
-        .ok_or_else(|| bad(cmd, format!("`fps` must be a number above 0 and at most {MAX_FPS}, got {v}")))
+        .ok_or_else(|| bad(cmd, format!("`fps` must be a number above 0 and at most {max}, got {v}")))
+}
+
+/// The optional `fps` param, rejected unless it's a finite number in `(0, MAX_FPS]` (#1009).
+pub(crate) fn fps_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
+    fps_param_up_to(cmd, p, MAX_FPS)
 }
 
 /// The length in frames of a timeline created without a `duration`: 5 seconds at the default 30 fps (#32228).
@@ -89,7 +96,7 @@ pub(crate) const DEFAULT_DURATION: usize = 150;
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     // A new timeline lasts 5 seconds at 30 fps, as in the reference application (#32228).
     let duration = duration_param("timeline.create", p)?.unwrap_or(DEFAULT_DURATION);
-    let fps = fps_param("timeline.create", p)?.unwrap_or(30.0);
+    let fps = fps_param_up_to("timeline.create", p, MAX_TIMELINE_FPS)?.unwrap_or(30.0);
     with_timeline(s, |t| *t = Some(Timeline::new(duration, fps)))
 }
 
@@ -116,7 +123,7 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
 }
 
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
-    let fps = fps_param("timeline.setProps", p)?;
+    let fps = fps_param_up_to("timeline.setProps", p, MAX_TIMELINE_FPS)?;
     let duration = duration_param("timeline.setProps", p)?;
     // A video layer holds one frame per timeline frame and is not retimed: fewer timeline frames
     // would put its last ones out of reach, so the frame count stays.
@@ -132,10 +139,28 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     if same_rate_only {
         return info(s);
     }
+    // A new rate keeps the length in seconds, and a length that would need more than MAX_DURATION
+    // frames at it is refused, not cut: the lost length would not come back with the old rate.
+    if let (Some(fps), None, false) = (fps, duration, has_video)
+        && let Some(t) = s.active().and_then(|d| d.doc.timeline.as_ref())
+        && fps != t.fps
+        && t.fps.is_finite()
+        && t.fps > 0.0
+        && (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round() > MAX_DURATION as f64
+    {
+        let longest = MAX_DURATION as f64 / f64::from(fps);
+        return Err(bad(
+            "timeline.setProps",
+            format!(
+                "at {fps} fps the timeline would be over {MAX_DURATION} frames; it can last at most {longest:.3} seconds at that rate, so shorten it first"
+            ),
+        ));
+    }
     let apply = |t: &mut Timeline| {
         if let Some(fps) = fps {
             // A new rate keeps the length in seconds, so the frame count follows it (#32231); a
             // `duration` in the same call is that count, and an unusable stored rate has no length.
+            // A count over MAX_DURATION was refused above; the clamp only keeps the lower bound.
             if duration.is_none() && !has_video && fps != t.fps && t.fps.is_finite() && t.fps > 0.0 {
                 let frames = (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round();
                 let d = (frames as usize).clamp(1, MAX_DURATION);
@@ -302,7 +327,7 @@ mod tests {
             json!({"duration": "24"}),
             json!({"fps": 0.0}),
             json!({"fps": -24.0}),
-            json!({"fps": MAX_FPS as f64 + 1.0}),
+            json!({"fps": MAX_TIMELINE_FPS as f64 + 1.0}),
             json!({"fps": 1e300}),
             json!({"fps": "fast"}),
         ] {
@@ -316,7 +341,7 @@ mod tests {
         s.execute("timeline.previousFrame", json!({})).unwrap();
         assert_eq!(current(&mut s), 5);
         // Control: the largest accepted values still create a timeline that steps at both ends.
-        let r = s.execute("timeline.create", json!({"duration": MAX_DURATION, "fps": MAX_FPS as f64})).unwrap();
+        let r = s.execute("timeline.create", json!({"duration": MAX_DURATION, "fps": MAX_TIMELINE_FPS as f64})).unwrap();
         assert_eq!(r["timeline"]["duration"], MAX_DURATION);
         s.execute("timeline.previousFrame", json!({})).unwrap();
         assert_eq!(current(&mut s), 0);
@@ -328,7 +353,7 @@ mod tests {
         assert_eq!((r["timeline"]["duration"].as_u64(), r["timeline"]["fps"].as_f64()), (Some(150), Some(30.0)));
     }
 
-    /// #1009: `timeline.setProps` could store the same out-of-range `duration` and `fps`.
+    /// #1009, #32232: `timeline.setProps` rejects out-of-range `duration` and `fps` and accepts `1..=5000`.
     #[test]
     fn set_props_rejects_out_of_range_params() {
         let mut s = crate::session();
@@ -341,11 +366,16 @@ mod tests {
             json!({"fps": 0.0}),
             json!({"fps": -1.0}),
             json!({"fps": 1e-50}),
+            json!({"fps": MAX_TIMELINE_FPS as f64 + 1.0}),
             json!({"fps": 30.0, "duration": 0}),
         ] {
             let e = s.execute("timeline.setProps", p.clone()).expect_err(&format!("{p} must be rejected"));
             assert!(matches!(e, EngineError::BadParams { .. }), "{p}: {e}");
             assert_eq!(snapshot(&s), before, "{p}: nothing changes");
+        }
+        for accepted in [1.0, MAX_TIMELINE_FPS as f64] {
+            let r = s.execute("timeline.setProps", json!({"fps": accepted})).unwrap();
+            assert_eq!(r["timeline"]["fps"].as_f64(), Some(accepted));
         }
         s.execute("timeline.nextFrame", json!({})).unwrap();
         assert_eq!(current(&mut s), 1);

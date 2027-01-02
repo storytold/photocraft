@@ -464,7 +464,9 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
         let frames: Vec<Surface> = (0..n).map(|_| Surface::new(fmt)).collect();
         let name = doc.next_layer_name("Video Layer");
         let mut l = Layer::raster(name, fmt);
-        l.video = Some(VideoData::new(frames, fps));
+        // The layer's own rate stays within what Interpret Footage accepts, which a timeline above it (up to
+        // `MAX_TIMELINE_FPS`) does not.
+        l.video = Some(VideoData::new(frames, fps.min(crate::timeline_cmds::MAX_FPS)));
         let place = place_beside_group(doc, *active);
         let id = crate::layer_place::insert_new(doc, *active, l, place);
         *active = Some(id);
