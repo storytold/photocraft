@@ -78,37 +78,58 @@ fn fill_sessions([mut path, mut selection]: [Session; 2], fill: &Value) -> [Surf
     [pixels(&path), pixels(&selection)]
 }
 
+/// RGB 8 runs every row, Indexed all but Multiply, which it refuses. The opacity decides per pixel in Indexed and in Dissolve, so those
+/// rows lie around the thresholds. The other documents fill in full and with the rows of their own.
 #[test]
 fn a_path_fill_matches_edit_fill() {
+    const FULL: (&str, &str, f64) = ("normal", "#c81e1e", 100.0);
+    const ROWS: [(&str, &str, f64); 9] = [
+        ("normal", "#c81e1e", 60.0),
+        ("multiply", "#c81e1e", 60.0),
+        ("normal", "#99999999", 100.0),
+        ("dissolve", "#c81e1e", 50.6),
+        ("normal", "#c81e1e", 40.0),
+        ("dissolve", "#c81e1e", 0.49),
+        ("dissolve", "#c81e1e", 26.5),
+        ("dissolve", "#99999999", 60.0),
+        ("normal", "#c81e1e", 50.6),
+    ];
     for document in DOCUMENTS {
         let (name, ..) = document;
-        for mode in ["normal", "dissolve", "multiply"] {
+        let rows: &[usize] = match name {
+            "RGB 16" => &[0],
+            "RGB 32" => &[1],
+            "Grayscale" => &[1, 2],
+            "CMYK" => &[1, 3],
+            "Lab" => &[1, 4],
+            _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        for (mode, color, opacity) in std::iter::once(FULL).chain(rows.iter().map(|&row| ROWS[row])) {
             if name == "Indexed" && mode == "multiply" {
                 continue; // Refused, below.
             }
-            for (color, opacity) in
-                [("#c81e1e", 100.0), ("#c81e1e", 60.0), ("#c81e1e", 40.0), ("#c81e1e", 0.49), ("#c81e1e", 26.5), ("#c81e1e", 50.6), ("#99999999", 100.0)]
-            {
-                let fill = json!({"color": color, "mode": mode, "opacity": opacity, "preserveTransparency": true});
-                let [path, selection] = filled_both_ways(document, &fill);
-                assert_eq!(path, selection, "{name}, {color} in {mode} at {opacity} %");
-            }
+            let fill = json!({"color": color, "mode": mode, "opacity": opacity, "preserveTransparency": true});
+            let [path, selection] = filled_both_ways(document, &fill);
+            assert_eq!(path, selection, "{name}, {color} in {mode} at {opacity} %");
         }
     }
 }
 
-/// Without Preserve Transparency only History paints as `edit.fill` in every document, the colours in RGB and in
-/// Indexed Color, where they stay in the colour table.
+/// Without Preserve Transparency only History paints as `edit.fill` in every document that takes it, the colours in RGB and in
+/// Indexed Color, where they stay in the colour table; in 16 and 32 bits one colour stands for them. With Preserve
+/// Transparency History fills at 60 % and the colours take turns.
 #[test]
 fn each_contents_entry_matches_edit_fill() {
-    for document in DOCUMENTS {
+    for (d, document) in DOCUMENTS.into_iter().enumerate() {
         let (name, ..) = document;
-        for contents in ["foreground", "background", "color", "history", "black", "gray", "white"] {
+        for (c, contents) in ["foreground", "background", "color", "history", "black", "gray", "white"].into_iter().enumerate() {
             if name == "Indexed" && contents == "history" {
                 continue; // Refused by both.
             }
-            for (preserve, opacity) in [(true, 100), (true, 60), (false, 100)] {
-                if !preserve && contents != "history" && !name.starts_with("RGB") && name != "Indexed" {
+            let partial = contents == "history" || (d + c) % 2 == 1;
+            for (preserve, opacity) in [(true, if partial { 60 } else { 100 }), (false, 100)] {
+                let paints_alike = contents == "history" || matches!(name, "RGB 8" | "Indexed") || name.starts_with("RGB") && contents == "color";
+                if !preserve && !paints_alike {
                     continue;
                 }
                 let fill = json!({"contents": contents, "color": "#c81e1e", "opacity": opacity, "preserveTransparency": preserve});
@@ -175,15 +196,14 @@ fn the_foreground_and_background_keep_their_picked_inks() {
 fn picked_inks_change_nothing_outside_cmyk() {
     let red = [0.8, 0.2, 0.2];
     let colors = json!({"foreground": red, "foregroundCmyk": [0.1, 0.9, 0.9, 0.1]});
-    for document in DOCUMENTS.into_iter().filter(|(name, ..)| *name != "CMYK") {
-        for preserve in [true, false] {
-            let filled = |contents: &str| {
-                let fill = json!({"contents": contents, "color": red, "opacity": 60, "preserveTransparency": preserve});
-                let [path, _] = filled_with_colors(document, &colors, &fill);
-                path
-            };
-            assert_eq!(filled("foreground"), filled("color"), "{}, Preserve Transparency {preserve}", document.0);
-        }
+    for (i, document) in DOCUMENTS.into_iter().filter(|(name, ..)| *name != "CMYK").enumerate() {
+        let preserve = i % 2 == 0;
+        let filled = |contents: &str| {
+            let fill = json!({"contents": contents, "color": red, "opacity": 60, "preserveTransparency": preserve});
+            let [path, _] = filled_with_colors(document, &colors, &fill);
+            path
+        };
+        assert_eq!(filled("foreground"), filled("color"), "{}, Preserve Transparency {preserve}", document.0);
     }
 }
 

@@ -80,10 +80,10 @@ fn pixels(s: &Session, id: LayerId) -> Vec<f32> {
     doc.layer(id).unwrap().surface().unwrap().read_region(doc.bounds())
 }
 
-/// Imported flags retain their values and native pixel results through saved actions.
+/// Imported flags retain their values through saved actions, and playback fills with them.
 #[test]
 fn typed_flags_survive_saved_descriptors_and_public_playback() {
-    // The two event encodings take turns: both use the same native options and expected pixels.
+    // The two event encodings take turns: both import and save the same native options.
     let cases = [
         ([false, true, true, true], AtnEvent::Code(*b"Fl  ")),
         ([true, false, false, false], AtnEvent::name("fill")),
@@ -95,21 +95,6 @@ fn typed_flags_survive_saved_descriptors_and_public_playback() {
         for ((key, param), value) in FLAGS.into_iter().zip(values) {
             d = d.with(key, D::Boolean(value));
             params[param] = json!(value);
-        }
-        let (mut direct, direct_id) = fixture();
-        direct.execute("edit.fill", params.clone()).unwrap();
-        let expected = pixels(&direct, direct_id);
-        if values[1] {
-            let (mut default, default_id) = fixture();
-            default.execute("edit.fill", json!({"contents": "contentAware"})).unwrap();
-            assert_ne!(expected, pixels(&default, default_id), "combined options must change the fixture");
-        }
-        if values[3] {
-            let (mut unrotated, unrotated_id) = fixture();
-            let mut off = params.clone();
-            off["rotationAdaptation"] = json!(false);
-            unrotated.execute("edit.fill", off).unwrap();
-            assert!(expected != pixels(&unrotated, unrotated_id), "the action fixture must distinguish rotated candidates");
         }
         let (mut replay, replay_id) = fixture();
         assert_eq!(load(&mut replay, &recorded(event, d.clone()))["unsupported"], json!([]));
@@ -124,6 +109,21 @@ fn typed_flags_survive_saved_descriptors_and_public_playback() {
         let imported = atn_cmds::import(&saved).unwrap();
         assert!(imported.unsupported.is_empty());
         assert_eq!(imported.actions[0].steps, replay.actions().list.actions()[0].steps);
+        // What each option does to the pixels is tested with `edit.fill` itself, so one played
+        // action is enough, whose options and rotation change the pixels.
+        if values[0] {
+            continue;
+        }
+        let (mut direct, direct_id) = fixture();
+        direct.execute("edit.fill", params.clone()).unwrap();
+        let expected = pixels(&direct, direct_id);
+        let mut unrotated = params;
+        unrotated["rotationAdaptation"] = json!(false);
+        for (other, what) in [(json!({"contents": "contentAware"}), "options"), (unrotated, "rotation")] {
+            let (mut s, id) = fixture();
+            s.execute("edit.fill", other).unwrap();
+            assert!(expected != pixels(&s, id), "the {what} must change the fixture");
+        }
         replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
         let played = replay.execute("actions.play", json!({"action": "Fill"})).unwrap();
         assert_eq!(played["ran"], 1);

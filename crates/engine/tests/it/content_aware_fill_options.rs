@@ -102,16 +102,17 @@ fn geometric_options_reach_native_fill_and_undo_as_one_edit() {
 fn omitted_false_and_null_options_keep_existing_fill_defaults() {
     let depth = 8;
     let (reference, reference_id) = fixture(depth);
-    let expected = oracle(&reference, reference_id, true, false, false);
-    for value in [None, Some(json!(false)), Some(Value::Null)] {
+    // Color adaptation is on unless it is turned off.
+    for (color, params) in [
+        (true, json!({"contents": "contentAware", "seed": 7})),
+        (true, json!({"contents": "contentAware", "seed": 7, "colorAdaptation": Value::Null})),
+        (false, json!({"contents": "contentAware", "seed": 7, "colorAdaptation": false, "scaleAdaptation": false, "mirror": Value::Null})),
+        (false, json!({"contents": "contentAware", "seed": 7, "colorAdaptation": false, "scaleAdaptation": Value::Null, "mirror": false})),
+    ] {
+        let expected = oracle(&reference, reference_id, color, false, false);
         let (mut s, id) = fixture(depth);
-        let mut params = json!({"contents": "contentAware", "seed": 7});
-        if let Some(value) = value {
-            params["scaleAdaptation"] = value.clone();
-            params["mirror"] = value;
-        }
-        s.execute("edit.fill", params).unwrap();
-        assert_pixels(&pixels(&s, id), &expected, &format!("default at {depth}-bit"));
+        s.execute("edit.fill", params.clone()).unwrap();
+        assert_pixels(&pixels(&s, id), &expected, &params.to_string());
     }
 }
 

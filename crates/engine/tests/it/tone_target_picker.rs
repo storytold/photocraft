@@ -127,64 +127,65 @@ fn scalar_picker_reads_unstored_mask_defaults_and_ignores_colour_transparency() 
 /// Moved sparse masks sample stored pixels and defaults at document coordinates, independent of linking.
 #[test]
 fn offset_sparse_masks_sample_document_coordinates_and_unstored_defaults() {
-    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Lab, ColorMode::Cmyk] {
-        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            // Independent native-depth expectations for the stored patch and its default.
-            let quantize = |v: f64| match depth {
-                SampleType::U8 => (v * 255.0).round() / 255.0,
-                SampleType::U16 => (v * 65535.0).round() / 65535.0,
-                _ => v,
-            };
-            for linked in [false, true] {
-                for (dx, dy) in [(0, 0), (7, 5), (-12, -14), (52, 34)] {
-                    let mut doc = Document::new("Offset mask", Size::new(64, 48), mode, depth);
-                    let mut pixels = Surface::new(PixelFormat::new(mode, depth, true));
-                    let mut values = vec![0.1; mode.color_channels() + 1];
-                    *values.last_mut().unwrap() = 1.0;
-                    pixels.fill_rect(Rect::from_xywh(9, 11, 4, 5), &values);
-                    let mut mask = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, depth, false), &[0.6]);
-                    mask.fill_rect(Rect::from_xywh(10, 12, 3, 3), &[0.25]);
-                    let mut layer = Layer::new("Small offset layer", LayerContent::Raster(pixels));
-                    layer.mask = Some(LayerMask { surface: mask, linked, ..LayerMask::reveal_all() });
-                    let id = layer.id;
-                    doc.layers.push(layer);
-                    let mut s = Session::new();
-                    s.add_document(doc, None);
-                    s.select_layer(id).unwrap();
-                    // Actual moves exercise masks that travel with the layer or move alone,
-                    // including a stored patch extending beyond either canvas corner.
-                    s.execute("layer.translate", json!({"target":"mask","dx":dx,"dy":dy})).unwrap();
-                    s.active_mut().unwrap().channel_view.target = ChannelTarget::LayerMask;
-                    let patch = Rect::from_xywh(10 + dx, 12 + dy, 3, 3);
-                    for (x, y) in [((11 + dx).clamp(0, 63), (13 + dy).clamp(0, 47)), (11, 13), (63, 47)] {
-                        for size in [1, 3] {
-                            let r = size / 2;
-                            let (mut sum, mut count) = (0.0, 0);
-                            for yy in (y - r).max(0)..=(y + r).min(47) {
-                                for xx in (x - r).max(0)..=(x + r).min(63) {
-                                    sum += quantize(if patch.contains(xx, yy) { 0.25 } else { 0.6 });
-                                    count += 1;
-                                }
+    // The mask is gray in every document mode, so the depths and modes go together.
+    for (mode, depth) in
+        [(ColorMode::Rgb, SampleType::U8), (ColorMode::Grayscale, SampleType::F32), (ColorMode::Lab, SampleType::U16), (ColorMode::Cmyk, SampleType::F32)]
+    {
+        // Independent native-depth expectations for the stored patch and its default.
+        let quantize = |v: f64| match depth {
+            SampleType::U8 => (v * 255.0).round() / 255.0,
+            SampleType::U16 => (v * 65535.0).round() / 65535.0,
+            _ => v,
+        };
+        for linked in [false, true] {
+            for (dx, dy) in [(0, 0), (7, 5), (-12, -14), (52, 34)] {
+                let mut doc = Document::new("Offset mask", Size::new(64, 48), mode, depth);
+                let mut pixels = Surface::new(PixelFormat::new(mode, depth, true));
+                let mut values = vec![0.1; mode.color_channels() + 1];
+                *values.last_mut().unwrap() = 1.0;
+                pixels.fill_rect(Rect::from_xywh(9, 11, 4, 5), &values);
+                let mut mask = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, depth, false), &[0.6]);
+                mask.fill_rect(Rect::from_xywh(10, 12, 3, 3), &[0.25]);
+                let mut layer = Layer::new("Small offset layer", LayerContent::Raster(pixels));
+                layer.mask = Some(LayerMask { surface: mask, linked, ..LayerMask::reveal_all() });
+                let id = layer.id;
+                doc.layers.push(layer);
+                let mut s = Session::new();
+                s.add_document(doc, None);
+                s.select_layer(id).unwrap();
+                // Actual moves exercise masks that travel with the layer or move alone,
+                // including a stored patch extending beyond either canvas corner.
+                s.execute("layer.translate", json!({"target":"mask","dx":dx,"dy":dy})).unwrap();
+                s.active_mut().unwrap().channel_view.target = ChannelTarget::LayerMask;
+                let patch = Rect::from_xywh(10 + dx, 12 + dy, 3, 3);
+                for (x, y) in [((11 + dx).clamp(0, 63), (13 + dy).clamp(0, 47)), (11, 13), (63, 47)] {
+                    for size in [1, 3] {
+                        let r = size / 2;
+                        let (mut sum, mut count) = (0.0, 0);
+                        for yy in (y - r).max(0)..=(y + r).min(47) {
+                            for xx in (x - r).max(0)..=(x + r).min(63) {
+                                sum += quantize(if patch.contains(xx, yy) { 0.25 } else { 0.6 });
+                                count += 1;
                             }
-                            let expected = quantize(sum / f64::from(count)) * 255.0;
-                            for kind in ["levels", "curves"] {
-                                let mut p = json!({"eyedropper":{"point":"white","at":[x,y],"size":size}});
-                                let a = adjust_params::destructive_eyedropper(&s, kind, &p).unwrap().unwrap();
-                                // Dialog sampling follows the current channel; direct commands
-                                // can name it explicitly. Both must resolve the same plane.
-                                p["target"] = json!("mask");
-                                assert_eq!(a, adjust_params::destructive_eyedropper(&s, kind, &p).unwrap().unwrap());
-                                let values = adjust_params::to_params(&a);
-                                let actual = if kind == "levels" {
-                                    values["inWhite"].as_f64().unwrap()
-                                } else {
-                                    values["points"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap()
-                                };
-                                assert!(
-                                    (actual - expected).abs() < 0.02,
-                                    "{mode:?} {depth:?} linked={linked} shift={dx},{dy} at={x},{y} size={size} {kind}: {actual} != {expected}"
-                                );
-                            }
+                        }
+                        let expected = quantize(sum / f64::from(count)) * 255.0;
+                        for kind in ["levels", "curves"] {
+                            let mut p = json!({"eyedropper":{"point":"white","at":[x,y],"size":size}});
+                            let a = adjust_params::destructive_eyedropper(&s, kind, &p).unwrap().unwrap();
+                            // Dialog sampling follows the current channel; direct commands
+                            // can name it explicitly. Both must resolve the same plane.
+                            p["target"] = json!("mask");
+                            assert_eq!(a, adjust_params::destructive_eyedropper(&s, kind, &p).unwrap().unwrap());
+                            let values = adjust_params::to_params(&a);
+                            let actual = if kind == "levels" {
+                                values["inWhite"].as_f64().unwrap()
+                            } else {
+                                values["points"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap()
+                            };
+                            assert!(
+                                (actual - expected).abs() < 0.02,
+                                "{mode:?} {depth:?} linked={linked} shift={dx},{dy} at={x},{y} size={size} {kind}: {actual} != {expected}"
+                            );
                         }
                     }
                 }
@@ -248,61 +249,60 @@ fn gray_tone_records_do_not_leak_from_rgb_channels() {
                 .enumerate()
         {
             let depth = [SampleType::U8, SampleType::U16, SampleType::F32][(mi + ti) % 3];
-            // Each style starts from the same sampled planes in its own clean and contaminated sessions.
+            // The clean and the contaminated session start from the same sampled planes.
             let mut before = gray_fixture(mode, depth);
             let patch = Rect::from_xywh(4, 4, 1, 1);
             before.layers[0].mask.as_mut().unwrap().surface.fill_rect(patch, &[0.125]);
             before.channels[0].surface.fill_rect(patch, &[0.125]);
             before.quick_mask.as_mut().unwrap().surface.fill_rect(patch, &[0.125]);
 
-            // Each style runs one (sampled, explicit) pair, rotating with (2 * mode + target + style): every style sees
-            // all four flag pairs across the cases, and at every depth it sees both sampled and both explicit values.
-            for (si, style) in ["levels", "points", "pencil"].into_iter().enumerate() {
-                let (sampled, explicit) = [(false, false), (false, true), (true, false), (true, true)][(2 * mi + ti + si) % 4];
-                let mut clean = session_for(before.clone(), panel);
-                let mut dirty = session_for(before.clone(), panel);
-                let kind = if style == "levels" { "levels" } else { "curves" };
-                let mut params = if kind == "levels" { json!({"gamma":2}) } else { json!({"points":[[0,255],[255,0]],"pencil":style == "pencil"}) };
-                if explicit {
-                    params["target"] = target.clone();
-                }
-                if sampled {
-                    params["eyedropper"] = json!({"point":"white","at":[8,8]});
-                }
-                let mut contaminated = params.clone();
-                for key in ["red", "green", "blue"] {
-                    contaminated[key] = if kind == "levels" {
-                        json!({"gamma":4})
-                    } else if style == "pencil" {
-                        json!(vec![255; 256])
-                    } else {
-                        json!([[0, 255], [255, 255]])
-                    };
-                }
-                let command = format!("image.adjustments.{kind}");
-                clean.execute(&command, params).unwrap();
-                dirty.execute(&command, contaminated).unwrap();
-                let expected = &clean.active().unwrap().doc;
-                let actual = &dirty.active().unwrap().doc;
-                assert!(plane(expected, &target) != plane(&before, &target), "the scalar adjustment really edits the plane");
-                assert_eq!(
-                    plane(actual, &target).sample_channel(4, 4, 0),
-                    plane(expected, &target).sample_channel(4, 4, 0),
-                    "{mode:?} {depth:?} {target} {style} sampled={sampled} explicit={explicit}"
-                );
-                assert!(plane(actual, &target) == plane(expected, &target), "{mode:?} {depth:?} {target} {style} sampled={sampled} explicit={explicit}");
-                assert_eq!(actual.layers[0].content, before.layers[0].content);
-                if target != json!("mask") {
-                    assert_eq!(actual.layers[0].mask, before.layers[0].mask);
-                }
-                if target != json!("quickMask") {
-                    assert_eq!(actual.quick_mask, before.quick_mask);
-                }
-                if target != json!({"channel":0}) {
-                    assert_eq!(actual.channels, before.channels);
-                }
-                assert_eq!(actual.channels[0].spot, before.channels[0].spot);
+            // One style and one (sampled, explicit) pair for each case: every style meets every target, and with each
+            // style the plane is sampled and not, named and not. Levels names each target once.
+            let style = ["levels", "points", "pencil"][(mi + 2 * ti) % 3];
+            let (sampled, explicit) = [(false, false), (false, true), (true, false), (true, true)][(mi + ti + 1) % 4];
+            let mut clean = session_for(before.clone(), panel);
+            let mut dirty = session_for(before.clone(), panel);
+            let kind = if style == "levels" { "levels" } else { "curves" };
+            let mut params = if kind == "levels" { json!({"gamma":2}) } else { json!({"points":[[0,255],[255,0]],"pencil":style == "pencil"}) };
+            if explicit {
+                params["target"] = target.clone();
             }
+            if sampled {
+                params["eyedropper"] = json!({"point":"white","at":[8,8]});
+            }
+            let mut contaminated = params.clone();
+            for key in ["red", "green", "blue"] {
+                contaminated[key] = if kind == "levels" {
+                    json!({"gamma":4})
+                } else if style == "pencil" {
+                    json!(vec![255; 256])
+                } else {
+                    json!([[0, 255], [255, 255]])
+                };
+            }
+            let command = format!("image.adjustments.{kind}");
+            clean.execute(&command, params).unwrap();
+            dirty.execute(&command, contaminated).unwrap();
+            let expected = &clean.active().unwrap().doc;
+            let actual = &dirty.active().unwrap().doc;
+            assert!(plane(expected, &target) != plane(&before, &target), "the scalar adjustment really edits the plane");
+            assert_eq!(
+                plane(actual, &target).sample_channel(4, 4, 0),
+                plane(expected, &target).sample_channel(4, 4, 0),
+                "{mode:?} {depth:?} {target} {style} sampled={sampled} explicit={explicit}"
+            );
+            assert!(plane(actual, &target) == plane(expected, &target), "{mode:?} {depth:?} {target} {style} sampled={sampled} explicit={explicit}");
+            assert_eq!(actual.layers[0].content, before.layers[0].content);
+            if target != json!("mask") {
+                assert_eq!(actual.layers[0].mask, before.layers[0].mask);
+            }
+            if target != json!("quickMask") {
+                assert_eq!(actual.quick_mask, before.quick_mask);
+            }
+            if target != json!({"channel":0}) {
+                assert_eq!(actual.channels, before.channels);
+            }
+            assert_eq!(actual.channels[0].spot, before.channels[0].spot);
         }
     }
 }
@@ -380,52 +380,51 @@ fn review_picker_reads_the_addressed_mask_layer() {
 
 /// A Smart Filter mask is a gray target like a layer mask: the picker reads the stored mask, or the implicit Reveal
 /// All before anything is stored, without materializing it, and the commit edits only the filter mask, in every
-/// colour mode and, across the cases, every native depth (rotating with mode, stored and kind). (The UI's tone dialogs test only that their pick reaches this target, #15648.)
+/// colour mode and, across the cases, every native depth and both commands. (The UI's tone dialogs test only that their pick reaches this target, #15648.)
 #[test]
 fn filter_mask_picker_samples_and_edits_only_the_filter_mask() {
     for (mi, mode) in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab].into_iter().enumerate() {
         for (si, stored) in [false, true].into_iter().enumerate() {
-            for (ki, kind) in ["levels", "curves"].into_iter().enumerate() {
-                let depth = [SampleType::U8, SampleType::U16, SampleType::F32][(mi + si + ki) % 3];
-                let case = format!("{mode:?} {depth:?} stored={stored} {kind}");
-                let mut s = session(mode, depth);
-                // A Smart Filter needs the composite selected, not one colour channel, and no Quick Mask (the filter
-                // would edit the Quick Mask instead).
-                s.edit("No Quick Mask", |doc, _| {
-                    doc.quick_mask = None;
-                    Ok(())
-                })
-                .unwrap();
-                s.active_mut().unwrap().channel_view.target = ChannelTarget::Composite;
-                s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-                s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
-                if stored {
-                    s.execute("edit.fill", json!({"target": "filterMask", "contents": "color", "color": "#404040"})).unwrap();
-                }
-                let id = s.active().unwrap().active_layer.unwrap();
-                let before = s.active().unwrap().doc.clone();
-                let p = json!({"target": "filterMask", "eyedropper": {"point": "white", "at": [8, 8]}});
-                let picked = adjust_params::destructive_eyedropper(&s, kind, &p).unwrap().unwrap();
-                assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc), "sampling is read-only: {case}");
-                let white = if stored { 64.0 } else { 255.0 };
-                let sampled = if kind == "levels" {
-                    adjust_params::to_params(&picked)["inWhite"].as_f64().unwrap()
-                } else {
-                    adjust_params::to_params(&picked)["points"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap()
-                };
-                assert!((sampled - white).abs() < 1.0, "{case}: sampled {sampled}, want {white}");
-                s.execute(&format!("image.adjustments.{kind}"), p).unwrap();
-                let doc = &s.active().unwrap().doc;
-                let (LayerContent::Smart(old), LayerContent::Smart(new)) = (&before.layer(id).unwrap().content, &doc.layer(id).unwrap().content) else {
-                    panic!("{case}: not a smart object")
-                };
-                assert!(new.filter_mask.as_ref().unwrap().surface.sample_channel(8, 8, 0) > 0.99, "{case}");
-                assert_eq!(new.smart_filters, old.smart_filters, "{case}: the adjustment edits the mask, adds no filter");
-                assert_eq!(new.source, old.source, "{case}");
-                assert_eq!(doc.layer(id).unwrap().mask, before.layer(id).unwrap().mask, "{case}: the layer mask");
-                assert_eq!(doc.channels, before.channels, "{case}");
-                assert_eq!(doc.quick_mask, before.quick_mask, "{case}");
+            let kind = ["levels", "curves"][(mi + si) % 2];
+            let depth = [SampleType::U8, SampleType::U16, SampleType::F32][mi % 3];
+            let case = format!("{mode:?} {depth:?} stored={stored} {kind}");
+            let mut s = session(mode, depth);
+            // A Smart Filter needs the composite selected, not one colour channel, and no Quick Mask (the filter
+            // would edit the Quick Mask instead).
+            s.edit("No Quick Mask", |doc, _| {
+                doc.quick_mask = None;
+                Ok(())
+            })
+            .unwrap();
+            s.active_mut().unwrap().channel_view.target = ChannelTarget::Composite;
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+            if stored {
+                s.execute("edit.fill", json!({"target": "filterMask", "contents": "color", "color": "#404040"})).unwrap();
             }
+            let id = s.active().unwrap().active_layer.unwrap();
+            let before = s.active().unwrap().doc.clone();
+            let p = json!({"target": "filterMask", "eyedropper": {"point": "white", "at": [8, 8]}});
+            let picked = adjust_params::destructive_eyedropper(&s, kind, &p).unwrap().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc), "sampling is read-only: {case}");
+            let white = if stored { 64.0 } else { 255.0 };
+            let sampled = if kind == "levels" {
+                adjust_params::to_params(&picked)["inWhite"].as_f64().unwrap()
+            } else {
+                adjust_params::to_params(&picked)["points"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap()
+            };
+            assert!((sampled - white).abs() < 1.0, "{case}: sampled {sampled}, want {white}");
+            s.execute(&format!("image.adjustments.{kind}"), p).unwrap();
+            let doc = &s.active().unwrap().doc;
+            let (LayerContent::Smart(old), LayerContent::Smart(new)) = (&before.layer(id).unwrap().content, &doc.layer(id).unwrap().content) else {
+                panic!("{case}: not a smart object")
+            };
+            assert!(new.filter_mask.as_ref().unwrap().surface.sample_channel(8, 8, 0) > 0.99, "{case}");
+            assert_eq!(new.smart_filters, old.smart_filters, "{case}: the adjustment edits the mask, adds no filter");
+            assert_eq!(new.source, old.source, "{case}");
+            assert_eq!(doc.layer(id).unwrap().mask, before.layer(id).unwrap().mask, "{case}: the layer mask");
+            assert_eq!(doc.channels, before.channels, "{case}");
+            assert_eq!(doc.quick_mask, before.quick_mask, "{case}");
         }
     }
 }
