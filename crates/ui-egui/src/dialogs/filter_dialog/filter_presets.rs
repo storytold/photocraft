@@ -117,18 +117,38 @@ pub(crate) fn list_key(command: &str) -> Option<&'static SaveKey> {
     }
 }
 
-/// The saved presets of `command`, by name.
+/// The saved presets of `command`, by name, as the menu lists them: a name no preset can have in any language is left
+/// out, and so is every preset past the cap. What is left out stays stored ([`stored`]).
 pub(crate) fn saved(ctx: &egui::Context, command: &str) -> Vec<Saved> {
-    let Some(key) = list_key(command) else { return Vec::new() };
-    let mut list: Vec<Saved> = saved_value(ctx, key);
-    list.retain(|preset| name_refusal(&preset.name).is_none());
+    let mut list = listable(ctx, command);
     list.truncate(MAX_PRESETS);
     list
 }
 
+/// `command`'s stored presets with a name the menu can list, past the cap too: a name is taken, and the list full,
+/// by these, so no stored preset is replaced without a question.
+fn listable(ctx: &egui::Context, command: &str) -> Vec<Saved> {
+    let mut list = stored(ctx, command);
+    list.retain(|preset| stored_name_ok(&preset.name));
+    list
+}
+
+/// `command`'s stored list as it is: Save and Delete edit this one, so a preset [`saved`] leaves out is never erased.
+fn stored(ctx: &egui::Context, command: &str) -> Vec<Saved> {
+    list_key(command).map(|key| saved_value(ctx, key)).unwrap_or_default()
+}
+
+/// Whether a stored name can be listed. Unlike [`name_refusal`], it does not depend on the interface language, so a
+/// preset saved as "Standard" still lists after a switch to a language whose Default reads "Standard".
+fn stored_name_ok(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && !["Default", "Custom"].iter().any(|entry| same_name(entry, name))
+}
+
 /// Why `command`'s list can't take a preset called `name`: it is full, and none of that name would be replaced.
 fn list_refusal(ctx: &egui::Context, command: &str, name: &str) -> Option<String> {
-    let list = saved(ctx, command);
+    // Every addition passes here, so the stored list stays within the cap and a delete frees a place.
+    let list = listable(ctx, command);
     (list.len() >= MAX_PRESETS && !list.iter().any(|held| same_name(&held.name, name)))
         .then(|| tl!("The preset list is full. Delete a preset first.").to_string())
 }
@@ -139,7 +159,7 @@ fn store(ctx: &egui::Context, command: &str, preset: Saved) -> Result<(), String
     if let Some(why) = list_refusal(ctx, command, &preset.name) {
         return Err(why);
     }
-    let mut list = saved(ctx, command);
+    let mut list = stored(ctx, command);
     list.retain(|held| !same_name(&held.name, &preset.name));
     list.push(preset);
     list.sort_by_key(|preset| preset.name.to_lowercase());
@@ -151,11 +171,25 @@ fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
+/// [`name_refusal`] for a name Save or Load gives `command`'s list: a name the list already holds stays usable after
+/// a change of the interface language made it read like Default or Custom there, as long as it has no folder separator.
+fn list_name_refusal(ctx: &egui::Context, command: &str, name: &str) -> Option<String> {
+    let listed = listable(ctx, command).iter().any(|held| same_name(&held.name, name));
+    match name_refusal(name) {
+        Some(_) if listed && !name.contains(['/', '\\']) => None,
+        why => why,
+    }
+}
+
 /// Why `name` can't name a preset: empty, too long, or one of the menu's own entries.
 fn name_refusal(name: &str) -> Option<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Some(crate::i18n::fmt(tl!("A preset name has 1 to {max} characters."), &[("max", &MAX_NAME_CHARS.to_string())]));
+    }
+    // The name is also the file's: a folder separator would save under another name.
+    if name.contains(['/', '\\']) {
+        return Some(tl!("A preset name can't contain / or \\.").to_string());
     }
     let taken = ["Default", "Custom", tl!("Default"), tl!("Custom")];
     taken.iter().any(|entry| same_name(entry, name)).then(|| crate::i18n::fmt(tl!("A preset can't be named “{name}”."), &[("name", name)]))
@@ -176,10 +210,22 @@ pub(crate) fn row(command: &str) -> Param {
         // Every entry is an action on the fields: only a pick in the open list runs one, never an arrow or the wheel
         // over the closed menu.
         let entry = |value: &str, label: Label| Entry::new(value.to_owned(), label).stepped(false);
-        let listed = presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(preset.name.clone())));
+        // A saved preset's name may read like Default in another language: its description tells them apart.
+        let saved_preset = Label::from(tl!("Saved preset").to_string());
+        // Where the name reads like an entry of the menu's own in this language, the label says it is a saved one.
+        let own = [tl!("Default").to_string(), tl!("Custom").to_string()];
+        let label = |name: &str| match own.iter().any(|entry| same_name(entry, name)) {
+            true => crate::i18n::fmt(tl!("{name} (saved preset)"), &[("name", name)]),
+            false => name.to_owned(),
+        };
+        let listed = presets.iter().map(|preset| {
+            entry(&format!("{USER}{}", preset.name), Label::from(label(&preset.name))).description(saved_preset.clone())
+        });
         let (mut entries, bound, deletable) = match style {
             Style::Render => {
-                let mut entries = vec![entry(CURRENT, label_of(&shown)).key(CURRENT), entry(DEFAULT, label_of(DEFAULT))];
+                // The first entry repeats the current one's label; its description tells the two apart.
+                let current = entry(CURRENT, label_of(&shown)).key(CURRENT).description(Label::from(tl!("The current preset").to_string()));
+                let mut entries = vec![current, entry(DEFAULT, label_of(DEFAULT))];
                 entries.extend(listed);
                 (entries, CURRENT.to_owned(), shown.starts_with(USER))
             }
@@ -279,6 +325,9 @@ fn reconcile_one(app: &mut PhotocraftApp, command: &str) {
     if edited {
         set_hidden(app, id, KEY, json!(CUSTOM));
         set_hidden(app, id, APPLIED, json!(CUSTOM));
+        // The menu changed away from the control being edited.
+        let note = crate::i18n::fmt(tl!("Preset: {name}"), &[("name", tl!("Custom"))]);
+        craft::ui::runtime::access::announce(app.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
     }
 }
 
@@ -321,11 +370,29 @@ pub(crate) fn apply_default(app: &mut PhotocraftApp, id: DialogId, command: &str
 /// since the preset was saved) keeps what the field shows.
 fn apply_saved(app: &mut PhotocraftApp, id: DialogId, command: &str, preset: &Saved) {
     let rows = kept_rows(app, command);
-    let values = rows
-        .iter()
-        .filter_map(|row| preset.values.get(&row.key).and_then(|value| super::field_for(row, value)).map(|value| (row.key.clone(), value)))
-        .collect();
+    let (values, skipped) = saved_fields(&rows, preset);
     apply(app, id, &rows, values, &format!("{USER}{}", preset.name));
+    if !skipped.is_empty() {
+        let message = crate::i18n::fmt(
+            tl!("Some values of “{name}” do not fit {filter} and were left as they were: {rows}."),
+            &[("name", &preset.name), ("filter", &filter_name(command)), ("rows", &skipped.join(", "))],
+        );
+        tell(app, id, command, message);
+    }
+}
+
+/// The fields a saved preset sets, and the labels of the rows whose stored value no longer fits (a range that changed
+/// since the preset was saved).
+fn saved_fields(rows: &[Param], preset: &Saved) -> (Vec<(String, FieldValue)>, Vec<String>) {
+    let (mut values, mut skipped) = (Vec::new(), Vec::new());
+    for row in rows {
+        let Some(value) = preset.values.get(&row.key) else { continue };
+        match super::field_for(row, value) {
+            Some(field) => values.push((row.key.clone(), field)),
+            None => skipped.push(crate::i18n::t(row.label.as_str()).to_string()),
+        }
+    }
+    (values, skipped)
 }
 
 /// Writes `values` into the dialog `id` and makes `entry` the one the menu shows, with the fields' values as the
@@ -381,11 +448,16 @@ fn read_file(app: &mut PhotocraftApp, command: &str, name: &str, bytes: &[u8]) -
     let file = crate::file_open::display_name(name);
     let refuse = |why: &str, args: &[(&str, &str)]| Err(format!("{file}: {}", crate::i18n::fmt(why, args)));
     let filter = filter_name(command);
-    let parsed = serde_json::from_slice::<PresetFile>(bytes).ok().filter(|parsed| parsed.photocraft == TAG && parsed.version >= 1);
-    let Some(parsed) = parsed else { return refuse(tl!("This is not a PhotoCraft filter preset."), &[]) };
-    if parsed.version > VERSION {
+    // The tag and version first, so a newer file of another layout is called newer, not foreign.
+    let loose = serde_json::from_slice::<Value>(bytes).ok();
+    let version = loose.as_ref().filter(|v| v.get("photocraft").and_then(Value::as_str) == Some(TAG)).and_then(|v| v.get("version")?.as_u64());
+    let Some(version) = version.filter(|version| *version >= 1) else { return refuse(tl!("This is not a PhotoCraft filter preset."), &[]) };
+    if version > u64::from(VERSION) {
         return refuse(tl!("This preset was saved by a newer version of PhotoCraft."), &[]);
     }
+    let Some(parsed) = loose.and_then(|v| serde_json::from_value::<PresetFile>(v).ok()) else {
+        return refuse(tl!("This is not a PhotoCraft filter preset."), &[]);
+    };
     if parsed.command != command {
         return refuse(tl!("This is not a {filter} preset."), &[("filter", &filter)]);
     }
@@ -395,16 +467,19 @@ fn read_file(app: &mut PhotocraftApp, command: &str, name: &str, bytes: &[u8]) -
     for row in &rows {
         let Some(value) = parsed.values.get(&row.key) else { continue };
         let Some(field) = super::field_for(row, value) else {
-            return refuse(tl!("The value of “{key}” does not fit {filter}."), &[("key", &row.key), ("filter", &filter)]);
+            let label = crate::i18n::t(row.label.as_str()).to_string();
+            return refuse(tl!("The value of “{key}” does not fit {filter}."), &[("key", &label), ("filter", &filter)]);
         };
+        // In the form the dialog's own values are listed in, so the same settings compare equal.
+        kept.insert(row.key.clone(), value_json(&field).unwrap_or_else(|| value.clone()));
         values.push((row.key.clone(), field));
-        kept.insert(row.key.clone(), value.clone());
     }
     // A file saved without a name is called after the file.
     let stem = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = if parsed.name.trim().is_empty() { stem } else { parsed.name };
+    // A name with a folder separator (from another system's file) is called after the file too.
+    let name = if parsed.name.trim().is_empty() || parsed.name.contains(['/', '\\']) { stem } else { parsed.name };
     let name = name.trim().to_owned();
-    if let Some(why) = name_refusal(&name) {
+    if let Some(why) = list_name_refusal(app.ctx(), command, &name) {
         return Err(format!("{file}: {why}"));
     }
     Ok((Saved { name, values: kept }, values))
@@ -461,11 +536,16 @@ fn load(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Result<Value, S
                 return Ok(Value::Null);
             }
         };
-        let held = saved(app.ctx(), &command).into_iter().find(|held| same_name(&held.name, &preset.name));
-        if held.as_ref().is_some_and(|held| held.values != preset.values) {
+        // Only the rows the file names are compared: the others keep the dialog's values when it is listed.
+        let held = listable(app.ctx(), &command).into_iter().find(|held| same_name(&held.name, &preset.name));
+        if held.as_ref().is_some_and(|held| preset.values.iter().any(|(key, value)| held.values.get(key) != Some(value))) {
             let message = replace_question(&preset.name);
             let kind = AskKind::Replace { preset, write: None, values: Some(values) };
-            return ask(app, id, message, (tl!("Replace"), tl!("Cancel")), Ask { command, dialog: id, serial, kind });
+            let asked = ask(app, id, message, (tl!("Replace"), tl!("Cancel")), Ask { command: command.clone(), dialog: id, serial, kind });
+            return asked.or_else(|error| {
+                tell(app, id, &command, error);
+                Ok(Value::Null)
+            });
         }
         // A preset already listed with the same values keeps the name it is listed under.
         let preset = held.unwrap_or(preset);
@@ -570,11 +650,17 @@ pub(crate) fn owns_dialog(key: &str) -> bool {
 }
 
 /// Holds the name dialog's OK on a name no preset can have, with the reason under the row.
-pub(crate) fn check_dialog(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+pub(crate) fn check_dialog(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     if result.key != NAME_KEY {
         return Ok(());
     }
-    name_refusal(result.fields.text(NAME).unwrap_or_default()).map_or(Ok(()), |why| Err(Label::from(why)))
+    let name = result.fields.text(NAME).unwrap_or_default();
+    let captured = crate::dialogs::params::captured(app, NAME_KEY);
+    let why = match captured.get("command").and_then(Value::as_str) {
+        Some(command) => list_name_refusal(app.ctx(), command, name),
+        None => name_refusal(name),
+    };
+    why.map_or(Ok(()), |why| Err(Label::from(why)))
 }
 
 /// The OK of a dialog of [`owns_dialog`]. The name dialog writes the preset under the name, as a file dialog's answer
@@ -609,14 +695,14 @@ pub(crate) fn run_dialog(app: &mut PhotocraftApp, _ctx: &egui::Context, result: 
 fn write_preset(app: &mut PhotocraftApp, id: DialogId, command: &str, path: &str) -> Result<Value, String> {
     let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
     let name = std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().trim().to_owned()).unwrap_or_default();
-    if let Some(why) = name_refusal(&name) {
+    if let Some(why) = list_name_refusal(app.ctx(), command, &name) {
         return Err(why);
     }
     let Some(values) = values_of(app, id, command) else { return Ok(Value::Null) };
     let file = PresetFile { photocraft: TAG.to_owned(), version: VERSION, command: command.to_owned(), name: name.clone(), values: values.clone() };
     let bytes = serde_json::to_vec_pretty(&file).map_err(|error| error.to_string())?;
     let preset = Saved { name, values };
-    if saved(app.ctx(), command).iter().any(|held| same_name(&held.name, &preset.name)) {
+    if listable(app.ctx(), command).iter().any(|held| same_name(&held.name, &preset.name)) {
         let message = replace_question(&preset.name);
         let kind = AskKind::Replace { preset, write: Some((path.to_owned(), bytes)), values: None };
         return ask(app, id, message, (tl!("Replace"), tl!("Cancel")), Ask { command: command.to_owned(), dialog: id, serial, kind });
@@ -624,8 +710,8 @@ fn write_preset(app: &mut PhotocraftApp, id: DialogId, command: &str, path: &str
     finish_replace(app, id, command, preset, Some((path.to_owned(), bytes)), None)
 }
 
-/// Writes the file (Save Preset…), lists `preset`, sets `values` in the dialog (Load Preset…) and shows the preset in
-/// the menu. Nothing is listed when the file can't be written.
+/// Writes the file (Save Preset…), lists `preset`, sets the `values` its caller passes in the dialog (Load Preset…, and
+/// Replace after Save Preset…) and shows the preset in the menu. Nothing is listed when the file can't be written.
 fn finish_replace(
     app: &mut PhotocraftApp,
     id: DialogId,
@@ -639,12 +725,18 @@ fn finish_replace(
         return Err(why);
     }
     if let Some((path, bytes)) = &write {
-        let writer = app.services.write.as_mut().ok_or("no writer configured")?;
+        let writer = app.services.write.as_mut().ok_or_else(|| tl!("This build can't write files.").to_string())?;
         writer(path, bytes)?;
     }
     let entry = format!("{USER}{}", preset.name);
-    store(app.ctx(), command, preset)?;
     let rows = kept_rows(app, command);
+    // The rows a loaded file doesn't name keep the dialog's values, and the listed preset holds them too, so picking it
+    // later gives back every row.
+    let mut preset = preset;
+    let mut full = values_of(app, id, command).unwrap_or_default();
+    full.extend(std::mem::take(&mut preset.values));
+    preset.values = full;
+    store(app.ctx(), command, preset)?;
     apply(app, id, &rows, values.unwrap_or_default(), &entry);
     Ok(match write {
         Some((path, _)) => json!({"path": path}),
@@ -662,7 +754,7 @@ fn ask_delete(app: &mut PhotocraftApp, id: DialogId, command: &str, applied: &st
     // Greyed for Custom and Default: a script that sets it anyway deletes nothing.
     let Some(name) = applied.strip_prefix(USER) else { return Ok(Value::Null) };
     let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
-    let message = crate::i18n::fmt(tl!("Delete the preset “{name}”? This cannot be undone."), &[("name", name)]);
+    let message = crate::i18n::fmt(tl!("Remove the preset “{name}” from the list? A file saved from it stays."), &[("name", name)]);
     let kind = AskKind::Delete { name: name.to_owned() };
     ask(app, id, message, (tl!("Delete"), tl!("Cancel")), Ask { command: command.to_owned(), dialog: id, serial, kind })
 }
@@ -675,14 +767,24 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     }
     match kind {
         AskKind::Replace { preset, write, values } => {
+            // Save Preset… stores the values of the moment it was picked: the dialog shows them again, so a field
+            // changed while the question was open does not stand beside a menu that names the preset.
+            // Only the rows that changed are set, so a value the stored form rounds (a colour) stays as it is.
+            let values = values.or_else(|| {
+                let rows = kept_rows(app, &command);
+                let now = values_of(app, dialog, &command).unwrap_or_default();
+                let changed = preset.values.iter().filter(|&(key, value)| now.get(key) != Some(value));
+                let changed = Saved { name: preset.name.clone(), values: changed.map(|(key, value)| (key.clone(), value.clone())).collect() };
+                Some(saved_fields(&rows, &changed).0)
+            });
             if let Err(error) = finish_replace(app, dialog, &command, preset, write, values) {
                 tell(app, dialog, &command, error);
             }
         }
         AskKind::Delete { name } => {
             if let Some(key) = list_key(&command) {
-                let mut list = saved(app.ctx(), &command);
-                list.retain(|preset| preset.name != name);
+                let mut list = stored(app.ctx(), &command);
+                list.retain(|preset| !same_name(&preset.name, &name));
                 set_saved_value(app.ctx(), key, list);
             }
             match style(&command) {

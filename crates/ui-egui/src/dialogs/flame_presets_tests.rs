@@ -70,6 +70,16 @@ fn a_save_without_a_file_dialog_asks_for_the_name() {
 }
 
 #[test]
+fn a_file_naming_some_rows_is_listed_whole() {
+    testing::a_file_naming_some_rows_is_listed_whole(&case());
+}
+
+#[test]
+fn a_delete_frees_a_place_in_a_full_list() {
+    testing::a_delete_frees_a_place_in_a_full_list(&case());
+}
+
+#[test]
 fn other_filter_dialogs_have_no_preset_row() {
     testing::other_filter_dialogs_have_no_preset_row();
 }
