@@ -150,10 +150,24 @@ fn malformed_opacity_input_keeps_the_previous_value_without_an_alert() {
         assert_eq!(value(&h, "Opacity"), Some(60.0), "{locale}: the starting value");
         // The other region's decimal mark is kept until the reader rejects it, not dropped to 15.
         let other = if decimal == '.' { ',' } else { '.' };
-        for typed in ["--5".to_string(), format!("12{decimal}7{decimal}3"), format!("1{other}5")] {
+        for typed in [format!("12{decimal}7{decimal}3"), format!("1{other}5")] {
             type_over(&mut h, "Opacity", &typed);
             assert!(alert(&h).is_none(), "{locale}: {typed} shows no alert");
             assert_eq!(value(&h, "Opacity"), Some(60.0), "{locale}: {typed} keeps the previous value");
+        }
+    }
+}
+
+#[test]
+fn opacity_keeps_relative_and_arithmetic_input() {
+    for (locale, decimal) in REGIONS {
+        let mut h = dialog_in(locale, decimal);
+        type_over(&mut h, "Opacity", "40");
+        assert_eq!(value(&h, "Opacity"), Some(40.0), "{locale}: the starting value");
+        for (typed, expected) in [("+10", 50.0), ("*2", 100.0), ("/4", 25.0), ("30+45", 75.0), ("100/4", 25.0)] {
+            type_over(&mut h, "Opacity", typed);
+            assert!(alert(&h).is_none(), "{locale}: {typed}: no alert");
+            assert_eq!(value(&h, "Opacity"), Some(expected), "{locale}: {typed}: applies to the field's value");
         }
     }
 }

@@ -95,11 +95,14 @@ fn feather_units_typed(text: &str, reader: craft::behavior::Reader) -> Option<f6
     }
 }
 
-/// The Fill Path dialog's Opacity reader: supported locale digits, one leading minus sign and the
-/// region's decimal mark (#29246). Any other character, the other region's decimal mark and
-/// letters included, and malformed text (`--5`, a second decimal mark) is rejected so the previous
-/// value stays, as before this row had its own reader; a typed -5 is held to 1 with the range
-/// alert, and a fraction is rounded by the row's whole-number rule with the alert.
+/// The Fill Path dialog's Opacity reader for plain numbers, the second reader behind the row's own
+/// (`or_parse`): the row's reader takes relative input and expressions (`+10`, `*2`, `100/4`) against
+/// the value the edit started from and plain ASCII numbers first. This one reads what it rejects:
+/// supported locale digits, one leading minus sign and the region's decimal mark (#29246). Any
+/// other character, the other region's decimal mark and letters included, and malformed text (a
+/// second decimal mark) is rejected so the previous value stays, as before this row had its own
+/// reader; a typed -5 is held to 1 with the range alert, and a fraction is rounded by the row's
+/// whole-number rule with the alert.
 pub(super) fn opacity_typed_signed(text: &str, decimal: char) -> Option<f64> {
     let mut kept = String::new();
     for c in text.trim().chars() {
@@ -121,13 +124,15 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
     // Opacity is a whole-number field from 1 to 100 with the range alert, as Edit › Fill's is
     // (#14649, #17483, #29246). The reader takes the app's decimal mark, so -5 gives 1 and a typed
-    // fraction rounds with the alert, which names the bounds without the unit. The other mark is
-    // not filtered out on insertion (no `numeric_only`): the reader rejects it, so the previous
-    // value stays as it did before this row had its own reader.
+    // fraction rounds with the alert, which names the bounds without the unit. The row's own reader
+    // keeps relative input and arithmetic (`+10`, `*2`, `100/4`) against the edit-start value, as
+    // before this row had its own codec; `opacity_typed_signed` reads only what it rejects. The
+    // other mark is not filtered out on insertion (no `numeric_only`): both readers reject it, so
+    // the previous value stays as it did before this row had its own reader.
     let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
     let format = app.framework.host().i18n_shared().map(|i18n| i18n.format()).unwrap_or_else(|| crate::i18n::framework_i18n().format());
     let decimal = format.separators().0;
-    let opacity_codec = craft::behavior::NumberCodec::new(reader.clone().decimal(decimal), 0).parse_with(move |text| opacity_typed_signed(text, decimal));
+    let opacity_codec = craft::behavior::NumberCodec::new(reader.clone().decimal(decimal), 0).or_parse(move |text| opacity_typed_signed(text, decimal));
     let feather_codec = {
         let r = reader.decimal(decimal);
         craft::behavior::NumberCodec::new(r.clone(), 1).or_parse(move |text| feather_units_typed(text, r.clone()))
