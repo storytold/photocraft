@@ -322,7 +322,10 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         return Some(id);
     }
     let ctx = app.ctx().clone();
-    let doc = app.session.active()?.doc.clone();
+    let st = app.session.active()?;
+    // The export writes this document (a floating piece dropped, layer-based slices re-fit) and reads `numbers` as its
+    // slices, so the Original pane, the optimized panes and the slice outlines all show it.
+    let doc = photocraft_engine::slice_cmds::export_document(st);
     let mut seed = app.session.prefs().dialogs.get(WEB_COMMAND).cloned().unwrap_or_else(|| json!({}));
     if let Some(m) = seed.as_object_mut() {
         for key in ["path", "dir", "folder", "width", "height", "percent", "colorTable", "colorTableEdits", "numbers"] {
@@ -389,15 +392,19 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
     let fail = |message: String| WebVariant::failed(index, revision, message);
     let Some(st) = app.session.documents().iter().find(|st| st.doc.id == source) else { return fail("no document".into()) };
     let (doc, rev) = (st.doc.clone(), st.revision);
+    // What the export writes (see `open_web`): projected only on a cache miss, since it copies the document.
+    let exported = || photocraft_engine::slice_cmds::export_document(st);
     let p = params_of(&wanted.request.options, false);
     let (fw, fh) = match web_preview::dimensions(&doc, &p) {
         Ok(size) => size,
         Err(error) => return fail(error),
     };
     let k = (2048.0 / fw.max(fh)).min(1.0);
-    let signature = format!("{}|{rev}|{frame:?}", doc.id.0);
+    // A nudge of the floating piece (or cancelling it) doesn't change the revision, but changes the exported document.
+    let float = photocraft_engine::float_cmds::floating(st).map(|f| (f.layer.0, f.offset));
+    let signature = format!("{}|{rev}|{frame:?}|{float:?}", doc.id.0);
     let source = |settings: &WebSettings| {
-        let doc = web_frame_document(&doc, frame).map_err(|e| e.to_string())?;
+        let doc = web_frame_document(&exported(), frame).map_err(|e| e.to_string())?;
         let size = json!({"width": (fw * k).round().max(1.0), "height": (fh * k).round().max(1.0), "resample": web_preview::proxy_resample(&p, k)});
         let (proxy, _, _) = web_cmds::web_document(&doc, &size, settings).map_err(|e| e.to_string())?;
         let (w, h) = (proxy.size.width, proxy.size.height);

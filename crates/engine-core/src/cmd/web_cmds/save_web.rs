@@ -253,6 +253,58 @@ fn slice_pick(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<Sl
     Ok(SlicePick::Numbers(numbers))
 }
 
+/// Refuses an HTML table of more than [`MAX_HTML_TABLE_CELLS`] cells for the slices of `doc`. Only the exports that
+/// lay out the slices build one: `dir`, or `path` with `slices`.
+fn html_table_refusal(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<()> {
+    let given = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    if p.get("html").and_then(Value::as_bool).unwrap_or(false) && (given("dir") || (given("path") && p.get("slices").is_some())) {
+        let (xs, ys) = html_table_edges(slices::resolve(doc).into_iter().map(|r| r.rect));
+        let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
+        if cells > MAX_HTML_TABLE_CELLS {
+            return Err(bad(cmd, format!("HTML table of {cells} cells exceeds the {MAX_HTML_TABLE_CELLS}-cell limit")));
+        }
+    }
+    Ok(())
+}
+
+/// The checks on the slices of `doc` that a refused export must not get past: the chosen slice numbers exist, and the
+/// HTML table is not too large.
+fn slices_refusal(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<()> {
+    slice_pick(p, cmd, doc)?;
+    html_table_refusal(p, cmd, doc)
+}
+
+/// Drops the floating piece for the export and re-fits the slices, then runs `recheck` on the document the export
+/// writes: the re-fit after the drop can still move a slice (a scratch tile read back between the checks before the
+/// drop and here), so the numbers asked for may no longer exist. A refusal takes the drop back and leaves the piece floating, so it changes nothing, as the checks
+/// before the drop do. Returns that document and whether every layer-based slice could be measured.
+pub(super) fn drop_for_export(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    recheck: fn(&Value, &str, &photocraft_doc::Document) -> Result<()>,
+) -> Result<(std::sync::Arc<photocraft_doc::Document>, bool)> {
+    crate::float_cmds::before_command(s, cmd)?;
+    let lifted = s.active().and_then(|st| crate::float_cmds::floating(st).cloned().map(|f| (f, st.revision)));
+    crate::float_cmds::drop_floating(s)?;
+    // Whether the drop recorded a history step: a piece that never moved drops without one.
+    let stepped = lifted.as_ref().is_some_and(|(_, revision)| s.active().is_some_and(|st| st.revision != *revision));
+    // The re-fit after the last edit may have had to leave a layer-based slice as it was, so it runs again before the
+    // export reads them.
+    let slices_current = crate::slice_cmds::refresh(s);
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    if let Err(refused) = recheck(p, cmd, &doc) {
+        // The piece floats again only when the drop is undone: a rollback that is refused (a job is active) leaves the
+        // dropped pixels in the layer, and floating the piece over them would place it a second time.
+        let undone = !stepped || s.rollback();
+        if let (true, Some((f, _)), Some(st)) = (undone, lifted, s.active_mut()) {
+            st.floating = Some(crate::float_cmds::Floating { revision: st.revision, ..f });
+        }
+        return Err(refused);
+    }
+    Ok((doc, slices_current))
+}
+
 /// Export the whole image or the requested slices. Validate every selected image slice's
 /// scaled, clipped dimensions against the codec limit before writing the first slice.
 fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>, native_paths: bool) -> Result<Value> {
@@ -265,20 +317,12 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
     // Settings are checked first, so a refused export leaves a floating selection where it is.
     let st = WebSettings::from_params(p, cmd)?;
-    // So are the slices: committing a floating move doesn't change them.
-    let pick = slice_pick(p, cmd, &s.active().ok_or(EngineError::NoDocument)?.doc)?;
+    // So are the slices, as the export will see them: a floating move can change a layer-based one.
+    let checked = crate::slice_cmds::export_document(s.active().ok_or(EngineError::NoDocument)?);
+    let pick = slice_pick(p, cmd, &checked)?;
     // So is the HTML table's size, which depends on the slices alone: an oversized one is refused
     // before the floating move is committed, so the refusal changes nothing.
-    let given = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
-    // (Only the exports that lay out the slices: `dir`, or `path` with `slices`.)
-    if p.get("html").and_then(Value::as_bool).unwrap_or(false) && (given("dir") || (given("path") && p.get("slices").is_some())) {
-        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let (xs, ys) = html_table_edges(slices::resolve(doc).into_iter().map(|r| r.rect));
-        let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
-        if cells > MAX_HTML_TABLE_CELLS {
-            return Err(bad(cmd, format!("HTML table of {cells} cells exceeds the {MAX_HTML_TABLE_CELLS}-cell limit")));
-        }
-    }
+    html_table_refusal(p, cmd, &checked)?;
     // A refused implicit profile read must also leave a directly called platform export's move floating.
     let working_profile = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -291,9 +335,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // The export shows the moved selection as it appears on the canvas. `Session::execute` leaves
     // it floating for this command (`keeps_floating`) so the checks above refuse without changing
     // anything; it is dropped here, for direct platform calls too.
-    crate::float_cmds::before_command(s, cmd)?;
-    crate::float_cmds::drop_floating(s)?;
-    let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let (mut doc, slices_current) = drop_for_export(s, p, cmd, slices_refusal)?;
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
@@ -361,6 +403,9 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     let dir =
         dir.map(str::to_string).or_else(|| single.and_then(|f| std::path::Path::new(f).parent().map(|d| d.to_string_lossy().into_owned()))).unwrap_or_default();
+    if !slices_current {
+        warnings.push(crate::slice_cmds::STALE_SLICES_WARNING.into());
+    }
     let html = p.get("html").and_then(Value::as_bool).unwrap_or(false);
     let images = web_images_folder(p.get("imagesFolder").and_then(Value::as_str).unwrap_or("images"), cmd)?;
     let trusted_slice_html = p.get("trustedSliceHtml").and_then(Value::as_bool).unwrap_or(false);

@@ -38,6 +38,8 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<(), String> {
         return Ok(());
     }
     let st = app.session.active().ok_or("no document")?;
+    // The document the export writes (a floating piece dropped), which the preview shows too.
+    let exported = photocraft_engine::slice_cmds::export_document(st);
     let mut source = p.clone();
     let Some(m) = source.as_object_mut() else { return Err("invalid web settings".into()) };
     m.retain(|k, _| {
@@ -60,7 +62,7 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<(), String> {
         )
     });
     let settings = WebSettings::from_params(&source, "preview").map_err(|e| e.to_string())?;
-    let (w, h) = dimensions(&st.doc, &source)?;
+    let (w, h) = dimensions(&exported, &source)?;
     let scale = (2048.0 / w.max(h)).min(1.0);
     let mut proxy = source.clone();
     if let Some(m) = proxy.as_object_mut() {
@@ -69,7 +71,7 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<(), String> {
         m.insert("height".into(), json!((h * scale).round().max(1.0)));
         m.insert("resample".into(), json!(proxy_resample(&source, scale)));
     }
-    let (doc, _, _) = web_cmds::web_document(&st.doc, &proxy, &settings).map_err(|e| e.to_string())?;
+    let (doc, _, _) = web_cmds::web_document(&exported, &proxy, &settings).map_err(|e| e.to_string())?;
     let buf = photocraft_compose::flatten(&doc);
     let mut optimized = web_cmds::optimize(&buf.px, doc.size.width as usize, doc.bounds(), &settings, None, None, None, doc.resolution_dpi, false)
         .map_err(|e| e.to_string())?;
