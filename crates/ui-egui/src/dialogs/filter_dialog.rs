@@ -2593,6 +2593,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_shown_feather_radius(command, fields, &mut map);
+    crate::menus::view_cmds::dialogs::timeline_frame_rate_params(command, &mut map);
     // An empty name in these settings editors keeps the command's generated name.
     if matches!(command, "layer.frame.convert" | "image.duplicate") && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");

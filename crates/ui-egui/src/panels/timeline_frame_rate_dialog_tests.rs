@@ -165,3 +165,52 @@ fn ok_applies_boundary_rates_in_one_history_step_and_cancel_changes_nothing() {
         assert_eq!(&entries[before_len..], ["Set Timeline Frame Rate"]);
     }
 }
+
+/// A stored rate the field shows rounded (30000/1001 fps) is not rewritten by an OK that edits nothing.
+#[test]
+fn ok_without_editing_keeps_a_rate_with_more_than_three_decimals() {
+    let (mut h, _) = open_dialog(30000.0 / 1001.0);
+    let (before, rate) = (history_entries(&h), timeline_fps(&h));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().dialog_open(), "OK closes the dialog");
+    assert_eq!(timeline_fps(&h), rate, "the stored rate is unchanged");
+    assert_eq!(history_entries(&h), before, "no history step");
+}
+
+/// Leaving the opening value and picking the preset that shows it again applies that preset's rate.
+#[test]
+fn picking_a_preset_over_a_longer_stored_rate_applies_the_preset() {
+    let (mut h, id) = open_dialog(30000.0 / 1001.0);
+    for preset in ["24", "29.97"] {
+        h.get_by_role_and_label(Role::ComboBox, "Frame Rate").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ListBoxOption, preset).click();
+        h.run_steps(3);
+    }
+    assert_eq!(fps_value(&h, id), Some(29.97));
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(!h.state().dialog_open(), "OK closes the dialog");
+    assert_eq!(timeline_fps(&h), 29.97_f32);
+}
+
+/// An automation write of the preset does what picking it does: OK applies that preset's rate.
+#[test]
+fn automation_sets_the_preset_and_ok_applies_its_rate() {
+    let (mut h, id) = open_dialog(30.0);
+    let ctx = h.ctx.clone();
+    let dialogs = &mut h.state_mut().framework.dialogs;
+    assert!(dialogs.set_json_field(&ctx, id, "__preset", json!("bogus")).is_err());
+    assert!(dialogs.set_json_field(&ctx, id, "__preset", json!(24)).is_err());
+    assert!(dialogs.set_json_field(&ctx, id, "__preset", json!("custom")).is_ok());
+    assert_eq!(fps_value(&h, id), Some(30.0), "Custom leaves the rate");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "__preset", json!("24")).unwrap();
+    h.run_steps(2);
+    assert_eq!(fps_value(&h, id), Some(24.0));
+    assert_eq!(preset_value(&h, id).as_deref(), Some("24"));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(timeline_fps(&h), 24.0);
+}

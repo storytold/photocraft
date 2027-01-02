@@ -233,6 +233,7 @@ fn derive(id: &str, fields: &mut DialogFields) {
         && fields.number(TIMELINE_FPS_SEEN) != Some(fps)
     {
         fields.set(TIMELINE_FPS_SEEN, FieldValue::Number(fps));
+        fields.set(TIMELINE_FPS_STORED, FieldValue::Number(fps));
         fields.set(TIMELINE_FPS_PRESET, FieldValue::Text(timeline_fps_preset(fps).to_owned()));
     }
 }
@@ -532,6 +533,45 @@ const TIMELINE_FRAME_RATE_PRESETS: [(&str, f64); 12] = [
 const TIMELINE_FPS_PRESET: &str = "__preset";
 const TIMELINE_FPS_SEEN: &str = "__fpsSeen";
 const TIMELINE_FPS_CUSTOM: &str = "custom";
+/// The exact rate `fps` stands for: the timeline's own `f32` rate while the field still shows its rounded opening value,
+/// else the rate last picked or typed. OK sends it, so an unchanged confirm is the engine's "same rate" no-op.
+const TIMELINE_FPS_STORED: &str = "__fpsStored";
+
+/// The preset ids and `custom`, as the preset row takes them.
+fn timeline_fps_ids() -> String {
+    TIMELINE_FRAME_RATE_PRESETS.iter().map(|(id, _)| *id).chain([TIMELINE_FPS_CUSTOM]).collect::<Vec<_>>().join(", ")
+}
+
+/// An automation write to the preset row, as picking the entry does: the id is kept, and a preset also sets the rate.
+fn set_timeline_fps_preset(fields: &mut DialogFields, field: &str, value: Value) -> Result<(), String> {
+    if field != TIMELINE_FPS_PRESET {
+        return Err(format!("{field} is not set on its own; set fps or {TIMELINE_FPS_PRESET}"));
+    }
+    let id = value.as_str().ok_or_else(|| format!("{TIMELINE_FPS_PRESET} must be one of {}, not {value}", timeline_fps_ids()))?;
+    if id == TIMELINE_FPS_CUSTOM {
+        fields.set(TIMELINE_FPS_PRESET, FieldValue::Text(id.to_owned()));
+        return Ok(());
+    }
+    let (_, rate) = TIMELINE_FRAME_RATE_PRESETS
+        .iter()
+        .find(|(preset, _)| *preset == id)
+        .ok_or_else(|| format!("{TIMELINE_FPS_PRESET} must be one of {}, not {value}", timeline_fps_ids()))?;
+    fields.set(TIMELINE_FPS_PRESET, FieldValue::Text(id.to_owned()));
+    fields.set("fps", FieldValue::Number(*rate));
+    fields.set(TIMELINE_FPS_SEEN, FieldValue::Number(*rate));
+    fields.set(TIMELINE_FPS_STORED, FieldValue::Number(*rate));
+    Ok(())
+}
+
+/// Sends the exact rate the `fps` field stands for (see [`TIMELINE_FPS_STORED`]) in place of its rounded text.
+pub(crate) fn timeline_frame_rate_params(command: &str, map: &mut serde_json::Map<String, Value>) {
+    if command != TIMELINE_FRAME_RATE {
+        return;
+    }
+    if let Some(stored) = map.get(TIMELINE_FPS_STORED).filter(|stored| stored.is_number()).cloned() {
+        map.insert("fps".into(), stored);
+    }
+}
 
 /// The preset id that matches `fps` (within half of the field's third decimal), else `"custom"`.
 fn timeline_fps_preset(fps: f64) -> &'static str {
@@ -575,10 +615,12 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                     if let Some((_, rate)) = TIMELINE_FRAME_RATE_PRESETS.iter().find(|(id, _)| *id == choice) {
                         fields.set("fps", FieldValue::Number(*rate));
                         fields.set(TIMELINE_FPS_SEEN, FieldValue::Number(*rate));
+                        fields.set(TIMELINE_FPS_STORED, FieldValue::Number(*rate));
                     }
                 }
                 picked.response().clone()
             })
+            .on_set(set_timeline_fps_preset)
             .companions([TIMELINE_FPS_SEEN])
             .opens_with(FieldValue::Text(preset.to_owned()))
             .beside_next();
@@ -591,6 +633,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let mut fields = DialogFields::from_pairs([("fps", FieldValue::Number(fps))]);
             fields.set(TIMELINE_FPS_PRESET, FieldValue::Text(preset.to_owned()));
             fields.set(TIMELINE_FPS_SEEN, FieldValue::Number(fps));
+            // The stored `f32` rate exactly: the field shows it rounded, and an unchanged OK must not send the rounding.
+            fields.set(TIMELINE_FPS_STORED, FieldValue::Number(f64::from(timeline.fps)));
             Some((vec![preset_row, fps_row], fields))
         }
         "file.automate.fitImage" => {

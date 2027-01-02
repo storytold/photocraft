@@ -297,7 +297,7 @@ fn edited_timeline_is_rewritten_keeping_other_fields() {
 fn fractional_frame_rates_keep_every_frame_index() {
     // Frame rates whose frame is no whole number of 600ths of a second, and some whose rounded
     // thousandths (1235 for 1.2345) would move the later frames.
-    for fps in [1.2345, 0.0123, 23.976, 29.97, 59.94, 999.9] {
+    for fps in [1.2345, 0.0123, 23.976, 29.97, 59.94, 999.9, 2000.0, 5000.0] {
         let mut d = doc();
         let mut t = Timeline::new(10_000, fps);
         (t.current, t.work_start, t.work_end) = (9_999, 1_234, 9_876);

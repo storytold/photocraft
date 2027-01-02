@@ -91,3 +91,21 @@ fn only_a_new_frame_rate_reframes_the_timeline() {
     s.execute("timeline.setProps", json!({"fps": 24.0})).unwrap();
     assert_eq!(props(&mut s), (24.0, 360, 30, 180), "a video layer's frames all stay in reach");
 }
+
+/// A rate whose frame count would pass the limit is refused with nothing changed, not cut short.
+#[test]
+fn a_rate_that_pushes_the_length_past_the_frame_limit_is_refused() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("timeline.create", json!({"duration": 9_000, "fps": 30.0})).unwrap();
+    let before = (props(&mut s), s.active().unwrap().history.entries().len());
+    let e = s.execute("timeline.setProps", json!({"fps": 5000.0})).expect_err("1,500,000 frames are too many");
+    assert!(matches!(e, crate::EngineError::BadParams { .. }), "{e}");
+    assert!(e.to_string().contains("seconds"), "names the longest length: {e}");
+    assert_eq!((props(&mut s), s.active().unwrap().history.entries().len()), before, "nothing changes");
+    // A shorter timeline, or an explicit `duration`, still takes the rate.
+    s.execute("timeline.setProps", json!({"fps": 5000.0, "duration": 1_000})).unwrap();
+    assert_eq!(props(&mut s).0, 5000.0);
+    s.execute("timeline.setProps", json!({"fps": 30.0})).unwrap();
+    assert_eq!(props(&mut s).1, 6);
+}

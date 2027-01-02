@@ -139,10 +139,28 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     if same_rate_only {
         return info(s);
     }
+    // A new rate keeps the length in seconds, and a length that would need more than MAX_DURATION
+    // frames at it is refused, not cut: the lost length would not come back with the old rate.
+    if let (Some(fps), None, false) = (fps, duration, has_video)
+        && let Some(t) = s.active().and_then(|d| d.doc.timeline.as_ref())
+        && fps != t.fps
+        && t.fps.is_finite()
+        && t.fps > 0.0
+        && (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round() > MAX_DURATION as f64
+    {
+        let longest = MAX_DURATION as f64 / f64::from(fps);
+        return Err(bad(
+            "timeline.setProps",
+            format!(
+                "at {fps} fps the timeline would be over {MAX_DURATION} frames; it can last at most {longest:.3} seconds at that rate, so shorten it first"
+            ),
+        ));
+    }
     let apply = |t: &mut Timeline| {
         if let Some(fps) = fps {
             // A new rate keeps the length in seconds, so the frame count follows it (#32231); a
             // `duration` in the same call is that count, and an unusable stored rate has no length.
+            // A count over MAX_DURATION was refused above; the clamp only keeps the lower bound.
             if duration.is_none() && !has_video && fps != t.fps && t.fps.is_finite() && t.fps > 0.0 {
                 let frames = (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round();
                 let d = (frames as usize).clamp(1, MAX_DURATION);
