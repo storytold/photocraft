@@ -1,26 +1,14 @@
-//! #16792: the Brush's Ctrl+Alt+drag (Alt+right-drag) readout has a third row, Opacity, after
-//! Diameter and Hardness, as the reference application does. The row reads the brush's current
-//! opacity in whole percents and the drag never changes it. With "Vary Round Brush Hardness on HUD"
-//! off the level row is already Opacity, so the readout keeps its two rows.
+//! #16792, #18512, #17736: the Ctrl+Alt+drag (Alt+right-drag) readout of the Brush, the Art History Brush and the Mixer
+//! Brush with a round tip has a third row, Opacity, after Diameter and Hardness, as the reference application does. The
+//! row reads the brush's current opacity in whole percents and the drag never changes it. With "Vary Round Brush Hardness
+//! on HUD" off the level row is already Opacity, so the readout keeps its two rows. The Pencil
+//! stands for the tools with two rows either way; the two tools whose third row is a Tolerance have files of their own.
 
 use serde_json::json;
 
 use super::*;
 
 use crate::canvas::{ToolEvent, testing};
-
-/// A 200 x 100 white document at 100 % zoom with the Brush active and a 40 px, 50 % hard brush of
-/// `opacity`. The window is made a Mac's: off macOS the host reports Ctrl as the command key, and
-/// the Ctrl+Alt chord needs Ctrl its own key.
-fn brush(opacity: f32) -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
-    app.run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 0.5, "opacity": opacity}})).unwrap();
-    app.ui.tool = Tool::Brush;
-    app.sync_views();
-    testing::on_a_mac(&app);
-    app
-}
 
 fn chord() -> egui::Modifiers {
     egui::Modifiers { alt: true, ctrl: true, ..Default::default() }
@@ -38,36 +26,49 @@ fn labels(rows: &[(String, String)]) -> Vec<&str> {
     rows.iter().map(|(label, _)| label.as_str()).collect()
 }
 
-/// Done when 1 and 2: three rows in the order Diameter, Hardness, Opacity; the last reads the
-/// brush's opacity in whole percents, and a drag changes the diameter and the hardness but neither
-/// that row nor the brush's opacity.
 #[test]
-fn the_brush_readout_has_a_third_row_with_the_current_opacity() {
-    for opacity in [1.0_f32, 0.426] {
-        let mut a = brush(opacity);
-        let shown = format!("{}%", (opacity * 100.0).round());
-        let first = readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
-        assert_eq!(labels(&first), ["Diameter:", "Hardness:", "Opacity:"], "opacity {opacity}: three rows, in the reference's order");
-        assert_eq!(first[2].1, shown, "opacity {opacity}: the third row is the brush's opacity");
+fn the_brush_art_history_and_mixer_readouts_have_a_third_row_with_the_current_opacity() {
+    let mut a = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    a.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    a.sync_views();
+    // The Ctrl+Alt chord is a Mac gesture: off macOS the window host reports Ctrl as the command key.
+    testing::on_a_mac(&a);
+    for (tool, third) in [(Tool::Brush, true), (Tool::ArtHistoryBrush, true), (Tool::MixerBrush, true), (Tool::Pencil, false)] {
+        a.ui.tool = tool;
+        crate::paint_mouse::sync_tool_brush(&mut a);
+        a.run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 0.5, "opacity": 0.426}})).unwrap();
+        a.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": true})).unwrap();
+        let (doc, steps) = {
+            let state = a.session.active().unwrap();
+            (state.doc.clone(), state.history.past_len())
+        };
+        let rows: &[&str] = if third { &["Diameter:", "Hardness:", "Opacity:"] } else { &["Diameter:", "Hardness:"] };
 
+        let first = readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+        assert_eq!(labels(&first), rows, "{tool:?}: the rows, in the reference's order");
         // A movement right, then one down: the Brush judges each movement on its own (#17614).
         readout(&mut a, ToolEvent::Move { x: 130.0, y: 50.0, pressure: 1.0 });
         let dragged = readout(&mut a, ToolEvent::Move { x: 130.0, y: 70.0, pressure: 1.0 });
-        assert_eq!(labels(&dragged), labels(&first), "opacity {opacity}: the same rows through the drag");
-        assert_ne!(dragged[0].1, first[0].1, "opacity {opacity}: the diameter followed the drag");
-        assert_ne!(dragged[1].1, first[1].1, "opacity {opacity}: the hardness followed the drag");
-        assert_eq!(dragged[2].1, shown, "opacity {opacity}: the opacity row did not");
+        assert_eq!(labels(&dragged), rows, "{tool:?}: the same rows through the drag");
+        assert_ne!(dragged[0].1, first[0].1, "{tool:?}: the diameter followed the drag");
+        assert_ne!(dragged[1].1, first[1].1, "{tool:?}: the hardness followed the drag");
+        if third {
+            assert_eq!((first[2].1.as_str(), dragged[2].1.as_str()), ("43%", "43%"), "{tool:?}: the third row is the brush's opacity");
+        }
         readout(&mut a, ToolEvent::Up { x: 130.0, y: 70.0 });
-        assert_eq!(a.session.tools.brush.opacity, opacity, "opacity {opacity}: the brush's opacity stayed");
-    }
-}
+        assert_eq!(a.session.tools.brush.opacity, 0.426, "{tool:?}: the brush's opacity stayed");
 
-/// Done when 3: with the preference off the level row is already Opacity, and no second one repeats it.
-#[test]
-fn with_vary_hardness_off_the_brush_keeps_two_rows() {
-    let mut a = brush(0.4);
-    a.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": false})).unwrap();
-    let got = readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
-    assert_eq!(labels(&got), ["Diameter:", "Opacity:"], "two rows, the level row Opacity");
-    readout(&mut a, ToolEvent::Up { x: 100.0, y: 50.0 });
+        a.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": false})).unwrap();
+        let got = readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+        assert_eq!(labels(&got), ["Diameter:", "Opacity:"], "{tool:?}: two rows, the level row Opacity");
+        let hardness = a.session.tools.brush.hardness;
+        let down = readout(&mut a, ToolEvent::Move { x: 100.0, y: 90.0, pressure: 1.0 });
+        assert_eq!(labels(&down), ["Diameter:", "Opacity:"], "{tool:?}: still two rows in the drag");
+        readout(&mut a, ToolEvent::Up { x: 100.0, y: 90.0 });
+        assert_eq!((a.session.tools.brush.opacity * 100.0).round(), 53.0, "{tool:?}: 40 points down raise the opacity by 10 %");
+        assert_eq!(a.session.tools.brush.hardness, hardness, "{tool:?}: and left the hardness");
+        let state = a.session.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&doc, &state.doc), "{tool:?}: the gesture paints nothing");
+        assert_eq!(state.history.past_len(), steps, "{tool:?}: no history step");
+    }
 }

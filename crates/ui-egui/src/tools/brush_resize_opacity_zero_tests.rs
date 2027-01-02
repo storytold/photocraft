@@ -95,22 +95,23 @@ fn drag_to_zero(a: &mut Box<PhotocraftApp>) {
     assert_eq!(a.session.tools.brush.opacity, 0.0, "the drag reached 0 %");
 }
 
+/// The 0 % a drag reached survives its replay, edits that do not set the opacity, and a later drag whose pointer is lost;
+/// an explicit opacity 0 still gets the 1 % floor.
 #[test]
-fn a_stored_zero_survives_edits_that_do_not_set_opacity() {
+fn a_stored_zero_survives_a_replay_other_edits_and_a_lost_pointer() {
     let mut a = app();
     drag_to_zero(&mut a);
+    let (id, params) = a.session.journal.last().cloned().expect("journal entry");
+    assert_eq!(id, "tools.setBrush");
+    a.run("tools.setBrush", json!({"brush": {"opacity": 1.0}})).unwrap();
+    a.run(&id, params).unwrap();
+    assert_eq!(a.session.tools.brush.opacity, 0.0, "replaying the folded drag lands on 0 %");
+
     a.run("tools.setBrush", json!({"brush": {"size": 25}})).unwrap();
     assert_eq!(a.session.tools.brush.opacity, 0.0, "a size edit keeps the stored 0 %");
     a.run("tools.setBrush", json!({"brush": {"flow": 0.5}, "coalesce": "flow"})).unwrap();
     assert_eq!(a.session.tools.brush.opacity, 0.0, "a Flow edit keeps the stored 0 %");
-    a.run("tools.setBrush", json!({"opacity": 0})).unwrap();
-    assert!(a.session.tools.brush.opacity > 0.0, "an explicit opacity still floors");
-}
 
-#[test]
-fn a_lost_pointer_restores_a_starting_zero_opacity() {
-    let mut a = app();
-    drag_to_zero(&mut a);
     readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
     readout(&mut a, ToolEvent::Move { x: 100.0, y: 90.0, pressure: 1.0 });
     assert!(a.session.tools.brush.opacity > 0.0, "the drag raised the opacity");
@@ -119,15 +120,7 @@ fn a_lost_pointer_restores_a_starting_zero_opacity() {
     resize.cancel(&mut a, craft::behavior::CancelReason::Blur);
     a.brush_resize = resize;
     assert_eq!(a.session.tools.brush.opacity, 0.0, "a lost pointer puts back 0 %, not the 1 % floor");
-}
 
-#[test]
-fn a_coalesced_drag_that_ends_at_zero_replays_to_zero() {
-    let mut a = app();
-    drag_to_zero(&mut a);
-    let (id, params) = a.session.journal.last().cloned().expect("journal entry");
-    assert_eq!(id, "tools.setBrush");
-    a.run("tools.setBrush", json!({"brush": {"opacity": 1.0}})).unwrap();
-    a.run(&id, params).unwrap();
-    assert_eq!(a.session.tools.brush.opacity, 0.0, "replaying the folded drag lands on 0 %");
+    a.run("tools.setBrush", json!({"opacity": 0})).unwrap();
+    assert_eq!(a.session.tools.brush.opacity, 0.01, "an explicit opacity still floors");
 }

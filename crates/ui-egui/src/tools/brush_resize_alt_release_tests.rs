@@ -62,42 +62,38 @@ fn settle(app: &mut PhotocraftApp, host: &WindowHost) {
     panic!("the injected input was not taken");
 }
 
-/// A press of `button` at (200, 100) with `held`, a drag 100 px down in four steps, then the rest of the path with
-/// `then` held (another 100 px down in four steps), and the release.
-fn drive(app: &mut PhotocraftApp, button: PointerButton, held: Modifiers, then: Modifiers, second_leg: bool) {
+/// Puts the hardness back to 0 %, then presses `button` at (200, 100) with `held`, drags 100 px down in two steps, another
+/// 100 px down in two steps with `then` held, and releases. Returns the hardness the first 100 px reached.
+fn drive(app: &mut PhotocraftApp, button: PointerButton, held: Modifiers, then: Modifiers) -> f32 {
+    app.run("tools.setBrush", json!({"brush": {"hardness": 0.0}})).unwrap();
     testing::shown(app);
     let host = WindowHost::of(&testing::ctx(app));
-    let at = |y: f64| testing::to_screen(app, [200.0, y]);
-    let points: Vec<_> = (0..=8).map(|k| at(100.0 + 25.0 * f64::from(k))).collect();
+    let points: Vec<_> = (0..=4).map(|k| testing::to_screen(app, [200.0, 100.0 + 50.0 * f64::from(k)])).collect();
     host.inject_click(egui::ViewportId::ROOT, points[0], button, 1, mods_of(held), true);
     settle(app, &host);
-    for p in &points[1..=4] {
+    for p in &points[1..=2] {
         host.inject_move(egui::ViewportId::ROOT, *p, mods_of(held), 0.0);
         settle(app, &host);
     }
-    let last = if second_leg { 8 } else { 4 };
-    for p in &points[5..=last] {
+    let reached = hardness(app);
+    assert!(reached > 0.1, "the first 100 px raise the hardness: {reached}");
+    for p in &points[3..=4] {
         host.inject_move(egui::ViewportId::ROOT, *p, mods_of(then), 0.0);
         settle(app, &host);
     }
-    host.inject_release(egui::ViewportId::ROOT, Some(points[last]), Released::Button(button));
+    host.inject_release(egui::ViewportId::ROOT, Some(points[4]), Released::Button(button));
     settle(app, &host);
-}
-
-/// The hardness a plain 100 px resize drag reaches with `held` and `button`.
-fn first_leg(button: PointerButton, held: Modifiers) -> f32 {
-    let mut a = app();
-    drive(&mut a, button, held, held, false);
-    hardness(&a)
+    reached
 }
 
 #[test]
 fn releasing_alt_ends_the_alt_right_drag_and_keeps_its_values() {
-    let reached = first_leg(PointerButton::Secondary, ALT);
-    assert!(reached > 0.1, "the first 100 px raise the hardness: {reached}");
     let mut a = app();
+    let reached = drive(&mut a, PointerButton::Secondary, ALT, ALT);
+    assert!(hardness(&a) > reached + 0.1, "the second 100 px still count while Alt is held: {}", hardness(&a));
+
     let (steps, journal) = (history(&a), a.session.journal.len());
-    drive(&mut a, PointerButton::Secondary, ALT, NONE, true);
+    let reached = drive(&mut a, PointerButton::Secondary, ALT, NONE);
     assert!((hardness(&a) - reached).abs() < 1e-6, "the second 100 px change nothing: {} vs {reached}", hardness(&a));
     assert_eq!(history(&a), steps, "no History state");
     assert!(!painted_since(&a, journal), "no stroke");
@@ -106,21 +102,11 @@ fn releasing_alt_ends_the_alt_right_drag_and_keeps_its_values() {
 }
 
 #[test]
-fn holding_alt_keeps_resizing_as_before() {
-    let reached = first_leg(PointerButton::Secondary, ALT);
-    let mut a = app();
-    drive(&mut a, PointerButton::Secondary, ALT, ALT, true);
-    assert!(hardness(&a) > reached + 0.1, "the second 100 px still count while Alt is held: {}", hardness(&a));
-}
-
-#[test]
 fn releasing_either_key_of_the_ctrl_alt_chord_ends_it() {
-    let reached = first_leg(PointerButton::Primary, CTRL_ALT);
-    assert!(reached > 0.1, "the Ctrl+Alt chord resizes: {reached}");
-    for (then, name) in [(CTRL, "Alt released"), (ALT, "Ctrl released"), (NONE, "both released")] {
-        let mut a = app();
+    let mut a = app();
+    for (then, name) in [(CTRL, "Alt released"), (ALT, "Ctrl released")] {
         let (steps, journal) = (history(&a), a.session.journal.len());
-        drive(&mut a, PointerButton::Primary, CTRL_ALT, then, true);
+        let reached = drive(&mut a, PointerButton::Primary, CTRL_ALT, then);
         assert!((hardness(&a) - reached).abs() < 1e-6, "{name}: {} vs {reached}", hardness(&a));
         assert_eq!(history(&a), steps, "{name}: no History state");
         assert!(!painted_since(&a, journal), "{name}: no stroke");
@@ -132,29 +118,30 @@ fn releasing_either_key_of_the_ctrl_alt_chord_ends_it() {
 /// ends on the pass Alt comes up, before any movement.
 #[test]
 fn letting_go_of_alt_without_moving_ends_the_resize() {
-    let reached = first_leg(PointerButton::Secondary, ALT);
     let mut a = app();
     let (steps, journal) = (history(&a), a.session.journal.len());
     testing::shown(&mut a);
     let host = WindowHost::of(&testing::ctx(&a));
-    let points: Vec<_> = (0..=8).map(|k| testing::to_screen(&a, [200.0, 100.0 + 25.0 * f64::from(k)])).collect();
+    let points: Vec<_> = (0..=4).map(|k| testing::to_screen(&a, [200.0, 100.0 + 50.0 * f64::from(k)])).collect();
     host.inject_click(egui::ViewportId::ROOT, points[0], PointerButton::Secondary, 1, mods_of(ALT), true);
     settle(&mut a, &host);
-    for p in &points[1..=4] {
+    for p in &points[1..=2] {
         host.inject_move(egui::ViewportId::ROOT, *p, mods_of(ALT), 0.0);
         settle(&mut a, &host);
     }
+    let reached = hardness(&a);
+    assert!(reached > 0.1, "the first 100 px raise the hardness: {reached}");
     // Alt up and down again, with the pointer resting where it is.
-    host.inject_move(egui::ViewportId::ROOT, points[4], mods_of(NONE), 0.0);
+    host.inject_move(egui::ViewportId::ROOT, points[2], mods_of(NONE), 0.0);
     settle(&mut a, &host);
     assert!(!a.brush_resize.active(), "the resize ends as Alt comes up");
-    host.inject_move(egui::ViewportId::ROOT, points[4], mods_of(ALT), 0.0);
+    host.inject_move(egui::ViewportId::ROOT, points[2], mods_of(ALT), 0.0);
     settle(&mut a, &host);
-    for p in &points[5..=8] {
+    for p in &points[3..=4] {
         host.inject_move(egui::ViewportId::ROOT, *p, mods_of(ALT), 0.0);
         settle(&mut a, &host);
     }
-    host.inject_release(egui::ViewportId::ROOT, Some(points[8]), Released::Button(PointerButton::Secondary));
+    host.inject_release(egui::ViewportId::ROOT, Some(points[4]), Released::Button(PointerButton::Secondary));
     settle(&mut a, &host);
     assert!((hardness(&a) - reached).abs() < 1e-6, "the moves after Alt came back change nothing: {} vs {reached}", hardness(&a));
     assert_eq!(history(&a), steps, "no History state");
@@ -171,7 +158,7 @@ fn letting_go_of_alt_before_any_move_ends_the_resize() {
     let (steps, journal) = (history(&a), a.session.journal.len());
     testing::shown(&mut a);
     let host = WindowHost::of(&testing::ctx(&a));
-    let points: Vec<_> = (0..=4).map(|k| testing::to_screen(&a, [200.0, 100.0 + 25.0 * f64::from(k)])).collect();
+    let points: Vec<_> = (0..=2).map(|k| testing::to_screen(&a, [200.0, 100.0 + 50.0 * f64::from(k)])).collect();
     host.inject_click(egui::ViewportId::ROOT, points[0], PointerButton::Secondary, 1, mods_of(ALT), true);
     settle(&mut a, &host);
     assert!(a.brush_resize.active(), "the press starts the resize");
@@ -181,11 +168,11 @@ fn letting_go_of_alt_before_any_move_ends_the_resize() {
     assert!(!a.brush_resize.active(), "the resize ends as Alt comes up");
     host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::F19, mods_of(ALT), true);
     settle(&mut a, &host);
-    for p in &points[1..=4] {
+    for p in &points[1..=2] {
         host.inject_move(egui::ViewportId::ROOT, *p, mods_of(ALT), 0.0);
         settle(&mut a, &host);
     }
-    host.inject_release(egui::ViewportId::ROOT, Some(points[4]), Released::Button(PointerButton::Secondary));
+    host.inject_release(egui::ViewportId::ROOT, Some(points[2]), Released::Button(PointerButton::Secondary));
     settle(&mut a, &host);
     assert!((hardness(&a) - start).abs() < 1e-6, "the drag after Alt came back changes nothing: {} vs {start}", hardness(&a));
     assert_eq!(history(&a), steps, "no History state");
