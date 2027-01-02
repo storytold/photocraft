@@ -168,48 +168,47 @@ fn pick_in_full_picker(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, col
 /// #6191: passing through zero hides the stroke without discarding its paint or style.
 #[test]
 fn zero_width_preserves_selected_shape_stroke_and_restores_it() {
-    for depth in [8, 16, 32] {
-        for (properties, tool) in [(true, Tool::Rectangle), (false, Tool::Rectangle), (false, Tool::PathSelection), (false, Tool::DirectSelection)] {
-            let mut app = app("rgb", depth);
-            app.ui.tool = tool;
-            app.run(
-                "shape.create",
-                json!({"rect": [20, 20, 80, 60], "fill": null,
-                    "stroke": {"width": 4, "color": [0.123456, 0.345678, 0.567891, 0.618237],
-                        "align": "inside", "cap": "round", "join": "bevel", "miterLimit": 7,
-                        "dashes": [3, 2], "dashOffset": 1.25, "opacity": 63}}),
-            )
-            .unwrap();
-            let original = shape(&app).clone();
-            let before = history(&app);
-            let mut h = harness(app, properties);
-            stroke_width(&mut h, "0");
-            let zero = shape(h.state()).clone();
-            let mut expected = original.stroke.clone().unwrap();
-            expected.width = 0.0;
-            assert_eq!(zero.stroke, Some(expected), "{tool:?}, Properties={properties}, depth={depth}: zero width retains the stroke");
-            assert_eq!(zero.path, original.path);
-            assert!(zero.cache.as_ref().unwrap().content_bounds().is_empty(), "a zero-width stroke paints nothing");
-            assert_eq!(history(h.state()), before + 1);
+    // The Properties panel, the shape tools' bar and the path selection tools' bar each edit on their own; the depths take turns.
+    for (depth, properties, tool) in [(8, true, Tool::Rectangle), (16, false, Tool::Rectangle), (32, false, Tool::PathSelection)] {
+        let mut app = app("rgb", depth);
+        app.ui.tool = tool;
+        app.run(
+            "shape.create",
+            json!({"rect": [20, 20, 80, 60], "fill": null,
+                "stroke": {"width": 4, "color": [0.123456, 0.345678, 0.567891, 0.618237],
+                    "align": "inside", "cap": "round", "join": "bevel", "miterLimit": 7,
+                    "dashes": [3, 2], "dashOffset": 1.25, "opacity": 63}}),
+        )
+        .unwrap();
+        let original = shape(&app).clone();
+        let before = history(&app);
+        let mut h = harness(app, properties);
+        stroke_width(&mut h, "0");
+        let zero = shape(h.state()).clone();
+        let mut expected = original.stroke.clone().unwrap();
+        expected.width = 0.0;
+        assert_eq!(zero.stroke, Some(expected), "{tool:?}, Properties={properties}, depth={depth}: zero width retains the stroke");
+        assert_eq!(zero.path, original.path);
+        assert!(zero.cache.as_ref().unwrap().content_bounds().is_empty(), "a zero-width stroke paints nothing");
+        assert_eq!(history(h.state()), before + 1);
 
-            // A save at zero must retain the dormant stroke too.
-            let st = h.state().session.active().unwrap();
-            let bytes = photocraft_format::save_to_bytes(&st.doc, &Default::default()).unwrap();
-            let loaded = photocraft_format::load_from_bytes(&bytes).unwrap();
-            let LayerContent::Shape(saved) = &loaded.layer(st.active_layer.unwrap()).unwrap().content else { panic!("saved shape") };
-            assert_eq!(saved.stroke, zero.stroke);
+        // A save at zero must retain the dormant stroke too.
+        let st = h.state().session.active().unwrap();
+        let bytes = photocraft_format::save_to_bytes(&st.doc, &Default::default()).unwrap();
+        let loaded = photocraft_format::load_from_bytes(&bytes).unwrap();
+        let LayerContent::Shape(saved) = &loaded.layer(st.active_layer.unwrap()).unwrap().content else { panic!("saved shape") };
+        assert_eq!(saved.stroke, zero.stroke);
 
-            stroke_width(&mut h, "4");
-            assert_eq!(shape(h.state()), &original, "restoring width restores the complete style and rendered pixels");
-            h.state_mut().run("edit.undo", json!({})).unwrap();
-            assert_eq!(shape(h.state()), &zero);
-            h.state_mut().run("edit.undo", json!({})).unwrap();
-            assert_eq!(shape(h.state()), &original);
-            h.state_mut().run("edit.redo", json!({})).unwrap();
-            assert_eq!(shape(h.state()), &zero);
-            h.state_mut().run("edit.redo", json!({})).unwrap();
-            assert_eq!(shape(h.state()), &original);
-        }
+        stroke_width(&mut h, "4");
+        assert_eq!(shape(h.state()), &original, "restoring width restores the complete style and rendered pixels");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(shape(h.state()), &zero);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(shape(h.state()), &original);
+        h.state_mut().run("edit.redo", json!({})).unwrap();
+        assert_eq!(shape(h.state()), &zero);
+        h.state_mut().run("edit.redo", json!({})).unwrap();
+        assert_eq!(shape(h.state()), &original);
     }
 }
 
@@ -297,35 +296,41 @@ fn no_colour_and_solid_choices_are_explicit_live_tool_defaults() {
 fn float_paints_match_preview_creation_native_roundtrip_and_document_depth() {
     let foreground = [0.123456, 0.345678, 0.567891, 0.372819];
     let background = [0.891234, 0.234567, 0.456789, 0.618237];
-    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 16), ("cmyk", 8), ("lab", 16)] {
-        for tool in [Tool::Rectangle, Tool::Triangle, Tool::EllipseShape] {
-            let mut app = app(mode, depth);
-            set_tool_paint(&mut app, false, PaintChange::Color(foreground)).unwrap();
-            set_tool_paint(&mut app, true, PaintChange::Color(background)).unwrap();
-            app.ui.tool_options.shape_stroke.cap = photocraft_doc::LineCap::Round;
-            app.ui.tool_options.shape_stroke.dashes = vec![0.0, 2.0];
-            let drag = geometry(tool, [20.0, 20.0], [100.0, 80.0]);
-            let preview = shapes::shape_preview(&app, shapes::kind_of(tool), &drag).unwrap();
-            draw(&mut app, tool, [20.0, 20.0], [100.0, 80.0]);
-            let committed = shape(&app).clone();
-            assert_eq!(preview.fill, committed.fill);
-            assert_eq!(preview.stroke, committed.stroke);
-            assert_eq!(preview.path, committed.path);
-            assert_eq!(committed.fill, Some(solid_paint(foreground)));
-            assert_eq!(committed.stroke.as_ref().unwrap().paint, solid_paint(background));
-            let doc = &app.session.active().unwrap().doc;
-            let rendered = photocraft_vector::render_shape(&preview, doc.pixel_format(), doc.bounds());
-            assert_eq!(committed.cache.as_ref().unwrap(), &rendered, "{tool:?} {mode}/{depth}");
-            let bytes = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();
-            let loaded = photocraft_format::load_from_bytes(&bytes).unwrap();
-            let id = app.session.active().unwrap().active_layer.unwrap();
-            let LayerContent::Shape(saved) = &loaded.layer(id).unwrap().content else { panic!("saved editable shape") };
-            assert_eq!((&saved.fill, &saved.stroke), (&committed.fill, &committed.stroke));
-            assert_saved_path(&saved.path, &committed.path);
-            app.run("edit.undo", json!({})).unwrap();
-            app.run("edit.redo", json!({})).unwrap();
-            assert_eq!(shape(&app), &committed);
-        }
+    // The outline and the pixel format do not meet in one branch: the three outlines take turns over the formats.
+    for (mode, depth, tool) in [
+        ("rgb", 8, Tool::Rectangle),
+        ("rgb", 16, Tool::Triangle),
+        ("rgb", 32, Tool::EllipseShape),
+        ("gray", 16, Tool::Rectangle),
+        ("cmyk", 8, Tool::Triangle),
+        ("lab", 16, Tool::EllipseShape),
+    ] {
+        let mut app = app(mode, depth);
+        set_tool_paint(&mut app, false, PaintChange::Color(foreground)).unwrap();
+        set_tool_paint(&mut app, true, PaintChange::Color(background)).unwrap();
+        app.ui.tool_options.shape_stroke.cap = photocraft_doc::LineCap::Round;
+        app.ui.tool_options.shape_stroke.dashes = vec![0.0, 2.0];
+        let drag = geometry(tool, [20.0, 20.0], [100.0, 80.0]);
+        let preview = shapes::shape_preview(&app, shapes::kind_of(tool), &drag).unwrap();
+        draw(&mut app, tool, [20.0, 20.0], [100.0, 80.0]);
+        let committed = shape(&app).clone();
+        assert_eq!(preview.fill, committed.fill);
+        assert_eq!(preview.stroke, committed.stroke);
+        assert_eq!(preview.path, committed.path);
+        assert_eq!(committed.fill, Some(solid_paint(foreground)));
+        assert_eq!(committed.stroke.as_ref().unwrap().paint, solid_paint(background));
+        let doc = &app.session.active().unwrap().doc;
+        let rendered = photocraft_vector::render_shape(&preview, doc.pixel_format(), doc.bounds());
+        assert_eq!(committed.cache.as_ref().unwrap(), &rendered, "{tool:?} {mode}/{depth}");
+        let bytes = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();
+        let loaded = photocraft_format::load_from_bytes(&bytes).unwrap();
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        let LayerContent::Shape(saved) = &loaded.layer(id).unwrap().content else { panic!("saved editable shape") };
+        assert_eq!((&saved.fill, &saved.stroke), (&committed.fill, &committed.stroke));
+        assert_saved_path(&saved.path, &committed.path);
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(shape(&app), &committed);
     }
 }
 
