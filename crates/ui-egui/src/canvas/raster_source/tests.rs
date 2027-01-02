@@ -378,6 +378,27 @@ fn a_channel_view_draws_its_own_picture() {
     assert_eq!(composite[6], Color32::WHITE, "the composite stays the document's");
 }
 
+#[test]
+fn the_duotone_channel_overlay_reads_the_uninked_preview() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "mode": "gray"})).unwrap();
+    app.run("edit.fill", json!({"color": "#404040"})).unwrap();
+    app.run("channel.new", json!({"name": "Saved Alpha", "fill": "black"})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("channel.setVisible", json!({"channel": "Saved Alpha", "visible": true})).unwrap();
+    let id = crate::filter_dialog::open(&mut app, "image.mode.duotone").unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "type", json!("quadtone")).unwrap();
+
+    let overlay = OverlayPrep::new(&mut app, &ctx, 0, None, None).expect("the saved alpha overlay");
+    let raw = app.filter_preview.as_ref().unwrap().result.as_ref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&overlay.picture.doc, raw), "the overlay keeps the original preview samples");
+    let composite = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap();
+    assert_eq!(composite.picture.doc.layers.len(), overlay.picture.doc.layers.len() + 1);
+}
+
 /// The CPU canvas (no usable GPU; a flipped or pixel-aspect-corrected view, or a GPU fallback, on a GPU machine) shows
 /// a filter dialog's live preview. It showed the document unfiltered.
 #[test]

@@ -425,7 +425,7 @@ fn committed_display(app: &mut PhotocraftApp, snapshot: std::sync::Arc<Document>
     (snapshot, 0)
 }
 
-/// `display_doc`'s live-adjust and Duotone documents, built once per document snapshot and key
+/// Live adjustments and Duotone displays, built once per document snapshot and key
 /// rather than on each of its 3–4 calls a frame (#4527): each build clones the whole document.
 fn memo_display(
     app: &mut PhotocraftApp,

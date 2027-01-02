@@ -32,6 +32,7 @@ pub mod compare_split;
 pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
+
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 #[cfg(test)]
