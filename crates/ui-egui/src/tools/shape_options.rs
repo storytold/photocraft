@@ -1148,6 +1148,10 @@ pub(crate) fn set_tool_paint_with_inks(app: &mut PhotocraftApp, stroke: bool, ch
 }
 
 #[cfg(test)]
+#[path = "shape_options_testing.rs"]
+mod testing;
+
+#[cfg(test)]
 #[path = "rectangle_radius_range_tests.rs"]
 mod rectangle_radius_range_tests;
 

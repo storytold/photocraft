@@ -1,0 +1,135 @@
+//! The options bar of the shape tools in a harness, and typing into its number fields, for the tests beside it.
+
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::{LayerContent, LayerId, LiveShape};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::{ToolEvent, tool_event};
+use crate::state::Tool;
+
+pub(super) type Bar = Harness<'static, Box<PhotocraftApp>>;
+
+/// An 800 x 600 document with `tool` current. No contextual task bar sits over a canvas drag.
+pub(super) fn new_app(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.ui.panels.context_task_bar = false;
+    app.sync_views();
+    app.ui.tool = tool;
+    app
+}
+
+/// The options bar over `app`, its numbers written as the region `tag` writes them, whatever the machine's own is.
+pub(super) fn bar_in(mut app: Box<PhotocraftApp>, tag: &str) -> Bar {
+    use craft::ui::runtime::{env::RootEnv, frame};
+    app.framework.use_number_region(tag);
+    frame::set_input(app.ctx(), frame::FrameInput::new(RootEnv::default()).host(std::sync::Arc::clone(app.framework.host())));
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(2400.0, 300.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
+    h.run_steps(3);
+    h
+}
+
+pub(super) fn bar(app: Box<PhotocraftApp>) -> Bar {
+    bar_in(app, "en-US")
+}
+
+/// Shows the bar of `tool`.
+pub(super) fn pick(h: &mut Bar, tool: Tool) {
+    h.state_mut().ui.tool = tool;
+    h.run_steps(2);
+}
+
+/// The number field labelled `label` (`W` for `W:`), if the bar has one.
+pub(super) fn find<'h>(h: &'h Bar, label: &str) -> Option<egui_kittest::Node<'h>> {
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label))
+}
+
+pub(super) fn field<'h>(h: &'h Bar, label: &str) -> egui_kittest::Node<'h> {
+    find(h, label).unwrap_or_else(|| panic!("the {label} field"))
+}
+
+/// The text the field shows, without a pixel unit.
+pub(super) fn shown(h: &Bar, label: &str) -> String {
+    field(h, label).value().unwrap_or_default().trim_end_matches("px").trim_end().to_owned()
+}
+
+/// Clicks into the field, presses `key` with `modifiers` there and commits with Enter.
+pub(super) fn step(h: &mut Bar, label: &str, modifiers: Modifiers, key: Key) {
+    field(h, label).click();
+    h.run_steps(1);
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+}
+
+/// Types `text` over the field's text and commits it with `commit`. Returns what [`answer`] does.
+pub(super) fn enter(h: &mut Bar, label: &str, text: &str, commit: Key) -> Option<String> {
+    field(h, label).click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(commit);
+    h.run_steps(3);
+    answer(h)
+}
+
+/// The messages of the open alerts.
+pub(super) fn messages(h: &Bar) -> Vec<String> {
+    h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
+}
+
+/// The message of the open alert, at most one, which OK then closes for good.
+pub(super) fn answer(h: &mut Bar) -> Option<String> {
+    let open = messages(h);
+    assert!(open.len() <= 1, "one alert, {open:?}");
+    if let Some(id) = crate::dialogs::alerts::alerts(h.state()).first().copied() {
+        crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+        h.run_steps(2);
+        assert!(messages(h).is_empty(), "OK closes the alert for good: {:?}", messages(h));
+    }
+    open.into_iter().next()
+}
+
+/// The numbers an alert names.
+pub(super) fn numbers(message: &str) -> Vec<String> {
+    let digits: String = message.chars().filter(|c| c.is_ascii_digit() || c.is_whitespace()).collect();
+    digits.split_whitespace().map(str::to_owned).collect()
+}
+
+/// A drag of the current tool on the canvas.
+pub(super) fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
+    let none = Modifiers::NONE;
+    tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, none);
+    tool_event(app, ToolEvent::Move { x: (from[0] + to[0]) / 2.0, y: (from[1] + to[1]) / 2.0, pressure: 1.0 }, none);
+    tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, none);
+    tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, none);
+}
+
+pub(super) fn active(app: &PhotocraftApp) -> LayerId {
+    app.session.active().unwrap().active_layer.unwrap()
+}
+
+/// The active shape layer's live shape.
+pub(super) fn live(app: &PhotocraftApp) -> LiveShape {
+    let LayerContent::Shape(shape) = &app.session.active().unwrap().doc.layer(active(app)).unwrap().content else { panic!("a shape layer") };
+    shape.live.clone().expect("a live shape")
+}
+
+/// The active live line's length and thickness.
+pub(super) fn line_size(app: &PhotocraftApp) -> (f64, f64) {
+    photocraft_engine::vector_cmds::line_frame_size(&live(app)).expect("a live line")
+}
+
+pub(super) fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
