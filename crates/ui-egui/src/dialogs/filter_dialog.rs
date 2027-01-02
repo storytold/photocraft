@@ -1884,8 +1884,8 @@ pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -
     open_as(app, "type.warpText", previews("type.warpText"), None, Some(params))
 }
 
-/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
-/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's and Frame from Layers' Width and Height read
+/// `%` of that layer, which the step frames, rather than of the active one (#20578, #30562).
 pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
     if layer.is_none() {
         return open(app, command);
@@ -1932,6 +1932,11 @@ fn open_as(
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
+    }
+    if command == "layer.new.frameFromLayers"
+        && let Some(layer) = layer
+    {
+        params = frame_from_layers_sizes(app, params, &json!({"layer": layer.0}));
     }
     let mut fields = fields(app, command, &params);
     if let Some(recorded) = recorded {
@@ -2139,17 +2144,21 @@ pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDi
     })
 }
 
+/// Frame from Layers' `width` and `height` rows among `params`, with `%` reading the bounds of the layers `request`
+/// names (its `layer`), else the selected ones, as the fields open at (#30562).
+fn frame_from_layers_sizes(app: &PhotocraftApp, params: Vec<Param>, request: &Value) -> Vec<Param> {
+    params
+        .into_iter()
+        .map(|p| if matches!(p.key.as_str(), "width" | "height") { crate::menus::frame_from_layers_row(app, request, &p.key).unwrap_or(p) } else { p })
+        .collect()
+}
+
 /// A filter dialog for `command` whose parameters follow `spec` (registry notation) instead of the
 /// command's own; `fixed` params (e.g. a plug-in id) are passed through. It remembers nothing.
 pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec: &str, fixed: Map<String, Value>) -> DialogId {
     let mut params = params(app, command, spec);
     if command == "layer.new.frameFromLayers" {
-        // The `%` basis is the bounds of the layers the request names, as the fields open at (#30562).
-        let request = Value::Object(fixed.clone());
-        params = params
-            .into_iter()
-            .map(|p| if matches!(p.key.as_str(), "width" | "height") { crate::menus::frame_from_layers_row(app, &request, &p.key).unwrap_or(p) } else { p })
-            .collect();
+        params = frame_from_layers_sizes(app, params, &Value::Object(fixed.clone()));
     }
     let mut fields = DialogFields::new();
     overlay(&params, &fixed, &mut fields);

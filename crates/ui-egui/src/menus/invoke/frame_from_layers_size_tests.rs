@@ -170,3 +170,16 @@ fn a_recorded_size_outside_4_to_32000_is_sent_when_the_editor_is_confirmed_untou
     let sent = crate::dialogs::filter_dialog::without_unchanged_frame_size(h.state(), CMD, params);
     assert_eq!((sent["width"].as_f64(), sent["height"].as_f64()), (Some(50_000.0), Some(2.0)), "{sent}");
 }
+
+#[test]
+fn a_recorded_step_reads_percent_of_the_layer_it_names() {
+    // The step frames the 80 x 60 layer while the 120 x 60 one is selected: the step editor's `%` reads the named layer.
+    let mut app = app_on((600, 400), [200, 60, 80, 60]);
+    let named = app.session.active().unwrap().active_layer.unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [300, 200, 120, 60], "fill": "#2040e0"})).unwrap();
+    app.run("layer.rasterize.shape", json!({})).unwrap();
+    let dialog = crate::panels::actions::open_recorded_editor(&mut app, CMD, &json!({"layer": named.0, "width": 80, "height": 60})).unwrap();
+    let (mut h, id) = harness_of(app, &json!({"dialog": dialog.value().to_string()}));
+    type_and_tab(&mut h, "Width", "50%");
+    assert_eq!(number(&h, id, "width"), Some(40.0));
+}

@@ -212,8 +212,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
-    } else if command == "layer.frame.convert" {
-        // The step converts the layer it names, so its Height's `%` reads that layer (#20578).
+    } else if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") {
+        // The step frames the layer it names, so its Width's and Height's `%` read that layer (#20578, #30562).
         let layer = photocraft_engine::cmd::explicit_layer(&app.session, values).ok().flatten();
         crate::filter_dialog::open_for_layer(app, command, layer)
     } else {
