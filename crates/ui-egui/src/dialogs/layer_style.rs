@@ -1754,8 +1754,16 @@ fn new_style_params(app: &PhotocraftApp, dialog: DialogId, layer: LayerId) -> Op
     }
     let entries = new_style_entries(&style, light);
     let b = &style.blending;
-    let changed = !crate::dialogs::new_style_dialog::default_blending(b.blend.eq_ignore_ascii_case("normal"), f64::from(b.opacity), f64::from(b.fill_opacity));
-    Some((json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity}), changed))
+    // The draft shows whole percents: a value still as shown keeps the layer's own, so 99.8 % is not taken for 100 %, as in
+    // the Styles panel. A value edited in the dialog is the pending one.
+    let session = app.session.active();
+    let exact = |shown: f32, stored: fn(&Layer) -> f32| {
+        let own = session.and_then(|s| s.doc.layer(layer)).map(|l| f64::from(stored(l)) * 100.0);
+        own.filter(|own| f64::from(shown) == own.round()).unwrap_or(f64::from(shown))
+    };
+    let (opacity, fill_opacity) = (exact(b.opacity, |l| l.opacity), exact(b.fill_opacity, |l| l.fill_opacity));
+    let changed = !crate::dialogs::new_style_dialog::default_blending(b.blend.eq_ignore_ascii_case("normal"), opacity, fill_opacity);
+    Some((json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": fill_opacity, "opacity": opacity}), changed))
 }
 
 /// Saves the draft's enabled instances and blending page as a style preset at once: the New Style dialog's OK with both

@@ -123,7 +123,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, params: Value, blending_changed: boo
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return Err(tl!("Open a document first.").to_string()) };
     // Checked here so a refusal is said before a dialog opens, not after OK.
     photocraft_engine::presets::styles::preset_from_params(&app.session, &with_boxes(&params, true, true)).map_err(|e| e.to_string())?;
-    let suggested = default_name(app.session.presets().styles.iter().flat_map(|g| g.items.iter()).map(|st| st.name.as_str()));
+    // Every style, those in subgroups too: the engine numbers a name in use across them.
+    let suggested = default_name(app.session.presets().styles.iter().flat_map(|g| g.all_items()).map(|st| st.name.as_str()));
     // Every swatch the boxes can ask for: with the effects left out, the "none" swatch whatever the blending options.
     let swatches: Arc<[Swatch; 3]> =
         Arc::new([keyed(swatch(app, &params, true, true)), keyed(swatch(app, &params, true, false)), keyed(swatch(app, &params, false, true))]);
@@ -143,7 +144,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, params: Value, blending_changed: boo
                 };
                 preview_row(ui, pick.as_ref())
             }),
-            Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_chars(photocraft_engine::brush_preset_cmds::MAX_NAME),
+            Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_chars(photocraft_engine::brush_preset_cmds::MAX_NAME).select_on_focus(),
             Param::new("includeEffects", tl!("Include Layer Effects"), ParamKind::bool(true)),
             Param::new("includeBlending", tl!("Include Layer Blending Options"), ParamKind::bool(blending_changed)),
         ];

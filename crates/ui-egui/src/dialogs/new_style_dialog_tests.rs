@@ -70,6 +70,19 @@ fn new_opens_the_dialog_named_style_1_with_the_boxes_set_by_the_layer() {
     assert_eq!(fields(&app, id).text("name"), Some("Style 1"));
 }
 
+/// A style stored in a subgroup has its number taken too: the engine would save `Style 1` there as `Style 1 2`.
+#[test]
+fn the_suggested_name_skips_styles_in_subgroups() {
+    use photocraft_engine::presets::Group;
+    let mut app = app();
+    let style = |name: &str| StylePreset { name: name.into(), effects: Vec::new(), blend: None, fill_opacity: None, opacity: None, builtin_reset: false };
+    let mut group = Group::new("Library", Vec::new());
+    group.subgroups.push(Group::new("Nested", vec![style("Style 1")]));
+    app.session.presets_mut().styles.push(group);
+    let id = press_new(&mut app);
+    assert_eq!(fields(&app, id).text("name"), Some("Style 2"));
+}
+
 #[test]
 fn ok_stores_what_is_checked_adds_no_history_and_leaves_a_targets_blending_alone() {
     let mut app = app();

@@ -105,6 +105,48 @@ fn ok_waits_for_a_box_and_an_empty_name_shows_an_alert() {
     assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_some());
 }
 
+/// The draft shows whole percents, but a layer at 99.8 % Opacity or Fill still starts the blending box on, as in the
+/// Styles panel, and the saved value is the layer's own; an Opacity edited in the dialog is the pending one.
+#[test]
+fn a_fractional_opacity_or_fill_ticks_the_blending_box() {
+    for fill in [false, true] {
+        let mut app = app_with_layer(16);
+        app.session
+            .edit("fractional", |doc, active| {
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                if fill {
+                    layer.fill_opacity = 0.998;
+                } else {
+                    layer.opacity = 0.998;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let id = open(&mut app, Some(EffectKind::DropShadow.key())).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let (params, changed) = new_style_params(&app, id, layer).unwrap();
+        assert!(changed, "99.8 % is a change (fill: {fill})");
+        let key = if fill { "fillOpacity" } else { "opacity" };
+        let saved = params[key].as_f64().unwrap();
+        assert!((saved - 99.8).abs() < 0.01, "the layer's own value is kept, not 100: {saved}");
+    }
+
+    // An edit in the dialog wins over the layer's value.
+    let mut app = app_with_layer(16);
+    app.session
+        .edit("fractional", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().opacity = 0.998;
+            Ok(())
+        })
+        .unwrap();
+    let id = open(&mut app, Some(EffectKind::DropShadow.key())).unwrap();
+    edit(&mut app, id, |d| d.style.blending.opacity = 50.0);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let (params, changed) = new_style_params(&app, id, layer).unwrap();
+    assert!(changed);
+    assert_eq!(params["opacity"].as_f64(), Some(50.0));
+}
+
 /// With the effects left out the preview is the "none" swatch, also with the blending options included.
 #[test]
 fn the_preview_without_effects_is_the_none_swatch() {
