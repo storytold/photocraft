@@ -391,8 +391,8 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
     let inten = if measured_source { 1.0 } else { o.intensity / 100.0 };
     // A nearly flat source cannot supply useful contrast. Shift that channel's mean but
     // retain the target's deviations, just as for a nearly flat target. In Lab space a single
-    // differing pixel or soft selection edge can reach a spread around 1e-3..1, so ramp the
-    // ratio in over the first Lab unit while preserving real low-contrast sources intact.
+    // differing pixel or soft selection edge can reach a spread around 1e-3..0.5, so ramp the
+    // ratio in over the first half Lab unit while preserving real low-contrast sources intact.
     const LOW_SPREAD: f32 = 1e-4;
     const NEAR_FLAT_LAB_SOURCE: f32 = 1.0;
     let spread_ratio = |target: f32, src: f32, source_guard: f32| {
@@ -427,7 +427,9 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
     // applies only when the source is near-flat overall. It fades from `NEAR_FLAT_LAB_SOURCE` for
     // a flat source to `LOW_SPREAD` as the largest channel spread reaches `NEAR_FLAT_LAB_SOURCE`,
     // which keeps the result continuous across that spread. A flat fill with a few strongly
-    // different pixels (spread 0.1..1) therefore still keeps most of the target's detail.
+    // different pixels (spread below 0.5) therefore still keeps part of the target's detail. The
+    // widest channel has weight `spread / guard`, so it takes its exact ratio from 0.5, where the
+    // guard `1 - spread` equals the spread.
     let flatness = (1.0 - src.std.iter().copied().fold(0.0, f32::max) / NEAR_FLAT_LAB_SOURCE).clamp(0.0, 1.0);
     let source_guard = LOW_SPREAD + flatness * (NEAR_FLAT_LAB_SOURCE - LOW_SPREAD);
     let scale = |k: usize| spread_ratio(target.std[k], src.std[k], source_guard);
