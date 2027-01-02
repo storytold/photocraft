@@ -236,7 +236,15 @@ pub(crate) fn mcp(a: &McpArgs, err: &mut dyn Write) -> Result {
         }
     };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    Ok(rt.block_on(server.serve_stdio())?)
+    let result = rt.block_on(server.serve_stdio());
+    // Tokio's stdio reader runs on a blocking thread. On Windows a pending read on
+    // stdin can outlive the cancelled async task even after the idle deadline fires.
+    // Dropping the runtime normally waits forever for that read to finish, preventing
+    // main from reaching process exit when the client leaves its pipe open (#3660).
+    // Give cooperative tasks (including short in-flight blocking work) 1s to finish,
+    // without waiting indefinitely on stdin or long-running calls after EOF/idle.
+    rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    Ok(result?)
 }
 
 /// `mcp`: the app's settings folder, the closed-app override, the app launcher, and the headless
