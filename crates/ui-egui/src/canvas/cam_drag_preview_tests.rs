@@ -12,9 +12,9 @@ use crate::state::Tool;
 
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.run("paint.pencil", json!({"points": [[55, 55]], "size": 6, "hardness": 100, "color": "#0000ff"})).unwrap();
-    app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
+    app.run("file.new", json!({"width": 100, "height": 70})).unwrap();
+    app.run("paint.pencil", json!({"points": [[18, 18]], "size": 6, "hardness": 100, "color": "#0000ff"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 16, "height": 16})).unwrap();
     app.ui.tool = tool;
     // Off, the release commits the move at once.
     app.ui.tool_options.cam_transform_on_drop = false;
@@ -30,7 +30,7 @@ fn doc(app: &PhotocraftApp) -> std::sync::Arc<Document> {
 }
 
 fn press(app: &mut PhotocraftApp) {
-    tool_event(app, ToolEvent::Down { x: 50.0, y: 50.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::NONE);
 }
 
 /// The readout rows a drag to (`x`, `y`) shows, `None` without one.
@@ -47,55 +47,65 @@ fn row(label: &str, value: &str) -> (String, String) {
 fn the_readout_shows_each_direction_and_its_distance() {
     let mut app = app(Tool::ContentAwareMove);
     press(&mut app);
-    assert_eq!(readout(&mut app, 150.0, 100.0), Some(vec![row("→", "100 px"), row("↓", "50 px")]));
-    assert_eq!(readout(&mut app, 38.0, 20.0), Some(vec![row("←", "12 px"), row("↑", "30 px")]), "left and up turn the arrows");
+    assert_eq!(readout(&mut app, 76.0, 46.0), Some(vec![row("→", "60 px"), row("↓", "30 px")]));
+    assert_eq!(readout(&mut app, 6.0, 2.0), Some(vec![row("←", "10 px"), row("↑", "14 px")]), "left and up turn the arrows");
 }
 
 #[test]
 fn a_patch_drag_shows_no_offset_readout() {
     let mut app = app(Tool::Patch);
     press(&mut app);
-    assert_eq!(readout(&mut app, 150.0, 100.0), None);
+    assert_eq!(readout(&mut app, 76.0, 46.0), None);
 }
 
 #[test]
 fn a_drag_keeps_the_source_and_shows_a_copy_at_the_offset_until_release() {
     let mut app = app(Tool::ContentAwareMove);
+    let steps = app.session.active().unwrap().history.past_len();
     press(&mut app);
-    tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    assert!(step(&mut app, 0.0).is_none() && app.cam_preview.is_none(), "a drag does not fill the source");
-    assert!(blue(&doc(&app), 55, 55) && !blue(&doc(&app), 155, 105), "the document stays as it is");
+    tool_event(&mut app, ToolEvent::Move { x: 76.0, y: 46.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    // Resting past the settle time does not swap in the filled result either.
+    for now in [0.0, 1000.0, 1001.0 + super::SETTLE_S * 1000.0] {
+        assert!(step(&mut app, now).is_none() && app.cam_preview.is_none(), "a drag does not fill the source");
+    }
+    assert!(blue(&doc(&app), 18, 18) && !blue(&doc(&app), 78, 48), "the document stays as it is");
 
     let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
-    assert!(blue(&shown, 155, 105), "the copy is at the offset");
-    assert!(blue(&shown, 55, 55), "the source stays");
-    assert_eq!(crate::canvas::tools::selection::shown_offset(&app), Some((100, 50)), "the outline follows the copy");
+    assert!(blue(&shown, 78, 48), "the copy is at the offset");
+    assert!(blue(&shown, 18, 18), "the source stays");
+    assert_eq!(crate::canvas::tools::selection::shown_offset(&app), Some((60, 30)), "the outline follows the copy");
 
     // A further move moves the copy along.
-    tool_event(&mut app, ToolEvent::Move { x: 190.0, y: 80.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 56.0, y: 26.0, pressure: 1.0 }, egui::Modifiers::NONE);
     let (shown, _) = drag_doc(&mut app).expect("the copy follows");
-    assert!(blue(&shown, 195, 85) && !blue(&shown, 155, 105), "the copy left its last place");
+    assert!(blue(&shown, 58, 28) && !blue(&shown, 78, 48), "the copy left its last place");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "a drag records nothing");
 
-    tool_event(&mut app, ToolEvent::Up { x: 190.0, y: 80.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 56.0, y: 26.0 }, egui::Modifiers::NONE);
     assert!(drag_doc(&mut app).is_none() && app.cam_drag.is_none(), "the copy is gone on release");
+    assert!(step(&mut app, 3000.0).is_none() && app.cam_preview.is_none(), "no box, so no preview after release");
     assert_eq!(crate::canvas::tools::selection::shown_offset(&app), None);
-    assert!(blue(&doc(&app), 195, 85) && !blue(&doc(&app), 55, 55), "release still moves the pixels");
+    assert!(blue(&doc(&app), 58, 28) && !blue(&doc(&app), 18, 18), "release still moves the pixels");
     let (id, p) = app.session.journal.last().unwrap();
     assert_eq!(id, "paint.contentAwareMove");
-    assert_eq!(p["offset"], json!([140, 30]));
+    assert_eq!(p["offset"], json!([40, 10]));
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
 }
 
 #[test]
 fn the_copy_is_only_the_selected_pixels() {
     let mut app = app(Tool::ContentAwareMove);
-    // A blue dot just outside the selection stays where it is.
-    app.run("paint.pencil", json!({"points": [[90, 55]], "size": 6, "hardness": 100, "color": "#0000ff"})).unwrap();
-    app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
+    // One blue dot lies between two selected pieces, inside their bounds but not selected, and one in the narrow piece.
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("paint.pencil", json!({"points": [[32, 18]], "size": 6, "hardness": 100, "color": "#0000ff"})).unwrap();
+    app.run("paint.pencil", json!({"points": [[39, 18]], "size": 4, "hardness": 100, "color": "#0000ff"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 16, "height": 16})).unwrap();
+    app.run("select.rect", json!({"x": 38, "y": 10, "width": 2, "height": 16, "mode": "add"})).unwrap();
     press(&mut app);
-    tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 50.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 76.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::NONE);
     let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
-    assert!(blue(&shown, 155, 55), "the selected dot is copied");
-    assert!(!blue(&shown, 190, 55), "the dot outside the selection is not");
+    assert!(blue(&shown, 78, 18) && blue(&shown, 99, 18), "the dots in both selected pieces are copied");
+    assert!(blue(&shown, 32, 18) && !blue(&shown, 92, 18), "the unselected dot stays and is not copied");
 }
 
 /// The copy follows the target release edits: one the user changes mid-drag (here to the red channel alone) is shown
@@ -104,13 +114,13 @@ fn the_copy_is_only_the_selected_pixels() {
 fn a_target_changed_mid_drag_reshapes_the_copy_to_the_targeted_channels() {
     let mut app = app(Tool::ContentAwareMove);
     press(&mut app);
-    tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 76.0, y: 46.0, pressure: 1.0 }, egui::Modifiers::NONE);
     let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
-    assert!(blue(&shown, 155, 105), "all channels: the blue copy");
+    assert!(blue(&shown, 78, 48), "all channels: the blue copy");
 
     app.run("channel.target", json!({"colors": [0]})).unwrap();
     let (shown, _) = drag_doc(&mut app).expect("the copy for the new target");
-    let px = shown.layers[0].surface().unwrap().rgba(155, 105);
+    let px = shown.layers[0].surface().unwrap().rgba(78, 48);
     assert!(px[0] < 0.5, "red takes the copy's red: {px:?}");
     assert!(px[1] > 0.5 && px[2] > 0.5, "green and blue keep the white below: {px:?}");
 }
@@ -160,53 +170,42 @@ fn blue_shown(doc: &Document, x: i32, y: i32) -> bool {
     px[3] > 0.5 && px[0] < 0.5
 }
 
-/// Drags the selection from (50, 50) to (150, 100) on a layer whose mask reveals only `revealed`, and whether the
-/// landing place shows blue while dragging and after release (#13066): the drag shows what release leaves.
-fn drag_under_mask(revealed: [i32; 4], sample_all: bool) -> (bool, bool) {
+/// Under a layer mask the drag shows at the landing place what release leaves there (#13066), with Sample All Layers
+/// off and on.
+#[test]
+fn a_drag_under_a_layer_mask_shows_what_release_leaves() {
     let mut app = app(Tool::ContentAwareMove);
-    app.ui.tool_options.sample_all.content_aware_move = sample_all;
-    let [x, y, width, height] = revealed;
-    app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
-    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
-    app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
-    // Making the mask targets it; edit the layer's pixels instead, as a click on the layer thumbnail does.
-    app.ui.mask_target = false;
-    app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
-    press(&mut app);
-    tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
-    let dragging = blue_shown(&shown, 155, 105);
-    tool_event(&mut app, ToolEvent::Up { x: 150.0, y: 100.0 }, egui::Modifiers::NONE);
-    (dragging, blue_shown(&doc(&app), 155, 105))
-}
-
-/// A layer mask that hides the landing place hides the copy there, as it hides the moved pixels once released.
-#[test]
-fn the_copy_is_hidden_where_the_layer_mask_hides_the_landing_place() {
-    for sample_all in [false, true] {
-        let (dragging, released) = drag_under_mask([40, 40, 40, 40], sample_all);
-        assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
-        assert!(!released, "the mask hides the landing place (sample all layers: {sample_all})");
-    }
-}
-
-/// A mask that reveals both the source and the landing place: the copy shows there, in the drag and after release.
-#[test]
-fn the_copy_shows_where_the_layer_mask_reveals_the_source_and_the_landing_place() {
-    for sample_all in [false, true] {
-        let (dragging, released) = drag_under_mask([40, 40, 140, 90], sample_all);
-        assert!(released, "release shows the moved pixels (sample all layers: {sample_all})");
-        assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
-    }
-}
-
-/// A mask that hides the source and reveals the landing place: the layer's moved pixels show there, in the drag and
-/// after. Sampling all layers takes the source as it shows, hidden, so nothing shows there either way.
-#[test]
-fn the_copy_of_pixels_the_layer_mask_hides_shows_where_the_mask_reveals() {
-    for sample_all in [false, true] {
-        let (dragging, released) = drag_under_mask([140, 90, 40, 40], sample_all);
-        assert_eq!(released, !sample_all, "release shows the moved pixels only when it samples the layer (sample all layers: {sample_all})");
-        assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
+    let steps = app.session.active().unwrap().history.past_len();
+    // The rectangle the mask reveals, and whether the moved dot shows with Sample All Layers off and on. Sampling all
+    // layers takes the source as it shows, so a hidden one moves nothing visible.
+    for (case, [x, y, width, height], shows) in [
+        ("only the source is revealed", [10, 10, 16, 16], [false, false]),
+        ("the source and the landing place are revealed", [10, 10, 80, 50], [true, true]),
+        ("only the landing place is revealed", [70, 40, 16, 16], [true, false]),
+    ] {
+        app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
+        app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+        app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+        // Making the mask targets it; edit the layer's pixels instead, as a click on the layer thumbnail does.
+        app.ui.mask_target = false;
+        app.run("select.rect", json!({"x": 10, "y": 10, "width": 16, "height": 16})).unwrap();
+        for (sample_all, shows) in [false, true].into_iter().zip(shows) {
+            app.ui.tool_options.sample_all.content_aware_move = sample_all;
+            press(&mut app);
+            tool_event(&mut app, ToolEvent::Move { x: 76.0, y: 46.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
+            assert_eq!(blue_shown(&shown, 78, 48), shows, "dragging: {case}, sample all layers: {sample_all}");
+            let before = app.session.active().unwrap().history.past_len();
+            let journaled = app.session.journal.len();
+            tool_event(&mut app, ToolEvent::Up { x: 76.0, y: 46.0 }, egui::Modifiers::NONE);
+            assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "release records one step");
+            assert_eq!(app.session.journal.len(), journaled + 1);
+            assert_eq!(app.session.journal.last().unwrap().0, "paint.contentAwareMove");
+            assert_eq!(blue_shown(&doc(&app), 78, 48), shows, "released: {case}, sample all layers: {sample_all}");
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        while app.session.active().unwrap().history.past_len() > steps {
+            app.run("edit.undo", json!({})).unwrap();
+        }
     }
 }

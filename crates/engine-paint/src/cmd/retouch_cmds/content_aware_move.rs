@@ -1058,13 +1058,15 @@ pub(super) fn content_aware_move(s: &mut Session, p: &Value) -> Result<Value> {
 /// Largest area (the selection's bounding box, or where it lands if that is larger, in pixels) a
 /// preview solves at full resolution. A larger one is solved on a copy scaled down to about this
 /// size ([`ContentAwarePreview::is_coarse`]).
-const PREVIEW_MAX_PIXELS: u64 = 256 * 256;
+pub const PREVIEW_MAX_PIXELS: u64 = 256 * 256;
 /// Sampling margin of a preview: a fraction of the command's, so a preview is a small solve.
 const PREVIEW_MARGIN: i32 = 48;
 
 /// A live preview of `paint.contentAwareMove` that can run on any thread: the document as of
 /// [`preview`], with the move's params. Cheaper than the command: a small sampling margin, and a
-/// selection larger than [`PREVIEW_MAX_PIXELS`] is solved scaled down and enlarged back (coarse).
+/// move whose area (the selection's bounds or the landing bounds, the larger) is over the pixel budget
+/// ([`PREVIEW_MAX_PIXELS`] unless [`preview_with_pixel_budget`] gives another) is solved scaled down
+/// and enlarged back (coarse).
 /// The result is close to, not the same as, what the command makes; [`Self::refine`] gives the
 /// command's own result for a coarse one.
 pub struct ContentAwarePreview {
@@ -1131,8 +1133,8 @@ pub fn preview(s: &Session, p: &Value) -> Result<ContentAwarePreview> {
     preview_with_pixel_budget(s, p, PREVIEW_MAX_PIXELS)
 }
 
-/// Prepare a preview with a bound on the number of pixels solved at full resolution.
-pub(crate) fn preview_with_pixel_budget(s: &Session, p: &Value, max_pixels: u64) -> Result<ContentAwarePreview> {
+/// [`preview`] with another bound than [`PREVIEW_MAX_PIXELS`] on the area solved at full resolution (0 counts as 1).
+pub fn preview_with_pixel_budget(s: &Session, p: &Value, max_pixels: u64) -> Result<ContentAwarePreview> {
     let captured = crate::channel_cmds::inject_target(s, CMD, p.clone());
     let p = &captured;
     let plan = plan_unchecked(s, p, PREVIEW_MARGIN)?;
