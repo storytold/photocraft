@@ -129,3 +129,19 @@ fn saved_and_legacy_layouts_load_unchanged() {
     assert!(is_shown(&migrated, "layerComps"), "legacy history group keeps Layer Comps open");
     assert_eq!(legacy_view(&migrated)["panels"]["history"], json!(true));
 }
+
+#[test]
+fn legacy_collapse_minimizes_every_dock_group_of_the_legacy_group() {
+    let mut app = app();
+    let dock = json!({"collapsed": ["history"]});
+    let actions = crate::panel_docking::legacy_actions(&app, None, None, Some(&dock)).unwrap();
+    crate::panel_docking::apply(&mut app, actions).unwrap();
+    let minimized = |panel: &str| {
+        let layout = app.ui.docking.layout();
+        let place = layout.place(&panel.to_owned()).expect("panel is docked");
+        layout.group(&place).expect("panel is in a dock group").minimized
+    };
+    assert!(minimized("history"), "History group is minimized");
+    assert!(minimized("layerComps"), "Layer Comps group is minimized with it");
+    assert!(!minimized("navigator"), "other groups stay as they were");
+}

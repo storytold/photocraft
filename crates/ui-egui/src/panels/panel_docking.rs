@@ -1986,11 +1986,30 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
         if let Some(unknown) = collapsed.iter().find(|name| !LEGACY_GROUPS.iter().any(|(key, _)| key == *name)) {
             return Err(format!("`dock.collapsed` names no panel group: `{unknown}`"));
         }
-        for (key, first) in &shown {
-            let Some(first) = first else { continue };
+        // A legacy group's panels may sit in several dock groups (History and Layer Comps are separate ones), so each
+        // distinct dock group of the legacy group's remaining panels gets the setting.
+        for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(&shown) {
+            if first.is_none() {
+                continue;
+            }
             let minimize = collapsed.contains(key);
-            if minimize != minimized(layout, first) || !layout.contains(first) {
-                actions.push(Action::set_minimized(first.clone(), minimize));
+            let mut seen = Vec::new();
+            for panel in members.iter().map(|panel| (*panel).to_owned()) {
+                let opened = actions.contains(&Action::open(panel.clone(), None));
+                if !(layout.contains(&panel) || opened) || actions.contains(&Action::close(panel.clone())) {
+                    continue;
+                }
+                if layout.contains(&panel) {
+                    let place = layout.place(&panel);
+                    if seen.contains(&place) {
+                        continue;
+                    }
+                    seen.push(place);
+                    if minimize == minimized(layout, &panel) {
+                        continue;
+                    }
+                }
+                actions.push(Action::set_minimized(panel, minimize));
             }
         }
     }
