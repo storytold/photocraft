@@ -213,7 +213,11 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
     }
     let mut chosen_groups: Vec<&Group> = Vec::new();
     for want in &sel.groups {
-        let g = all_groups.iter().find(|g| g.prefix == *want).ok_or_else(|| IoError::Unsupported(format!("no channel group named {want}")))?;
+        let matches = || all_groups.iter().filter(|g| g.prefix == *want);
+        let g = matches()
+            .find(|g| info.get(g.part).is_some_and(|p| view_passes(&p.view)))
+            .or_else(|| matches().next())
+            .ok_or_else(|| IoError::Unsupported(format!("no channel group named {want}")))?;
         let part_view = info.get(g.part).and_then(|p| p.view.clone());
         if !view_passes(&part_view) {
             return Err(IoError::Unsupported(format!("the group {} is of the {:?} view, the filter is {}", want, part_view, sel.view)));
@@ -254,7 +258,12 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
     }
 
     if sel.precomp {
-        let layer = precomp_layer(bytes, &all_groups, &opts, &mut max, &mut warnings)?;
+        let mut selected = all_groups;
+        let omitted = select_precomp_view(&mut selected, &sel.view, |part| info.get(part).and_then(|p| p.view.as_deref()));
+        if omitted > 0 && sel.view.eq_ignore_ascii_case("both") {
+            warnings.push(format!("beauty precomp uses one stereo view; {omitted} channel groups from other views were left out"));
+        }
+        let layer = precomp_layer(bytes, &selected, &opts, &mut max, &mut warnings)?;
         layers.push(layer);
     }
 
@@ -271,6 +280,57 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
 }
 
+/// One beauty layer represents one view. Keep untagged channels shared between views.
+/// For both views, prefer a view with all required AOVs.
+fn select_precomp_view<'a>(groups: &mut Vec<Group>, requested: &str, view: impl Fn(usize) -> Option<&'a str>) -> usize {
+    let chosen = if requested.eq_ignore_ascii_case("both") {
+        let mut views = std::collections::HashMap::new();
+        let mut shared = 0u8;
+        for (i, group) in groups.iter().enumerate() {
+            let name = normalize(&group.prefix);
+            let bit = PRECOMP_REQUIRED.iter().position(|r| *r == name).map_or(0, |n| 1u8 << n);
+            if bit == 0 && !PRECOMP_OPTIONAL.contains(&name.as_str()) {
+                continue;
+            }
+            if let Some(v) = view(group.part) {
+                views.entry(v.to_ascii_lowercase()).or_insert((i, v, 0u8)).2 |= bit;
+            } else {
+                shared |= bit;
+            }
+        }
+        let all = (1u8 << PRECOMP_REQUIRED.len()) - 1;
+        views.into_values().min_by_key(|(i, _, mask)| ((*mask | shared) != all, *mask == 0, *i)).map(|(_, v, _)| v)
+    } else {
+        Some(requested)
+    };
+    let count = groups.len();
+    if let Some(chosen) = chosen {
+        groups.retain(|g| view(g.part).is_none_or(|v| v.eq_ignore_ascii_case(chosen)));
+    }
+    count - groups.len()
+}
+
+/// The groups a beauty precomp sums: the first group of each AOV in the light-path set, and how
+/// many later groups named the same AOV (`Direct_Diffuse` and `directDiffuse`). Every group
+/// costs a decode of its whole part, so an AOV is read once however many aliases a file lists.
+fn precomp_groups(all_groups: &[Group]) -> (Vec<&Group>, usize) {
+    let mut seen = std::collections::HashSet::new();
+    let mut aliases = 0;
+    let mut used = Vec::new();
+    for group in all_groups {
+        let n = normalize(&group.prefix);
+        if !PRECOMP_REQUIRED.contains(&n.as_str()) && !PRECOMP_OPTIONAL.contains(&n.as_str()) {
+            continue;
+        }
+        if seen.insert(n) {
+            used.push(group);
+        } else {
+            aliases += 1;
+        }
+    }
+    (used, aliases)
+}
+
 /// The additive beauty from the file's AOV groups: premultiplied RGB summed over the
 /// light-path set, alpha the maximum coverage, straightened back. Fails naming the missing
 /// AOVs when the required set is incomplete; AOVs beyond the set are ignored.
@@ -283,11 +343,11 @@ fn precomp_layer(bytes: &[u8], all_groups: &[Group], opts: &DecodeOptions, max: 
     let mut sum_rgb: Vec<f32> = Vec::new();
     let mut alpha: Vec<f32> = Vec::new();
     let mut size = (0u32, 0u32);
-    for group in all_groups {
-        let n = normalize(&group.prefix);
-        if !PRECOMP_REQUIRED.contains(&n.as_str()) && !PRECOMP_OPTIONAL.contains(&n.as_str()) {
-            continue;
-        }
+    let (used, aliases) = precomp_groups(all_groups);
+    if aliases > 0 {
+        warnings.push(format!("{aliases} channel groups name an AOV that is already in the beauty precomp; only the first of each was used"));
+    }
+    for group in used {
         let mut names = group.channels.clone();
         names.extend(group.alpha.clone());
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -331,4 +391,45 @@ fn precomp_layer(bytes: &[u8], all_groups: &[Group], opts: &DecodeOptions, max: 
     let surface = layer_surface(&img, max)?;
     warnings.push("beauty (precomp) is the additive sum of the file's AOVs; alpha is the maximum coverage".to_string());
     Ok(Layer::new("beauty (precomp)", LayerContent::Raster(surface)))
+}
+
+#[cfg(test)]
+mod precomp_tests {
+    use super::*;
+
+    fn group(prefix: &str) -> Group {
+        Group { prefix: prefix.into(), part: 0, channels: vec![format!("{prefix}.R"), format!("{prefix}.G"), format!("{prefix}.B")], alpha: None }
+    }
+
+    #[test]
+    fn stereo_selection_precedes_alias_detection() {
+        let left = group("emission");
+        let right = Group { part: 1, ..left.clone() };
+        for (requested, expected) in [("right", 1), ("LEFT", 0), ("both", 0)] {
+            let mut groups = vec![left.clone(), right.clone(), right.clone()];
+            let omitted = select_precomp_view(&mut groups, requested, |i| Some(["left", "right"][i]));
+            let (used, aliases) = precomp_groups(&groups);
+            assert_eq!(used[0].part, expected);
+            assert_eq!(aliases, expected);
+            assert_eq!(omitted, 2 - expected);
+        }
+    }
+
+    #[test]
+    fn both_uses_the_first_complete_view_with_shared_channels() {
+        let mut groups = vec![group("emission")];
+        groups.extend(PRECOMP_REQUIRED.into_iter().map(|name| Group { part: if name == "emission" { 2 } else { 1 }, ..group(name) }));
+        assert_eq!(select_precomp_view(&mut groups, "both", |i| [Some("left"), Some("right"), None][i]), 1);
+        assert_eq!(groups.len(), PRECOMP_REQUIRED.len());
+        assert!(groups.iter().all(|g| g.part != 0));
+    }
+
+    #[test]
+    fn an_aov_named_twice_is_read_once() {
+        let groups: Vec<Group> = ["Direct_Diffuse", "directDiffuse", "DIRECT-DIFFUSE", "emission", "beauty", "sss"].into_iter().map(group).collect();
+        let (used, aliases) = precomp_groups(&groups);
+        let names: Vec<&str> = used.iter().map(|g| g.prefix.as_str()).collect();
+        assert_eq!(names, ["Direct_Diffuse", "emission", "sss"], "the first alias wins; groups outside the set are not read");
+        assert_eq!(aliases, 2);
+    }
 }
