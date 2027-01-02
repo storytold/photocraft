@@ -51,7 +51,7 @@ const RING: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1
 /// softens edges and flattens fine noise ([`anisotropic`]).
 pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed: u32) -> Vec<f32> {
     if mode == DiffuseMode::Anisotropic {
-        return anisotropic(src, out, ctx);
+        return anisotropic(src, out, ctx, None);
     }
     let n = src.ch;
     let mut res = src.crop(out);
@@ -99,9 +99,14 @@ const WIDE: [f32; 13] = [1.0, 12.0, 66.0, 220.0, 495.0, 792.0, 924.0, 792.0, 495
 /// channel is noisy, the blur widens to [`ANISOTROPIC_REACH`] px: noisy means that more than 10
 /// of the 25 pixels around are a strict extreme (higher or lower than both neighbours) across or
 /// along, and with 18 or more the wide blur is used alone. Edges, ramps, lines and lone pixels
-/// have few such extremes and only get the narrow blur. The edge pixels of `src` repeat outward.
+/// have few such extremes and only get the narrow blur. The edge pixels of `src` repeat outward
+/// for the noise count and the wide blur. `extent` is the image the filter runs on: a pixel on its
+/// border is not narrow-blurred across the border (the ramp goes on in a straight line there, so
+/// the pixel keeps its value), which keeps a ramp of any slope unchanged at the border. Without an
+/// `extent` the border is not known and the repeated edge pixel is blurred like any other.
 /// The colour stored in transparent pixels mixes in like any other.
-fn anisotropic(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+pub(crate) fn anisotropic(src: &Image, out: Rect, ctx: &Ctx, extent: Option<Rect>) -> Vec<f32> {
+    let extent = extent.filter(|e| !e.is_empty());
     let n = src.ch;
     let mut res = src.crop(out);
     let (Ok(w), Ok(h)) = (usize::try_from(out.width()), usize::try_from(out.height())) else { return res };
@@ -149,17 +154,23 @@ fn anisotropic(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
                 any_wide |= t > 0.0;
             }
         }
-        // Narrow blur: v + (mean of the two neighbours - v) / 2 keeps flat areas exact.
-        let soft = |a: f32, v: f32, b: f32| v + 0.5 * (0.5 * (a + b) - v);
+        // Narrow blur: v + (mean of the two neighbours - v) / 2 keeps flat areas exact. On the
+        // border of `extent` the missing neighbour continues the ramp (2v - the inner one), which
+        // leaves v as it is.
+        let soft = |a: f32, v: f32, b: f32, border: bool| if border { v } else { v + 0.5 * (0.5 * (a + b) - v) };
+        let on_x_border = |gx: i32| extent.is_some_and(|e| gx <= e.x0 || gx >= e.x1 - 1);
+        let on_y_border = |gy: i32| extent.is_some_and(|e| gy <= e.y0 || gy >= e.y1 - 1);
         for y in r - 1..r + h + 1 {
             for x in r..r + w {
-                tmp[at(x, y)] = soft(plane[at(x - 1, y)], plane[at(x, y)], plane[at(x + 1, y)]);
+                let border = on_x_border(out.x0 + (x - r) as i32);
+                tmp[at(x, y)] = soft(plane[at(x - 1, y)], plane[at(x, y)], plane[at(x + 1, y)], border);
             }
         }
         for y in 0..h {
+            let border = on_y_border(out.y0 + y as i32);
             for x in 0..w {
                 let (px, py) = (x + r, y + r);
-                res[(y * w + x) * n + c] = soft(tmp[at(px, py - 1)], tmp[at(px, py)], tmp[at(px, py + 1)]);
+                res[(y * w + x) * n + c] = soft(tmp[at(px, py - 1)], tmp[at(px, py)], tmp[at(px, py + 1)], border);
             }
         }
         if !any_wide {

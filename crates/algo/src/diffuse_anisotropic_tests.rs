@@ -94,6 +94,24 @@ fn ramps_and_flat_areas_do_not_change_also_at_the_border() {
     }
 }
 
+/// A steep ramp (4 levels per pixel) keeps its values in the first and last column or row too,
+/// whole or split into tiles.
+#[test]
+fn a_steep_ramp_keeps_its_border_pixels() {
+    let wide = grey(64, 12, |x, _| (4 * x) as u8);
+    let tall = grey(12, 64, |_, y| (4 * y) as u8);
+    for s in [&wide, &tall] {
+        let area = s.content_bounds();
+        let tiled = |tile| apply_tiled(s, &aniso(5), area, area, None, tile, Some(area));
+        for out in [run(s, &aniso(5)), tiled(5), tiled(16)] {
+            for (x, y) in pixels(area) {
+                assert_eq!(at(&out, x, y), at(s, x, y), "{x},{y}");
+            }
+        }
+    }
+    assert_eq!(at(&run(&wide, &aniso(5)), 63, 3)[0], 252);
+}
+
 #[test]
 fn flat_areas_do_not_change_in_any_depth() {
     for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
