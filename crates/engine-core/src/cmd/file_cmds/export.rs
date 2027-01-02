@@ -124,15 +124,15 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
     let prefix_part = if prefix.is_empty() { String::new() } else { part(&prefix) };
     let extension = if format == "tiff" { "tif" } else { format.as_str() };
     let file_name = |l: &Layer, number: &str| format!("{prefix_part}_{number}_{}.{extension}", part(&l.name));
-    // Every name is known before anything is encoded: one that no file system takes (each group level adds
-    // 6 bytes, so about 41 nested groups pass 255) fails the export before the first file is written.
+    // Check the complete name, including group numbers and extension, before writing any file.
+    // NTFS counts UTF-16 code units. Measuring UTF-8 bytes rejects valid Arabic names (#4174).
     for PlannedLayer { l, number, .. } in &planned {
         let name = file_name(l, number);
-        if name.len() > MAX_FILE_NAME_BYTES {
+        let (length, unit) = if cfg!(windows) { (name.encode_utf16().count(), "UTF-16 code units") } else { (name.len(), "bytes") };
+        if length > MAX_FILE_NAME_UNITS {
             return Err(EngineError::Other(format!(
-                "Layers to Files: the file name for layer \"{}\" is {} bytes, more than the {MAX_FILE_NAME_BYTES} a file name can hold; shorten the layer or prefix name or nest it in fewer groups",
-                l.name,
-                name.len()
+                "Layers to Files: the file name for layer \"{}\" is {length} {unit}, more than the {MAX_FILE_NAME_UNITS} a file name can hold. Shorten the layer or prefix name or nest it in fewer groups",
+                l.name
             )));
         }
     }
@@ -201,8 +201,8 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
 /// How deep [`plan_layer_exports`] follows groups before refusing the document.
 const MAX_GROUP_DEPTH: usize = 128;
 
-/// The longest file name, in bytes, that common file systems (ext4, APFS, NTFS) take.
-const MAX_FILE_NAME_BYTES: usize = 255;
+/// Limit for one path component in UTF-16 code units on Windows, UTF-8 bytes elsewhere.
+const MAX_FILE_NAME_UNITS: usize = 255;
 
 /// One layer Layers to Files writes: the layer, its groups (outermost first) and its number
 /// (`0000s_0001` for the second art layer of the first group).
