@@ -248,9 +248,12 @@ impl TranslateSteps {
 
     /// How much of the shift is done, `0.0..=1.0`.
     pub fn progress(&self) -> f32 {
-        let todo = self.scan.len() + self.targets.as_ref().map_or(0, ExactSizeIterator::len);
-        let total = self.sources + self.total_targets;
-        if total == 0 { 0.0 } else { (1.0 - todo as f32 / total as f32).clamp(0.0, 1.0) }
+        // Each unscanned source can add at most four targets. This upper bound only
+        // shrinks as the scan proceeds and is exact by the time building starts.
+        let remaining = self.scan.len();
+        let targets = if self.targets.is_some() { self.total_targets } else { self.found.len() + 4 * remaining };
+        let total = self.sources + targets;
+        if total == 0 { 0.0 } else { (self.sources - remaining + self.built) as f32 / total as f32 }
     }
 
     /// Does at least one unit of work, then goes on while `more()` returns true; `Some` with the
