@@ -146,6 +146,9 @@ impl FilterCatalog for PcCatalog {
 pub(crate) struct PcGallerySource {
     src: Arc<Surface>,
     canvas: Rect,
+    /// The document's selection when OK hands it to the filter (a pixel layer, mask or channel), else `None`: a Smart
+    /// Object's filter gets no selection, the command applies it as a mask.
+    selection: Option<Arc<Surface>>,
     target: Value,
     foreground: [f32; 4],
     background: [f32; 4],
@@ -157,12 +160,20 @@ pub(crate) struct PcGallerySource {
     preview: SharedPicture,
 }
 
+/// What the preview runs against besides the source: the canvas, and the selection OK applies with the filter.
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    canvas: Rect,
+    selection: Option<&'a Surface>,
+}
+
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    fn new(src: Surface, canvas: Rect, selection: Option<Surface>, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
             canvas,
+            selection: selection.map(Arc::new),
             target,
             foreground: colours[0],
             background: colours[1],
@@ -184,12 +195,17 @@ impl PcGallerySource {
         });
         crate::distort_ui::with_filter_target(p, &self.target)
     }
+
+    #[cfg(test)]
+    fn frame(&self) -> Frame<'_> {
+        Frame { canvas: self.canvas, selection: self.selection.as_deref() }
+    }
 }
 
 /// Renders `vis` at 1/`k` into `picture` and returns the time it took; the render job's body.
-fn paint_preview(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, picture: &SharedPicture, ctl: &Interrupt) -> Result<Duration, String> {
+fn paint_preview(src: &Surface, frame: Frame, params: &Value, vis: Rect, k: u32, picture: &SharedPicture, ctl: &Interrupt) -> Result<Duration, String> {
     let t0 = crate::gpu_canvas::now_ms();
-    let out = preview_pixels(src, canvas, params, vis, k, ctl).ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
+    let out = preview_pixels(src, frame, params, vis, k, ctl).ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
     picture.replace(image(&out, reduced(vis.width(), k), reduced(vis.height(), k)), k, [vis.x0, vis.y0]);
     Ok(Duration::from_secs_f64(((crate::gpu_canvas::now_ms() - t0) / 1000.0).max(0.0)))
 }
@@ -216,12 +232,13 @@ impl FilterGallerySource for PcGallerySource {
         }
         let k = preview_factor(zoom);
         let params = self.command_params(effects);
-        let (src, canvas, picture) = (self.src.clone(), self.canvas, self.preview.clone());
+        let (src, canvas, selection, picture) = (self.src.clone(), self.canvas, self.selection.clone(), self.preview.clone());
         Job::new(move |progress, cancel| {
             let cancelled = || cancel.is_cancelled();
             let report = |fraction: f32| progress.report(fraction);
             let ctl = Interrupt::new(&cancelled, &report);
-            paint_preview(&src, canvas, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
+            let frame = Frame { canvas, selection: selection.as_deref() };
+            paint_preview(&src, frame, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
         })
     }
 
@@ -370,10 +387,12 @@ fn render(src: &Surface, params: &Value) -> Surface {
 }
 
 /// The preview of `vis` at 1/`k` (#2502): the stack runs at full resolution exactly as OK runs it
-/// (same bounds, same canvas-edge handling, textures and noise seeded by document position), so
+/// (same bounds, same selection, same canvas-edge handling, textures and noise seeded by document position), so
 /// the pixels equal the same crop of the applied result; then `k`×`k` blocks are averaged.
+/// With a selection the effects are framed and clipped by its bounds and mixed by its coverage, as the command does.
 /// `None` when cancelled.
-fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
+fn preview_pixels(src: &Surface, frame: Frame, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
+    let Frame { canvas, selection } = frame;
     let effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
     let fp = FilterParams::FilterGallery { effects };
     let mut content = src.content_bounds();
@@ -381,8 +400,11 @@ fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32
     if photocraft_engine::channel_cmds::gray_target(params).is_some() {
         content = content.union(&canvas);
     }
-    let area = photocraft_algo::output_area(&fp, content, canvas, None).intersect(&vis);
-    let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, canvas, None, canvas.union(&content), ctl)? };
+    // The command frames the effects by the selection's bounds, else by the canvas.
+    let sel_bounds = selection.map(Surface::content_bounds);
+    let bounds = sel_bounds.filter(|b| !b.is_empty()).unwrap_or(canvas);
+    let area = photocraft_algo::output_area(&fp, content, bounds, sel_bounds).intersect(&vis);
+    let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, bounds, selection, canvas.union(&content), ctl)? };
     if let Some(colors) = photocraft_engine::color_channels::explicit(params, src.format().mode.color_channels()).ok()? {
         photocraft_engine::color_channels::restrict_region(src, &mut full, colors, area).ok()?;
     }
@@ -560,13 +582,18 @@ fn open_on(
     let canvas = st.doc.bounds();
     let document = st.doc.id;
     let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
+    // OK gives the filter the selection on a pixel layer, mask or channel; a Smart Object's filter (new or edited)
+    // gets none, its command applies the selection as a mask.
+    let on_pixels = st.doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+    let gray = photocraft_engine::channel_cmds::gray_target(&json!({ "target": target })).is_some();
+    let selection = if smart_filter.is_none() && (on_pixels || gray) { st.doc.selection.clone() } else { None };
     let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);
     if !effects.is_empty() {
         session.effects = effects;
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let source = Arc::new(PcGallerySource::new(src, canvas, selection, target, colours, thumb_revision));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();

@@ -46,7 +46,18 @@ impl Win {
         let fy = (y - 0.5 - self.r.y0 as f32).clamp(0.0, (self.h - 1) as f32);
         let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
-        let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
+        self.bilinear([x0, x1], [y0, y1], fx - x0 as f32, fy - y0 as f32)
+    }
+    /// Nearest-pixel sample displaced from integer pixel `(x, y)` by `(dx, dy)`. Round the shift
+    /// before adding it so large document coordinates keep their low bits (#28724), and clamp to
+    /// the hard selection rectangle where it overlaps the window (#28744).
+    fn sample_shifted(&self, x: i32, y: i32, dx: f32, dy: f32, clip: Option<Rect>) -> Px {
+        let r = clip.map(|c| c.intersect(&self.r)).filter(|c| !c.is_empty()).unwrap_or(self.r);
+        let xx = (x.saturating_add(dx.round() as i32).clamp(r.x0, r.x1 - 1) - self.r.x0) as usize;
+        let yy = (y.saturating_add(dy.round() as i32).clamp(r.y0, r.y1 - 1) - self.r.y0) as usize;
+        self.c[yy * self.w + xx]
+    }
+    fn bilinear(&self, [x0, x1]: [usize; 2], [y0, y1]: [usize; 2], ax: f32, ay: f32) -> Px {
         let g = |xx: usize, yy: usize| self.c[yy * self.w + xx];
         let top = mix(g(x0, y0), g(x1, y0), ax);
         let bot = mix(g(x0, y1), g(x1, y1), ax);
@@ -445,7 +456,7 @@ fn texture(kind: &str, x: f32, y: f32, s: f32) -> f32 {
 /// Basket weave of threads `p` px wide with `noise` irregularity.
 fn weave(x: f32, y: f32, p: f32, noise: f32) -> f32 {
     let (cx, cy) = ((x / p).floor() as i32, (y / p).floor() as i32);
-    let over_h = (cx + cy).rem_euclid(2) == 0;
+    let over_h = (cx ^ cy) & 1 == 0;
     let (u, v) = (x.rem_euclid(p) / p, y.rem_euclid(p) / p);
     // A thread is a rounded ridge across its cell.
     let ridge = if over_h { (v * PI).sin() } else { (u * PI).sin() };
@@ -1037,6 +1048,12 @@ fn changes_nothing(e: &GalleryEffect) -> bool {
 
 /// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]).
 pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    run_in(effects, src, out, ctx, None)
+}
+
+/// Runs a stack of effects over `out`. For a fully selected rectangle `sel`, Glass and Ocean
+/// Ripple sample within it and Glass starts its texture at its top-left corner.
+pub(crate) fn run_in(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, sel: Option<Rect>) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
@@ -1052,7 +1069,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     let hidden = hidden_mask(src, r, ctx);
     let cover = glow_cover(&effects, src, r, ctx);
     for e in &effects {
-        apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), sel);
     }
     finish(&win, src, out, ctx)
 }
@@ -1074,11 +1091,12 @@ pub(crate) struct Prepared {
     whole: Option<Vec<Px>>,
     rest: Vec<GalleryEffect>,
     dark_points: Vec<Option<(f32, f32)>>,
+    sel: Option<Rect>,
 }
 
 impl Prepared {
     /// `None` for a stack with no global effect (it runs tile by tile as usual).
-    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx) -> Option<Prepared> {
+    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx, sel: Option<Rect>) -> Option<Prepared> {
         // Held to the declared ranges once here (see `run`), so prepared values and tiles agree.
         let effects: Vec<GalleryEffect> = effects.iter().map(GalleryEffect::clamped).collect();
         let last_global = effects.iter().rposition(|e| matches!(e.filter, F::Cutout | F::DarkStrokes))?;
@@ -1108,14 +1126,14 @@ impl Prepared {
                     // The last one stretches the kept plane too, so the tiles start after it.
                     dark_strokes_stretch(&mut win.c, pts);
                 }
-                _ => apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref()),
+                _ => apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), sel),
             }
         }
         if effects.get(last_global).is_some_and(|e| e.filter == F::DarkStrokes) {
             // No global effect follows, so the tiles need no tone points.
             let rest = effects.get(last_global + 1..).unwrap_or_default().to_vec();
             let dark_points = vec![None; rest.len()];
-            return Some(Prepared { traced: None, whole: Some(win.c), rest, dark_points });
+            return Some(Prepared { traced: None, whole: Some(win.c), rest, dark_points, sel });
         }
         let start = last_cutout.map_or(0, |c| c + 1);
         Some(Prepared {
@@ -1123,6 +1141,7 @@ impl Prepared {
             whole: None,
             rest: effects.get(start..).unwrap_or_default().to_vec(),
             dark_points: all_dark_points.get(start..).unwrap_or_default().to_vec(),
+            sel,
         })
     }
 
@@ -1156,7 +1175,7 @@ impl Prepared {
             if e.filter == F::DarkStrokes {
                 apply_dark_strokes(e, &mut win, &hidden, *pts);
             } else {
-                apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+                apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), self.sel);
             }
         }
         finish(&win, src, out, ctx)
@@ -1193,17 +1212,18 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
     cover.iter().any(|a| *a < 1.0).then_some(cover)
 }
 
-/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
-/// handles its own filters and reports whether the effect was one of them. Watercolor alone
+/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]).
+/// Glass and Ocean Ripple use `sel` when a hard rectangular selection is present. Each category handles
+/// its own filters and reports whether the effect was one of them. Watercolor alone
 /// needs `hidden` (fully transparent pixels), so it is applied here.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>, sel: Option<Rect>) {
     if e.filter == F::Watercolor {
         apply_watercolor(e, win, hidden);
         return;
     }
     let handled = apply_artistic(e, win, hidden, cover)
         || apply_brush_strokes(e, win, hidden)
-        || apply_distort(e, win, cover)
+        || apply_distort(e, win, cover, sel)
         || apply_sketch(e, win, hidden, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
@@ -2006,7 +2026,7 @@ pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>,
 /// How far Glass moves every pixel of `r` along x and y: the slope of its texture times a gain. The numbers for Frosted fit the
 /// measurements in #28680 (Distortion, Scaling) and #28688 (Smoothness). The other heights and slopes fit the shapes and shifts at
 /// the default settings in #28702. They still scale linearly with Distortion.
-fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
+fn glass_shifts(e: &GalleryEffect, r: Rect, origin: (i32, i32)) -> Vec<(f32, f32)> {
     let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
     let kind = e.choice("texture");
     let (step, blur) = glass_step_and_blur(e);
@@ -2031,7 +2051,7 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     // The grid goes `margin` pixels beyond `r` on every side, also where the coordinates of a document end.
     let margin = gs(blur) as usize + step;
     let (w, h) = (r.width() as usize + 2 * margin, r.height() as usize + 2 * margin);
-    let place = |start: i32, i: usize| (i64::from(start) - margin as i64 + i as i64) as f32;
+    let place = |start: i32, origin: i32, i: usize| (i64::from(start) - i64::from(origin) - margin as i64 + i as i64) as f32;
     let height = |x: f32, y: f32| {
         if kind == "canvas" {
             // Irregular threads in the two directions, separate from the
@@ -2042,7 +2062,7 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
             texture(kind, x, y, scale)
         }
     };
-    let raw: Vec<f32> = (0..w * h).map(|i| height(place(r.x0, i % w), place(r.y0, i / w))).collect();
+    let raw: Vec<f32> = (0..w * h).map(|i| height(place(r.x0, origin.0, i % w), place(r.y0, origin.1, i / w))).collect();
     let mut soft = raw.clone();
     if blur >= 0.3 {
         blur1(&mut soft, w, h, blur);
@@ -2060,12 +2080,9 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
 }
 
 /// Distort filters.
-fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> bool {
+fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>, sel: Option<Rect>) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
-    // Glass and Ocean Ripple move one source colour. Round the shift before adding it so
-    // large document coordinates keep their low bits even at zero displacement.
-    let displaced = |src: &Win, x: i32, y: i32, dx: f32, dy: f32| src.at(x.saturating_add(dx.round() as i32), y.saturating_add(dy.round() as i32));
     let bg = rgb(e.background);
     match e.filter {
         F::DiffuseGlow => {
@@ -2098,10 +2115,11 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             }
         }
         F::Glass => {
+            let origin = sel.map_or((0, 0), |s| (s.x0, s.y0));
             let src = Win { r: win.r, w, h, c: win.c.clone() };
-            for (i, (dx, dy)) in glass_shifts(e, win.r).into_iter().enumerate() {
+            for (i, (dx, dy)) in glass_shifts(e, win.r, origin).into_iter().enumerate() {
                 let (x, y) = win.xy(i);
-                win.c[i] = displaced(&src, x, y, dx, dy);
+                win.c[i] = src.sample_shifted(x, y, dx, dy, sel);
             }
         }
         F::OceanRipple => {
@@ -2120,7 +2138,7 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
                 let dx = shift(vnoise(fx, fy, 111));
                 let dy = shift(vnoise(fx, fy, 112));
-                win.c[i] = displaced(&src, x, y, dx, dy);
+                win.c[i] = src.sample_shifted(x, y, dx, dy, sel);
             }
         }
         _ => return false,

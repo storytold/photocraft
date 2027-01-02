@@ -76,6 +76,8 @@ mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
 mod filter_gallery_displacement_colors_tests;
 #[cfg(test)]
+mod filter_gallery_distort_selection_tests;
+#[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_glass_textures_tests;
@@ -1776,6 +1778,66 @@ fn gallery_working_samples(params: &FilterParams) -> usize {
     }
 }
 
+/// Finds the fully selected rectangle for Glass or Ocean Ripple, if any.
+/// The outer `None` stops the filter on cancellation or a failed mask read.
+fn gallery_selection_rect(params: &FilterParams, selection: Option<&Surface>, ctl: &photocraft_raster::Interrupt) -> Option<Option<Rect>> {
+    let (FilterParams::FilterGallery { effects }, Some(sel)) = (params, selection) else { return Some(None) };
+    if !effects.iter().any(|e| matches!(e.filter, GalleryFilter::Glass | GalleryFilter::OceanRipple)) || !sel.default_pixel().first().is_some_and(|&v| v <= 0.0)
+    {
+        return Some(None);
+    }
+    if let Some(rect) = sel.readable_solid_selection() {
+        return Some(Some(rect));
+    }
+    let rect = sel.content_bounds();
+    sel.scratch_health().ok()?;
+    if rect.is_empty() || rect.tile_count() > sel.tile_count() as u64 {
+        return Some(None);
+    }
+    // Older masks and masks built by other tools may lack the solid-fill proof.
+    // Keep the read bounded to one tile, even for sparse selections.
+    for tile in rect.tiles() {
+        if ctl.cancelled() {
+            return None;
+        }
+        let coverage = sel.try_read_region(rect.intersect(&tile.rect())).ok()?;
+        let full = coverage.chunks_exact(sel.channels()).all(|px| px[0] >= 1.0);
+        photocraft_raster::scratch::give(coverage);
+        if !full {
+            return Some(None);
+        }
+    }
+    Some(Some(rect))
+}
+
+fn valid_sharpen_request(params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>) -> bool {
+    let (FilterParams::UnsharpMask { amount, radius, threshold } | FilterParams::UnsharpMaskGaussian { amount, radius, threshold }) = *params else {
+        return true;
+    };
+    sharpen::exact::valid_params(amount, radius, threshold)
+        && sharpen::exact::valid_area(area)
+        && sharpen::exact::valid_area(bounds)
+        && extent.is_none_or(sharpen::exact::valid_area)
+}
+
+fn prepare_shape_blur(params: &FilterParams, ctl: &photocraft_raster::Interrupt) -> Option<Option<shape_blur::Prepared>> {
+    match params {
+        FilterParams::CustomShapeBlur { radius, kernel } => {
+            if ctl.cancelled() {
+                return None;
+            }
+            Some(Some(shape_blur::Prepared::custom(*radius, kernel.as_ref()?, ctl)?))
+        }
+        FilterParams::ShapeBlur { radius, shape } => {
+            if ctl.cancelled() {
+                return None;
+            }
+            Some(Some(shape_blur::Prepared::new(*radius, *shape)))
+        }
+        _ => Some(None),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Dispatch checked whole-domain filters or bounded native tiles, publishing a result only after successful processing
 /// and cancellation checks.
@@ -1801,12 +1863,7 @@ fn apply_tiled_with_impl(
         ctl.progress(1.0);
         return Some(surface.clone());
     }
-    if let FilterParams::UnsharpMask { amount, radius, threshold } | FilterParams::UnsharpMaskGaussian { amount, radius, threshold } = *params
-        && (!sharpen::exact::valid_params(amount, radius, threshold)
-            || !sharpen::exact::valid_area(area)
-            || !sharpen::exact::valid_area(bounds)
-            || extent.is_some_and(|e| !sharpen::exact::valid_area(e)))
-    {
+    if !valid_sharpen_request(params, area, bounds, extent) {
         return None;
     }
     if let Some(result) = checked_native_filter(surface, params, area, bounds, selection, extent, ctl) {
@@ -1890,32 +1947,18 @@ fn apply_tiled_with_impl(
             return None;
         }
     }
+    let sel_bounds = gallery_selection_rect(params, selection, ctl)?;
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx, sel_bounds),
         _ => None,
     };
     if ctl.cancelled() {
         return None;
     }
     // Shape rasterization depends only on params, not on a tile's pixels.
-    let shape = match params {
-        FilterParams::CustomShapeBlur { radius, kernel } => {
-            if ctl.cancelled() {
-                return None;
-            }
-            let prepared = shape_blur::Prepared::custom(*radius, kernel.as_ref()?, ctl)?;
-            Some(prepared)
-        }
-        FilterParams::ShapeBlur { radius, shape } => {
-            if ctl.cancelled() {
-                return None;
-            }
-            Some(shape_blur::Prepared::new(*radius, *shape))
-        }
-        _ => None,
-    };
+    let shape = prepare_shape_blur(params, ctl)?;
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
     let sharpen = match (params, extent) {
@@ -2042,6 +2085,7 @@ fn apply_tiled_with_impl(
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::Emboss { angle, height, amount } => Some(stylize::emboss(src, *t, &ctx, angle, height, amount, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run_in(effects, src, *t, &ctx, sel_bounds)),
                 FilterParams::ColorHalftone { max_radius, angles } => {
                     Some(pixelate::color_halftone(src, *t, &ctx, halftone_extent.unwrap_or(src.rect), max_radius, angles))
                 }
