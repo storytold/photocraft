@@ -188,6 +188,8 @@ fn command_dialogs_open_and_refuse() {
         app.run("type.create", json!({"x": 5, "y": 40, "text": "Warp", "size": 20})).unwrap();
     };
     let data_sets: Setup = |app| {
+        let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+        app.run("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
         app.run("image.variables.dataSets", json!({"dataSets": [{"name": "Set 1", "values": []}]})).unwrap();
     };
     let sets_open = if cfg!(target_arch = "wasm32") { Err("unavailable on the web") } else { Ok(()) };

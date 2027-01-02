@@ -5,7 +5,7 @@ use super::*;
 const IMPORT: &str = "file.import.variableDataSets";
 
 fn new_doc(s: &mut Session) {
-    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
 }
 
 fn define_variable(s: &mut Session) {

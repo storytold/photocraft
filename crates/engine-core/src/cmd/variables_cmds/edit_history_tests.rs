@@ -7,7 +7,7 @@ use crate::Session;
 /// A document with one layer, and its id.
 fn document() -> (Session, u64) {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
     let layer = s.active().unwrap().active_layer.unwrap().0;
     (s, layer)
 }
@@ -59,7 +59,8 @@ fn a_refused_data_set_leaves_the_variables_and_history_alone() {
 
 #[test]
 fn values_that_are_no_list_are_refused_and_keep_the_data_sets() {
-    let (mut s, _) = document();
+    let (mut s, layer) = document();
+    s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
     s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Kept"}]})).unwrap();
     let steps = s.active().unwrap().history.past_len();
     let sets = json!([{"name": "Set", "values": "invalid"}]);

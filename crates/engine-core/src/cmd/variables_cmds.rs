@@ -21,6 +21,20 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
+/// Image > Variables needs a layer other than the Background, even when the Background is active.
+fn can_define(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or_else(|| "no document".to_string())?.doc;
+    if !doc.layers.iter().any(|layer| !doc.is_background(layer.id)) {
+        return Err("no layer other than the Background".into());
+    }
+    Ok(())
+}
+
+fn can_edit_data_sets(s: &Session) -> std::result::Result<(), String> {
+    can_define(s)?;
+    has_variables(s)
+}
+
 fn has_data_sets(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or_else(|| "no document".to_string())?;
     if st.doc.variables.data_sets.is_empty() {
@@ -1321,9 +1335,6 @@ fn list(s: &mut Session) -> Result<Value> {
 }
 
 macro_rules! spec {
-    ($id:expr, $label:expr, $menu:expr, $params:expr, $run:expr) => {
-        CommandSpec { id: $id, label: $label, menu: $menu, shortcut: None, params: $params, enabled: has_doc, journal: true, run: $run }
-    };
     ($id:expr, $label:expr, $menu:expr, $params:expr, $enabled:expr, $run:expr) => {
         CommandSpec { id: $id, label: $label, menu: $menu, shortcut: None, params: $params, enabled: $enabled, journal: true, run: $run }
     };
@@ -1336,6 +1347,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define…",
             &["Image", "Variables"],
             "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step",
+            can_define,
             |s, p| define(s, p)
         ),
         spec!(
@@ -1343,6 +1355,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Data Sets…",
             &["Image", "Variables"],
             "{dataSets:[{name, values:[{variable, kind:visibility|text|pixels, value}]}], append?} → {defs,dataSets,active}: one history step",
+            can_edit_data_sets,
             |s, p| data_sets(s, p)
         ),
         spec!(
@@ -1403,6 +1416,9 @@ mod import_trim_tests;
 
 #[cfg(test)]
 mod import_enabled_tests;
+
+#[cfg(test)]
+mod menu_enabled_tests;
 
 #[cfg(test)]
 mod import_validation_tests;

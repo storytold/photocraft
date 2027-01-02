@@ -391,6 +391,7 @@ fn data_sets_and_footage_read_only_followed_files() {
     png(&d.join("blue.png"), |_| [0, 0, 255]);
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "#ff0000"})).unwrap();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     s.active_mut().unwrap().path = Some(d.join("doc.pcraft").to_string_lossy().into_owned());
     let layer = s.active().unwrap().active_layer.unwrap();
     s.execute("image.variables.define", json!({"defs": [{"name": "img", "layer": layer.0, "type": "pixelReplacement", "method": "conform"}]})).unwrap();

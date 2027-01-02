@@ -877,7 +877,11 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         _ => return None,
     };
-    let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc, page)).unwrap_or(VariablesState { page, ..Default::default() });
+    // Direct menu invocations must respect the same checks as the visible rows.
+    if let Some(reason) = app.session.disabled_reason(id) {
+        return Some(Err(reason));
+    }
+    let state = VariablesState::from_doc(&app.session.active()?.doc, page);
     let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app)));
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }

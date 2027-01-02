@@ -773,6 +773,7 @@ fn doc_export_data_sets_refuse_collisions_and_import_reads_the_root() {
     std::fs::create_dir_all(&root).unwrap();
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white", "name": "card"})).unwrap();
+    h.handle("engine.execute", json!({"command": "layer.new.layerFromBackground", "params": {}})).unwrap();
     let inspected = h.handle("doc.inspect", json!({})).unwrap();
     let layer = inspected["layers"][0]["id"].as_u64().expect("the layer id");
     h.handle("engine.execute", json!({"command": "image.variables.define", "params": {"defs": [{"name": "show", "layer": layer, "type": "visibility"}]}}))
@@ -820,6 +821,7 @@ fn indexed_place_replace_and_data_set_methods_keep_the_active_document() {
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white", "name": "first"})).unwrap();
     h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white", "name": "second"})).unwrap();
+    h.handle("engine.execute", json!({"command": "layer.new.layerFromBackground", "params": {}})).unwrap();
     let layer = h.handle("doc.inspect", json!({})).unwrap()["layers"][0]["id"].as_u64().expect("the layer id");
     h.handle("engine.execute", json!({"command": "image.variables.define", "params": {"defs": [{"name": "show", "layer": layer, "type": "visibility"}]}}))
         .unwrap();
