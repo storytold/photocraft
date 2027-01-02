@@ -582,20 +582,24 @@ fn type_edit_greys(app: &PhotocraftApp, id: &str) -> bool {
     app.ui.text_edit.is_some() && matches!(id, "type.updateAllTextLayers" | "type.replaceAllMissingFonts" | "type.resolveMissingFonts")
 }
 
-/// Whether Rename Layer's no-selection fallback applies: a top eligible layer exists.
+/// Whether Rename Layer's no-selection fallback applies: a top eligible layer exists and no
+/// background job holds the document, which the journaled rename would be refused for.
 fn rename_no_selection_enabled(app: &PhotocraftApp) -> bool {
-    rename_no_selection_target(app).is_some()
+    rename_no_selection_target(app).is_some() && app.session.job_conflict_reason("layer.renameLayer").is_none()
 }
 
 /// The top layer Rename Layer falls back to with no layer selected: the top root layer,
-/// unless it is a group, an artboard or the Background, which keep today's behaviour.
+/// unless it is a group, an artboard or the Background, which keep today's behaviour, or
+/// the Layers panel's filter does not list it (it has no row for a name field then).
 pub(crate) fn rename_no_selection_target(app: &PhotocraftApp) -> Option<photocraft_doc::LayerId> {
     let st = app.session.active()?;
     if !st.selected_layers().is_empty() {
         return None;
     }
     let top = st.doc.layers.last()?;
-    (!top.is_group() && top.artboard().is_none() && !st.doc.is_background(top.id)).then_some(top.id)
+    let eligible = !top.is_group() && top.artboard().is_none() && !st.doc.is_background(top.id);
+    let listed = crate::layer_filter_ui::listed_layers(app).is_none_or(|listed| listed.contains(&top.id));
+    (eligible && listed).then_some(top.id)
 }
 
 /// Image › Mode items that carry a checkmark.

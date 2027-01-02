@@ -207,3 +207,63 @@ fn a_home_rejection_with_no_selection_selects_nothing() {
     assert!(st.selected_layers().is_empty(), "the rejected fallback selects no layer");
     assert_eq!(app.layers_rename, None, "no editor opens");
 }
+
+#[test]
+fn an_open_editor_survives_the_bare_action_after_its_request_is_taken() {
+    let mut h = harness(session(false));
+    let bottom = h.state().session.active().unwrap().doc.layers.iter().find(|layer| layer.name == "Bottom").unwrap().id;
+    let ctx = h.ctx.clone();
+    let (request, _) = ControlRequest::new("ui.menu.invoke", json!({"id": RENAME, "params": {"layer": bottom.0}}));
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("expected an immediate reply") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(6);
+    assert_eq!(h.state().layers_rename, None, "the panel took the request");
+    assert!(field_holding(&h, "Bottom").is_some(), "the Bottom field is open");
+    h.event(egui::Event::Text("Typed".into()));
+    h.run_steps(2);
+    invoke_harness(&mut h);
+    assert!(field_holding(&h, "Typed").is_some(), "the open editor is not replaced");
+    assert!(h.state().session.active().unwrap().selected_layers().is_empty(), "nothing is selected");
+    press(&mut h, Key::Escape);
+}
+
+#[test]
+fn a_name_filter_that_hides_the_top_layer_selects_nothing() {
+    let mut app = make_app(json!({"width": 32, "height": 24, "background": "white"}));
+    new_layer(&mut app, "Bottom");
+    new_layer(&mut app, "Top");
+    deselect(&mut app);
+    let filter = crate::layer_filter_ui::patched(&Default::default(), &json!({"by": "name", "name": "Bottom"})).unwrap();
+    crate::layer_filter_ui::apply(&mut app, filter).unwrap();
+    assert!(!enabled(&app), "a top layer the filter hides keeps the entry greyed");
+    assert!(invoke_app_result(&mut app, json!({})).is_err(), "the bare route refuses");
+    assert!(app.session.active().unwrap().selected_layers().is_empty(), "no layer is selected");
+    assert_eq!(app.layers_rename, None, "no editor opens");
+}
+
+#[test]
+fn a_running_job_greys_the_no_selection_fallback() {
+    let mut app = make_app(json!({"width": 32, "height": 24, "background": "white"}));
+    new_layer(&mut app, "Bottom");
+    new_layer(&mut app, "Top");
+    deselect(&mut app);
+    assert!(enabled(&app));
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = open.clone();
+    let work = move |ctx: &photocraft_engine::jobs::JobCtx| {
+        while !gate.load(std::sync::atomic::Ordering::Relaxed) {
+            ctx.check()?;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(())
+    };
+    let started = app.session.start_job("test.hold", json!({}), "Radial Blur", true, work, |_, ()| Ok(json!({}))).unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
+    assert!(!enabled(&app), "a job on the document stops the rename");
+    assert!(invoke_app_result(&mut app, json!({})).is_err(), "the bare route refuses");
+    assert!(app.session.active().unwrap().selected_layers().is_empty(), "no layer is selected");
+    assert_eq!(app.layers_rename, None, "no editor opens");
+    open.store(true, std::sync::atomic::Ordering::Relaxed);
+    app.session.cancel_job(job);
+    app.session.join_cancelled_jobs();
+}

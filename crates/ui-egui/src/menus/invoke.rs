@@ -821,16 +821,19 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             {
                 return Ok(dialog_reply(dialog));
             }
-            let (no_selection, active_id) = app.session.active().ok_or_else(|| no_document("no document")).map(|st| (st.selected_layers().is_empty(), st.active_layer.map(|l| l.0)))?;
+            let (no_selection, active_id) =
+                app.session.active().ok_or_else(|| no_document("no document")).map(|st| (st.selected_layers().is_empty(), st.active_layer.map(|l| l.0)))?;
             // Bare no-selection fallback, identified without mutating (#30553): an editor
             // already open is left alone, but explicit and selected routes below still retarget it.
-            let fallback = if params.get("layer").is_none() && no_selection {
-                super::state::rename_no_selection_target(app)
-            } else {
-                None
-            };
-            if fallback.is_some() && app.layers_rename.is_some() {
+            let fallback = if params.get("layer").is_none() && no_selection { super::state::rename_no_selection_target(app) } else { None };
+            // A name field stays open after its request is taken, so both the request and the field count.
+            if fallback.is_some() && (app.layers_rename.is_some() || crate::panel_docking::name_field_open(app)) {
                 return Ok(Value::Null);
+            }
+            if fallback.is_some()
+                && let Some(why) = app.session.job_conflict_reason(id)
+            {
+                return Err(EngineError::Other(why));
             }
             let id = params.get("layer").and_then(Value::as_u64).or(active_id).or(fallback.map(|target| target.0));
             let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
