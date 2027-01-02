@@ -76,6 +76,8 @@ fn the_two_boxes_hold_the_reference_rows_in_order_and_the_other_rows_follow() {
     // A row left out of the list in `file_handling_page` has no group, which the window draws above the boxes.
     let scripts = more.query_all_by_role(Role::TextInput).any(|node| label(&node).to_lowercase().contains("scripts"));
     assert!(scripts, "the Scripts Folder field is in PhotoCraft's group");
+    let linked = h.query_all_by_role(Role::TextInput).any(|node| label(&node).to_lowercase().contains("linked"));
+    assert!(!linked, "the folder of Convert to Linked is remembered and has no field");
 }
 
 /// The entries of the dropdown at `key`, and its value, as the window builds them from the default preferences.

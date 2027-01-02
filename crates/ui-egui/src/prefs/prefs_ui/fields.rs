@@ -671,6 +671,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.showTooltips",
         "tools.showTooltips",
         "fileHandling.recentOpened",
+        // Where Convert to Linked saved last: its dialog keeps it, nobody types it (#26922).
+        "fileHandling.linkedFolder",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -1018,7 +1020,6 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
         "recentFiles",
         "lutFolder",
         "scriptsFolder",
-        "linkedFolder",
     ] {
         row(rules, key, &|r| r.group(FILE_HANDLING_OWN_GROUP));
     }
