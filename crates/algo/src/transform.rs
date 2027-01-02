@@ -423,6 +423,18 @@ pub fn warp_surface_clipped_for_crop_method_in_canvas(
     crop_method_warp(src, src_rect, h, method, clip, Some(canvas))
 }
 
+/// Whether a tile reads its source footprint as one dense window. The crop sampler visits the sparse
+/// surface directly when a highly reduced tile would need more than 64 MB of dense source samples; any
+/// other footprint past `MAX_DENSE_WINDOW_SAMPLES` (a tile straddling the inverse horizon reads the whole
+/// source) is sampled tile by tile as well, never materialised.
+fn dense_window(foot: Rect, channels: usize, crop_bilinear: bool) -> bool {
+    let samples = u64::from(foot.width()).saturating_mul(u64::from(foot.height())).saturating_mul(channels as u64);
+    samples <= if crop_bilinear { 1 << 24 } else { MAX_DENSE_WINDOW_SAMPLES }
+}
+
+/// Most source samples (256 MiB of floats) a transform tile reads as one dense window.
+const MAX_DENSE_WINDOW_SAMPLES: u64 = 1 << 26;
+
 fn crop_method_warp(
     src: &Surface,
     src_rect: Rect,
@@ -1298,8 +1310,8 @@ fn warp(
         // Premultiplied source window.
         // The crop sampler can visit the sparse surface directly when a highly reduced tile would
         // need more than 64 MB of dense source samples. Other interpolation paths keep their reads.
-        let dense =
-            crop_keys.is_none() && (!crop_bilinear || u64::from(foot.width()).saturating_mul(u64::from(foot.height())).saturating_mul(n as u64) <= (1 << 24));
+        let dense = crop_keys.is_none() && dense_window(foot, n, crop_bilinear);
+        let read_error = std::cell::OnceCell::new();
         let mut px = if dense { src_ref.try_read_region(foot)? } else { Vec::new() };
         for p in px.chunks_exact_mut(n) {
             let al = p[a];
@@ -1311,9 +1323,15 @@ fn warp(
         let cached = std::cell::Cell::new((None, [0.0f32; 8]));
         let at = |x: i32, y: i32, c: usize| -> f64 {
             if !dense {
+                if read_error.get().is_some() {
+                    return 0.0;
+                }
                 if cached.get().0 != Some((x, y)) {
                     let mut sample = [0.0f32; 8];
-                    src_ref.read_pixel(x, y, &mut sample[..n]);
+                    if let Err(error) = src_ref.try_read_pixel(x, y, &mut sample[..n]) {
+                        let _ = read_error.set(error);
+                        return 0.0;
+                    }
                     let alpha = sample[a];
                     for channel in sample.iter_mut().take(a) {
                         *channel *= alpha;
@@ -1349,8 +1367,12 @@ fn warp(
         let mut crop_samples = 0usize;
         let mut crop_boxes = CropBoxCache::default();
         let mut acc = [0.0f64; 8];
-        for y in t.y0..t.y1 {
+        'rows: for y in t.y0..t.y1 {
             for x in t.x0..t.x1 {
+                // Preserve the first failed read before another crop plan can fail.
+                if read_error.get().is_some() {
+                    break 'rows;
+                }
                 if skipped(x, y) {
                     continue;
                 }
@@ -1382,7 +1404,11 @@ fn warp(
                     }
                     Interp::Bilinear => {
                         if let Some(plan) = crop {
-                            sample_crop_bilinear(plan, &at, &mut acc[..n])?;
+                            let sampled = sample_crop_bilinear(plan, &at, &mut acc[..n]);
+                            if read_error.get().is_some() {
+                                break 'rows;
+                            }
+                            sampled?;
                         } else {
                             let (ix, iy) = (u.floor() as i32, v.floor() as i32);
                             let (fx, fy) = (u - ix as f64, v - iy as f64);
@@ -1400,7 +1426,13 @@ fn warp(
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
-                            sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
+                            let sampled = sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes);
+                            // A later box in the same pixel can exhaust the budget after a
+                            // scratch read failed. Return the first error after recycling px.
+                            if read_error.get().is_some() {
+                                break 'rows;
+                            }
+                            sampled?;
                         } else {
                             sample_bicubic([u, v], &px, foot, &clamped, &mut acc[..n]);
                         }
@@ -1435,6 +1467,9 @@ fn warp(
             }
         }
         photocraft_raster::scratch::give(px);
+        if let Some(error) = read_error.into_inner() {
+            return Err(error);
+        }
         Ok(any.then_some((*t, outp)))
     };
     // Each tile is written as soon as it is warped, so only the tiles in flight hold their `f32`
