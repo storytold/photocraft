@@ -1348,10 +1348,16 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         _ => {
             // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
             // entry; Photoshop keeps it apart from the flag, so only the flag changes.
-            let first = st.features.iter().position(|f| f.tag == tag);
-            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
-                st.features[i].value = u16::from(on);
-                return;
+            if let Some(i) = st.features.iter().position(|f| f.tag == tag) {
+                if st.features[i + 1..].iter().any(|f| f.tag == tag) {
+                    st.features[i].value = u16::from(on);
+                    return;
+                }
+                // A picked alternate above 1 has no flag yet. Put it before the pick, as on PSD import.
+                if matches!(tag, "salt" | "swsh") && st.features[i].value > 1 {
+                    st.features.insert(i, FontFeature { tag: tag.into(), value: u16::from(on) });
+                    return;
+                }
             }
             st.features.retain(|f| f.tag != tag);
             // Contextual Alternates is on without an entry, so its "off" is stored.
