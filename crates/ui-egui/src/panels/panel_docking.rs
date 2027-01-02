@@ -1871,7 +1871,7 @@ fn migrated(saved: &Value, default: &Workspace) -> Workspace {
     if let Some(picks) = tabs.as_mut().and_then(Value::as_object_mut) {
         picks.retain(|key, _| panels.and_then(|panels| panels.get(key)).and_then(Value::as_bool) != Some(false));
     }
-    let Ok(mut actions) = legacy_on(default.layout(), panels, tabs.as_ref(), dock.as_ref()) else { return default.clone() };
+    let Ok(mut actions) = legacy_on(default, panels, tabs.as_ref(), dock.as_ref()) else { return default.clone() };
     if saved.get("timelineOpen").and_then(Value::as_bool) == Some(true) {
         actions.push(Action::open("timeline".to_owned(), None));
     }
@@ -1936,13 +1936,14 @@ pub(crate) fn legacy_actions(
     if dock.is_some_and(|dock| dock.get("order").is_some() || dock.get("heights").is_some()) {
         return Err("dock order/heights cannot replace a customized layout; use window.panel.layout".into());
     }
-    legacy_on(app.ui.docking.layout(), panels, dock_tabs, dock)
+    legacy_on(&app.ui.docking, panels, dock_tabs, dock)
 }
 
-/// [`legacy_actions`] on `layout`, without the order and heights refusal.
-fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<&Value>, dock: Option<&Value>) -> Result<Vec<Action<String>>, String> {
+/// [`legacy_actions`] on `workspace`, without the order and heights refusal.
+fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&Value>, dock: Option<&Value>) -> Result<Vec<Action<String>>, String> {
+    let layout = workspace.layout();
     let mut actions = Vec::new();
-    // Each group's panels as they will be after the request's opens and closes, for the collapse step.
+    // Each group's first panel as it will be after the request's opens and closes.
     let mut shown: Vec<(&str, Option<String>)> = LEGACY_GROUPS.iter().map(|(key, members)| (*key, shown_member(layout, members))).collect();
     let flag = |key: &str| panels.and_then(|panels| panels.get(key)).and_then(Value::as_bool);
     for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(shown.iter_mut()) {
@@ -1991,38 +1992,39 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
         if let Some(unknown) = collapsed.iter().find(|name| !LEGACY_GROUPS.iter().any(|(key, _)| key == *name)) {
             return Err(format!("`dock.collapsed` names no panel group: `{unknown}`"));
         }
+        // The layout the steps above lead to, where a panel the request reopens sits at its remembered place. A request
+        // the workspace refuses is refused as a whole when it runs, so there is nothing to collapse then.
+        let mut after = workspace.clone();
+        if after.apply_all(actions.clone(), false, |panel: &String| permissions(panel)).is_err() {
+            return Ok(actions);
+        }
+        let after = after.layout();
         // A legacy group's panels may sit in several dock groups (History and Layer Comps are separate ones), so each
         // distinct dock group of the legacy group's remaining panels gets the setting. A dock group that also holds the
         // first shown panel of another legacy group belongs to that group's own pass, and a place without a minimized
         // state (a tab frame beside the documents) is left as it is.
-        let firsts: Vec<(&str, PanelPlace)> = shown.iter().filter_map(|(key, first)| Some((*key, layout.place(first.as_ref()?)?))).collect();
-        for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(&shown) {
-            if first.is_none() {
-                continue;
-            }
+        let firsts: Vec<(&str, Option<String>)> = LEGACY_GROUPS.iter().map(|(key, members)| (*key, shown_member(after, members))).collect();
+        let first_places: Vec<(&str, PanelPlace)> = firsts.iter().filter_map(|(key, first)| Some((*key, after.place(first.as_ref()?)?))).collect();
+        let mut minimizing = Vec::new();
+        for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(&firsts) {
             let minimize = collapsed.contains(key);
             let mut seen = Vec::new();
             for panel in members.iter().map(|panel| (*panel).to_owned()) {
-                let opened = actions.contains(&Action::open(panel.clone(), None));
-                if !(layout.contains(&panel) || opened) || actions.contains(&Action::close(panel.clone())) {
+                let Some(place) = after.place(&panel) else { continue };
+                let own_first = first.as_ref() == Some(&panel);
+                if !own_first && first_places.iter().any(|(other, at)| other != key && *at == place) {
                     continue;
                 }
-                if let Some(place) = layout.place(&panel) {
-                    let own_first = first.as_ref() == Some(&panel);
-                    if !own_first && firsts.iter().any(|(other, at)| other != key && *at == place) {
-                        continue;
-                    }
-                    if !minimizable(layout, &place) || seen.contains(&place) {
-                        continue;
-                    }
-                    seen.push(place);
-                    if minimize == minimized(layout, &panel) {
-                        continue;
-                    }
+                if !minimizable(after, &place) || seen.contains(&place) {
+                    continue;
                 }
-                actions.push(Action::set_minimized(panel, minimize));
+                seen.push(place);
+                if minimize != minimized(after, &panel) {
+                    minimizing.push(Action::set_minimized(panel, minimize));
+                }
             }
         }
+        actions.extend(minimizing);
     }
     Ok(actions)
 }

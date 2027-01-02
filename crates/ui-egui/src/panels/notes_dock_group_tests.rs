@@ -189,3 +189,40 @@ fn legacy_collapse_skips_a_panel_in_a_tab_frame_without_a_minimized_state() {
     let place = layout.place(&"history".to_owned()).expect("History is docked");
     assert!(layout.group(&place).expect("History is in a dock group").minimized, "History group is minimized");
 }
+
+/// Closes the History group, then reopens it with it named in `dock.collapsed`, as one `ui.set` does.
+fn reopen_collapsed_history(app: &mut PhotocraftApp) {
+    let hide = json!({"history": false});
+    let actions = crate::panel_docking::legacy_actions(app, Some(&hide), None, None).unwrap();
+    crate::panel_docking::apply(app, actions).unwrap();
+    assert!(!is_shown(app, "layerComps"), "the legacy History group is hidden");
+    let show = json!({"history": true});
+    let dock = json!({"collapsed": ["history"]});
+    let actions = crate::panel_docking::legacy_actions(app, Some(&show), None, Some(&dock)).unwrap();
+    crate::panel_docking::apply(app, actions).unwrap();
+}
+
+#[test]
+fn legacy_collapse_skips_a_reopened_panel_that_returns_to_a_tab_frame() {
+    let mut app = app();
+    crate::panel_docking::apply(&mut app, vec![Action::move_beside("layerComps".to_owned(), "canvas".to_owned(), DockPlacement::Split(DockSide::Bottom))])
+        .unwrap();
+    reopen_collapsed_history(&mut app);
+    let layout = app.ui.docking.layout();
+    let place = layout.place(&"history".to_owned()).expect("History is docked");
+    assert!(layout.group(&place).expect("History is in a dock group").minimized, "History group is minimized");
+    let place = layout.place(&"layerComps".to_owned()).expect("Layer Comps is back");
+    assert!(layout.group(&place).is_none(), "Layer Comps returns to its tab frame");
+}
+
+#[test]
+fn legacy_collapse_leaves_the_group_a_reopened_panel_returns_to_with_its_legacy_group() {
+    let mut app = app();
+    crate::panel_docking::apply(&mut app, vec![Action::move_beside("layerComps".to_owned(), "layers".to_owned(), DockPlacement::tab(None))]).unwrap();
+    reopen_collapsed_history(&mut app);
+    let layout = app.ui.docking.layout();
+    let place = layout.place(&"layers".to_owned()).expect("Layers is docked");
+    assert!(!layout.group(&place).expect("Layers is in a dock group").minimized, "Layers is not named, so its group stays expanded");
+    let place = layout.place(&"history".to_owned()).expect("History is docked");
+    assert!(layout.group(&place).expect("History is in a dock group").minimized, "History group is minimized");
+}
