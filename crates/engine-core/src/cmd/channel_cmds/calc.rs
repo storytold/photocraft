@@ -2,10 +2,10 @@ use photocraft_color::SampleType;
 
 use super::manage::multichannel_document;
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
-use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source_spec};
+use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_mask, resolve_source, source_spec};
 use super::targeting::{Target, is_channel_target, is_spot_target, target, target_of, target_surface};
 use super::view::{ChannelTarget, RedoView, keep_view_for_undo_and_redo, view_before_step};
-use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
+use super::{AlphaChannel, ColorMode, EngineError, PixelFormat, Rect, Result, Session, Surface, Value, json, sel};
 use photocraft_color::blend::{BlendMode, blend_rgb};
 
 // ---------------------------------------------------------------------------------------------
@@ -193,6 +193,67 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
     crate::jobs::edit_job(s, "Apply Image", edit, |()| Value::Null)
 }
 
+/// Side length of each tile-aligned chunk processed by [`calculations`]. A multiple of
+/// [`photocraft_geom::TILE_SIZE`] (256), capping each dense working buffer to 4 MP (16 MiB per
+/// f32 plane) regardless of canvas dimensions.
+const CALC_BAND_SIDE: i32 = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CalcResult {
+    NewChannel,
+    NewDocument,
+    Selection,
+}
+
+impl CalcResult {
+    fn parse(p: &Value, cmd: &str) -> Result<Self> {
+        match p.get("result").and_then(Value::as_str).unwrap_or("newChannel") {
+            "newChannel" => Ok(Self::NewChannel),
+            "newDocument" => Ok(Self::NewDocument),
+            "selection" => Ok(Self::Selection),
+            other => Err(bad(cmd, format!("unknown result `{other}` (newChannel|newDocument|selection)"))),
+        }
+    }
+}
+
+/// True when `val` encodes to the same bytes as `out.default_bytes()` in `out`'s single-channel format.
+fn encodes_to_default(val: f32, out: &Surface) -> bool {
+    let mut sample = [0u8; 4];
+    let fmt = out.format();
+    photocraft_color::write_sample(&mut sample, fmt.sample, 0, val);
+    let bpp = fmt.bytes_per_pixel();
+    sample.get(..bpp).is_some_and(|s| s == out.default_bytes())
+}
+
+/// Write a uniform grayscale value `val` across tile-aligned `band` into a fresh `out` surface,
+/// skipping writes when `val` matches the default pixel and sharing one CoW tile across chunks.
+fn write_uniform_band(out: &mut Surface, band: Rect, val: f32, solid_cache: &mut Option<(u32, std::sync::Arc<photocraft_raster::Tile>)>) -> Result<()> {
+    if encodes_to_default(val, out) {
+        return Ok(());
+    }
+    let bits = val.to_bits();
+    let solid = match solid_cache {
+        Some((cached_bits, tile)) if *cached_bits == bits => tile.clone(),
+        _ => {
+            let tile = out.try_solid_tile(&[val]).map_err(|e| crate::allocation::error("Calculations", &e.to_string()))?;
+            *solid_cache = Some((bits, tile.clone()));
+            tile
+        }
+    };
+    for tc in band.tiles() {
+        let tr = tc.rect().intersect(&band);
+        if tr == tc.rect() {
+            out.put_tiles([(tc, solid.clone())]);
+        } else {
+            let len =
+                (tr.width() as usize).checked_mul(tr.height() as usize).ok_or_else(|| crate::allocation::error("Calculations", "requested size overflowed"))?;
+            let edge = crate::allocation::filled(len, val, "Calculations")?;
+            out.try_write_region(tr, &edge).map_err(|e| crate::allocation::error("Calculations", &e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.calculations";
     let mut blending = Blending::parse(p).map_err(|e| bad(cmd, e))?;
@@ -215,30 +276,100 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         }
         blending = Blending::Mode(BlendMode::Normal);
     }
-    let mask = mask_plane(s, p, cmd)?;
-    let p = p.clone();
-    let work = move |_: &crate::jobs::JobCtx| {
-        let (s1, s2) = (s1.planes(cmd)?.remove(0), s2.planes(cmd)?.remove(0));
-        // Source 1 is blended onto Source 2.
-        let blend = |(i, (&b, &t)): (usize, (&f32, &f32))| b + (blending.apply(b, t) - b) * opacity * mask.as_ref().map_or(1.0, |m| m[i]);
-        Ok(s2.iter().zip(&s1).enumerate().map(blend).collect::<Vec<f32>>())
+    let mask = resolve_mask(s, p, cmd)?;
+    s1.validate()?;
+    s2.validate()?;
+    if let Some(m) = &mask {
+        m.validate()?;
+    }
+    let result_kind = CalcResult::parse(p, cmd)?;
+    let active_doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if result_kind == CalcResult::NewChannel {
+        super::limit::admit_channel(active_doc)?;
+    }
+    let canvas = active_doc.bounds();
+    let out_fmt = match result_kind {
+        CalcResult::Selection => PixelFormat::GRAY8,
+        CalcResult::NewChannel | CalcResult::NewDocument => channel_format(active_doc),
     };
-    crate::jobs::run(s, "Calculations", true, work, move |s, out| calculations_result(s, &p, &out))
+    crate::allocation::check_layer_tiles(canvas, &out_fmt, "Calculations")?;
+    let invert_to_ink = result_kind == CalcResult::NewDocument;
+    let p = p.clone();
+    let work = move |ctx: &crate::jobs::JobCtx| -> Result<Surface> {
+        let mut out = Surface::new(out_fmt);
+        if canvas.is_empty() {
+            return Ok(out);
+        }
+        let step = i64::from(CALC_BAND_SIDE);
+        let cols = u64::from(canvas.width()).div_ceil(step as u64).max(1);
+        let rows = u64::from(canvas.height()).div_ceil(step as u64).max(1);
+        let total_chunks = cols.saturating_mul(rows).max(1);
+        let mut done_chunks = 0u64;
+        let mut solid_cache = None;
+        let mut y = i64::from(canvas.y0);
+        while y < i64::from(canvas.y1) {
+            let next_y = ((y.div_euclid(step) + 1) * step).min(i64::from(canvas.y1));
+            let mut x = i64::from(canvas.x0);
+            while x < i64::from(canvas.x1) {
+                if ctx.cancelled() {
+                    return Err(EngineError::Cancelled);
+                }
+                let next_x = ((x.div_euclid(step) + 1) * step).min(i64::from(canvas.x1));
+                let chunk = Rect::new(x as i32, y as i32, next_x as i32, next_y as i32);
+                let u1 = s1.uniform_gray_in(chunk)?;
+                let u2 = s2.uniform_gray_in(chunk)?;
+                let um = match &mask {
+                    None => Some(1.0),
+                    Some(m) => m.uniform_gray_in(chunk)?,
+                };
+                if let (Some(t), Some(b), Some(m)) = (u1, u2, um) {
+                    let v = (b + (blending.apply(b, t) - b) * opacity * m).clamp(0.0, 1.0);
+                    let stored = if invert_to_ink { 1.0 - v } else { v };
+                    write_uniform_band(&mut out, chunk, stored, &mut solid_cache)?;
+                } else {
+                    let p1 = s1.gray_plane_in(cmd, chunk)?;
+                    let p2 = s2.gray_plane_in(cmd, chunk)?;
+                    let pm = mask.as_ref().map(|m| m.gray_plane_in(cmd, chunk)).transpose()?;
+                    let len = p2.len();
+                    let mut blended = crate::allocation::capacity(len, "Calculations")?;
+                    let mut all_default = true;
+                    // Source 1 is blended onto Source 2.
+                    for (i, &b) in p2.iter().enumerate() {
+                        let t = p1.get(i).copied().unwrap_or(0.0);
+                        let m = pm.as_ref().and_then(|v| v.get(i).copied()).unwrap_or(1.0);
+                        let v = (b + (blending.apply(b, t) - b) * opacity * m).clamp(0.0, 1.0);
+                        let stored = if invert_to_ink { 1.0 - v } else { v };
+                        if all_default && !encodes_to_default(stored, &out) {
+                            all_default = false;
+                        }
+                        blended.push(stored);
+                    }
+                    if !all_default {
+                        out.try_write_region(chunk, &blended).map_err(|e| crate::allocation::error("Calculations", &e.to_string()))?;
+                        out.prune_in(chunk);
+                    }
+                }
+                done_chunks = done_chunks.saturating_add(1);
+                ctx.progress(done_chunks as f32 / total_chunks as f32, "");
+                x = next_x;
+            }
+            y = next_y;
+        }
+        Ok(out)
+    };
+    crate::jobs::run(s, "Calculations", true, work, move |s, out| calculations_result(s, &p, result_kind, out))
 }
 
-/// Where the blended plane `out` of [`calculations`] goes: a channel, a document or the selection.
-fn calculations_result(s: &mut Session, p: &Value, out: &[f32]) -> Result<Value> {
-    let cmd = "image.calculations";
+/// Where the blended surface `out` of [`calculations`] goes: a channel, a document or the selection.
+fn calculations_result(s: &mut Session, p: &Value, result_kind: CalcResult, out: Surface) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    match p.get("result").and_then(Value::as_str).unwrap_or("newChannel") {
-        "newChannel" => {
+    match result_kind {
+        CalcResult::NewChannel => {
             let before = view_before_step(s);
             let i = s.edit("Calculations", |doc, _| {
                 super::limit::admit_channel(doc)?;
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
-                let area = doc.bounds();
-                let fmt = channel_format(doc);
-                doc.channels.push(AlphaChannel::new(name, plane_surface(out, area, fmt)));
+                doc.channels.push(AlphaChannel::new(name, out.clone()));
                 Ok(doc.channels.len() - 1)
             })?;
             // The new channel is targeted like New Channel does, and shown on its own: unlike New
@@ -254,7 +385,7 @@ fn calculations_result(s: &mut Session, p: &Value, out: &[f32]) -> Result<Value>
             }
             Ok(json!({ "channel": i }))
         }
-        "newDocument" => {
+        CalcResult::NewDocument => {
             // As the reference application (#14515): a Multichannel "Untitled-N" holding the
             // result as "Alpha 1", whose first history state is "Calculations".
             let like = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
@@ -267,20 +398,23 @@ fn calculations_result(s: &mut Session, p: &Value, out: &[f32]) -> Result<Value>
             }
             Ok(json!({ "document": i }))
         }
-        "selection" => {
+        CalcResult::Selection => {
             let selected = s.edit("Calculations", |doc, _| {
-                doc.selection = sel::combine(None, out, doc.bounds(), SelectionMode::Replace);
+                doc.selection = (out.tile_count() > 0).then(|| out.clone());
                 Ok(doc.selection.is_some())
             })?;
             Ok(json!({ "selected": selected }))
         }
-        other => Err(bad(cmd, format!("unknown result `{other}` (newChannel|newDocument|selection)"))),
     }
 }
 
 #[cfg(test)]
 #[path = "apply_image_reference_fallbacks_tests.rs"]
 mod apply_image_reference_fallbacks_tests;
+
+#[cfg(test)]
+#[path = "calculations_banded_tests.rs"]
+mod calculations_banded_tests;
 
 #[cfg(test)]
 #[path = "calculations_redo_view_tests.rs"]

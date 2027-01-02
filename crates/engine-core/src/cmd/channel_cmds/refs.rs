@@ -1,6 +1,8 @@
-use super::planes::{color_count, edit_mode, luminosity, read_plane, tone};
+use super::planes::{color_count, edit_mode, luminosity, tone};
 use super::view::{color_names, composite_name, duotone_channel_name};
-use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
+use super::{
+    BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Rect, Result, Session, Surface, Value, blend_channel, from_rgba, sel, to_rgba,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Channel references
@@ -114,13 +116,20 @@ pub fn has_native_source_pixels(layer: &photocraft_doc::Layer) -> bool {
 
 /// Native pixel values of a layer or of the merged image over the canvas.
 pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(Vec<f32>, usize)> {
-    let r = doc.bounds();
+    native_pixels_in(doc, layer, doc.bounds())
+}
+
+/// Native pixel values of a layer or of the merged image over `r`.
+pub(super) fn native_pixels_in(doc: &Document, layer: Option<LayerId>, r: Rect) -> Result<(Vec<f32>, usize)> {
     let fmt = doc.pixel_format();
     let n = fmt.channels();
-    // The source is read as dense samples over the whole canvas, whatever tiles it stores, then
-    // returned as `n` native f32 samples per pixel. Refuse a canvas past the working budget
+    // The source is read as dense samples over `r`, whatever tiles it stores, then
+    // returned as `n` native f32 samples per pixel. Refuse a region past the working budget
     // before reading (an empty canvas can be 300000 px a side).
     let out = (n as u64).saturating_mul(4);
+    let px_count = (r.width() as usize)
+        .checked_mul(r.height() as usize)
+        .ok_or_else(|| crate::allocation::error("reading this channel source", "requested size overflowed"))?;
     match layer {
         Some(id) => {
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -128,24 +137,37 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
                 Some(s) => s,
                 None => {
                     if let LayerContent::Shape(shape) = &l.content {
-                        return Ok((photocraft_compose::shape_paint::render_shape(doc, shape, fmt, r).read_region(r), n));
+                        crate::allocation::check_dense(r, out, "reading this channel source")?;
+                        let surf =
+                            photocraft_compose::shape_paint::compile_shape(doc, shape, photocraft_vector::DEFAULT_TOLERANCE, doc.bounds()).render(fmt, r);
+                        return Ok((crate::allocation::read_region(&surf, r, "reading this channel source")?, n));
                     }
                     return Err(EngineError::Other(format!("layer \"{}\" has no pixels", l.name)));
                 }
             };
             crate::allocation::check_dense(r, (s.channels() as u64).saturating_mul(4).saturating_add(out), "reading this channel source")?;
             if s.format() == fmt {
-                return Ok((s.read_region(r), n));
+                return Ok((crate::allocation::read_region(s, r, "reading this channel source")?, n));
             }
-            let raw = s.read_region(r);
+            let raw = crate::allocation::read_region(s, r, "reading this channel source")?;
             let sf = s.format();
-            Ok((raw.chunks_exact(sf.channels()).flat_map(|p| from_rgba(&fmt, to_rgba(&sf, p))).collect(), n))
+            let out_len = px_count.checked_mul(n).ok_or_else(|| crate::allocation::error("reading this channel source", "requested size overflowed"))?;
+            let mut converted = crate::allocation::capacity(out_len, "reading this channel source")?;
+            for p in raw.chunks_exact(sf.channels()) {
+                converted.extend(from_rgba(&fmt, to_rgba(&sf, p)));
+            }
+            Ok((converted, n))
         }
         None => {
             // The composite is straight RGBA f32.
             crate::allocation::check_dense(r, 16u64.saturating_add(out), "reading this channel source")?;
             let buf = photocraft_compose::render(doc, r);
-            Ok((buf.px.iter().flat_map(|p| from_rgba(&fmt, *p)).collect(), n))
+            let out_len = buf.px.len().checked_mul(n).ok_or_else(|| crate::allocation::error("reading this channel source", "requested size overflowed"))?;
+            let mut converted = crate::allocation::capacity(out_len, "reading this channel source")?;
+            for p in &buf.px {
+                converted.extend(from_rgba(&fmt, *p));
+            }
+            Ok((converted, n))
         }
     }
 }
@@ -196,61 +218,124 @@ fn gray_for_rgb_name(cmd: &str, rgb_as_gray: bool, doc: &Document, v: &Value) ->
     (rgb_as_gray && cmd == "image.applyImage" && doc.mode == ColorMode::Grayscale && rgb).then_some(ChanRef::Composite)
 }
 
+fn read_plane_fallible(s: &Surface, r: Rect) -> Result<Vec<f32>> {
+    let mut v = crate::allocation::read_region(s, r, "reading this channel source")?;
+    let ch = s.channels();
+    if ch > 1 {
+        for i in 0..v.len() / ch {
+            v[i] = v[i * ch];
+        }
+        v.truncate(v.len() / ch);
+    }
+    Ok(v)
+}
+
 /// Planes of channel `r` from document `doc` (`layer` = None: merged). A composite gives one
 /// plane per colour channel; everything else gives one plane.
 fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<Vec<f32>>> {
-    let area = doc.bounds();
+    ref_planes_in(doc, layer, active, r, doc.bounds())
+}
+
+/// Planes of channel `r` from document `doc` over `area` (`layer` = None: merged).
+fn ref_planes_in(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef, area: Rect) -> Result<Vec<Vec<f32>>> {
     let colors = color_count(doc);
+    let area_px = (area.width() as usize)
+        .checked_mul(area.height() as usize)
+        .ok_or_else(|| crate::allocation::error("reading this channel source", "requested size overflowed"))?;
     Ok(match r {
         ChanRef::Composite | ChanRef::Color(_) => {
-            // After `native_pixels` returns its `n` samples per pixel, the colour planes (and for
-            // one channel the toned plane) are built beside them: check that peak first, as
-            // `native_pixels` only checks its own.
+            if let ChanRef::Color(k) = r
+                && k >= colors
+            {
+                return Err(EngineError::Other(format!("no colour channel {k}")));
+            }
+            // After `native_pixels_in` returns its `n` samples per pixel, the colour planes are
+            // built beside them: check that peak first, as `native_pixels_in` only checks its own.
             let n = doc.pixel_format().channels() as u64;
-            let toned = u64::from(matches!(r, ChanRef::Color(_)));
-            let planes = (colors as u64).saturating_add(toned).saturating_mul(4);
-            crate::allocation::check_dense(area, n.saturating_mul(4).saturating_add(planes), "reading this channel source")?;
-            let (px, n) = native_pixels(doc, layer)?;
-            let planes: Vec<Vec<f32>> = (0..colors).map(|c| px.chunks_exact(n).map(|p| p[c]).collect()).collect();
+            let plane_count = if matches!(r, ChanRef::Color(_)) { 1 } else { colors as u64 };
+            let planes_bytes = plane_count.saturating_mul(4);
+            crate::allocation::check_dense(area, n.saturating_mul(4).saturating_add(planes_bytes), "reading this channel source")?;
+            let (px, n) = native_pixels_in(doc, layer, area)?;
             match r {
                 ChanRef::Color(k) => {
-                    let plane = planes.get(k).ok_or_else(|| EngineError::Other(format!("no colour channel {k}")))?;
-                    vec![plane.iter().map(|&v| tone(edit_mode(doc), v)).collect()]
+                    let mode = edit_mode(doc);
+                    let mut plane = crate::allocation::capacity(area_px, "reading this channel source")?;
+                    for p in px.chunks_exact(n) {
+                        plane.push(tone(mode, p[k]));
+                    }
+                    vec![plane]
                 }
-                _ => planes,
+                _ => {
+                    let mut planes = Vec::with_capacity(colors);
+                    for c in 0..colors {
+                        let mut plane = crate::allocation::capacity(area_px, "reading this channel source")?;
+                        for p in px.chunks_exact(n) {
+                            plane.push(p[c]);
+                        }
+                        planes.push(plane);
+                    }
+                    planes
+                }
             }
         }
         ChanRef::Alpha(i) => {
             let ch = doc.channels.get(i).ok_or_else(|| EngineError::Other(format!("no alpha channel {i}")))?;
-            let plane = read_plane(&ch.surface, area);
+            crate::allocation::check_dense(area, (ch.surface.channels() as u64).saturating_mul(4), "reading this channel source")?;
+            let mut plane = read_plane_fallible(&ch.surface, area)?;
             // A spot channel stores ink (1 = solid) but reads as its tone, as in Photoshop.
-            vec![if ch.spot.is_some() { plane.into_iter().map(|v| 1.0 - v).collect() } else { plane }]
+            if ch.spot.is_some() {
+                for v in &mut plane {
+                    *v = 1.0 - *v;
+                }
+            }
+            vec![plane]
         }
-        ChanRef::QuickMask => vec![read_plane(&doc.quick_mask.as_ref().ok_or_else(|| EngineError::Other("not in Quick Mask mode".into()))?.surface, area)],
-        ChanRef::Selection => vec![sel::mask_from_surface(doc.selection.as_ref(), area)],
+        ChanRef::QuickMask => {
+            let qm = doc.quick_mask.as_ref().ok_or_else(|| EngineError::Other("not in Quick Mask mode".into()))?;
+            crate::allocation::check_dense(area, (qm.surface.channels() as u64).saturating_mul(4), "reading this channel source")?;
+            vec![read_plane_fallible(&qm.surface, area)?]
+        }
+        ChanRef::Selection => {
+            crate::allocation::check_dense(area, 4, "reading this channel source")?;
+            vec![
+                sel::try_mask_from_surface(doc.selection.as_ref(), area)
+                    .map_err(|e| crate::allocation::error("reading this channel source", &e.to_string()))?,
+            ]
+        }
         ChanRef::Transparency => {
             let id = layer.or(active).ok_or_else(|| EngineError::Other("transparency needs a layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             match l.surface() {
                 Some(s) => {
-                    let mut px = vec![[0.0f32; 4]; area.width() as usize * area.height() as usize];
+                    crate::allocation::check_dense(area, 20, "reading this channel source")?;
+                    let mut px = crate::allocation::filled(area_px, [0.0f32; 4], "reading this channel source")?;
                     s.read_rgba_into(area, &mut px);
-                    vec![px.iter().map(|p| p[3]).collect()]
+                    let mut alpha = crate::allocation::capacity(area_px, "reading this channel source")?;
+                    for p in &px {
+                        alpha.push(p[3]);
+                    }
+                    vec![alpha]
                 }
                 // A shape can have no pixel cache yet (for example after loading a document).
                 // Use its existing renderer rather than treating it as a canvas-wide fill.
                 None => match &l.content {
-                    LayerContent::Shape(shape) => vec![
-                        photocraft_vector::CompiledShape::new(shape, photocraft_vector::DEFAULT_TOLERANCE, area)
-                            .render_rgba(area)
-                            .into_iter()
-                            .map(|p| p[3])
-                            .collect(),
-                    ],
+                    LayerContent::Shape(shape) => {
+                        crate::allocation::check_dense(area, 20, "reading this channel source")?;
+                        let rgba = photocraft_vector::CompiledShape::with_frames(shape, photocraft_vector::DEFAULT_TOLERANCE, doc.bounds(), doc.bounds())
+                            .render_rgba(area);
+                        let mut alpha = crate::allocation::capacity(rgba.len(), "reading this channel source")?;
+                        for p in &rgba {
+                            alpha.push(p[3]);
+                        }
+                        vec![alpha]
+                    }
                     // Groups, adjustment and fill layers cover the whole canvas as a channel source (Apply Image,
                     // Calculations). Loading the transparency of a group that isn't an artboard as a selection loads
                     // nothing instead (`selection::group_transparency`, #17050).
-                    _ => vec![vec![1.0; area.width() as usize * area.height() as usize]],
+                    _ => {
+                        crate::allocation::check_dense(area, 4, "reading this channel source")?;
+                        vec![crate::allocation::filled(area_px, 1.0, "reading this channel source")?]
+                    }
                 },
             }
         }
@@ -258,12 +343,14 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
             let id = layer.or(active).ok_or_else(|| EngineError::Other("layer mask needs a layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let m = l.mask.as_ref().ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no mask", l.name)))?;
-            vec![read_plane(&m.surface, area)]
+            crate::allocation::check_dense(area, (m.surface.channels() as u64).saturating_mul(4), "reading this channel source")?;
+            vec![read_plane_fallible(&m.surface, area)?]
         }
         ChanRef::VectorMask => {
             let id = layer.or(active).ok_or_else(|| EngineError::Other("vector mask needs a layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let m = l.vector_mask.as_ref().ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no vector mask", l.name)))?;
+            crate::allocation::check_dense(area, 4, "reading this channel source")?;
             // The path's shape, whether or not the mask is enabled (as Photoshop loads it).
             let shape = photocraft_doc::VectorMask { enabled: true, density: 1.0, feather: 0.0, ..m.clone() };
             vec![photocraft_vector::vector_mask_values(&shape, area)]
@@ -271,9 +358,43 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
     })
 }
 
+/// Reduce one native composite pixel to the grayscale value [`gray_plane_in`] produces for it.
+fn gray_from_native_pixel(doc: &Document, native: &[f32]) -> Result<f32> {
+    let colors = color_count(doc);
+    if colors == 1 {
+        return Ok(native.first().copied().unwrap_or(0.0));
+    }
+    let fmt = doc.pixel_format();
+    if fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && native.len() >= 3 {
+        use craft_cms::{Builtin, TransformOptions};
+
+        let profile = crate::color_cmds::document_profile(doc);
+        if profile.same_bytes(Builtin::Srgb.profile()) {
+            let error = |e| EngineError::Other(format!("RGB to Gray conversion failed: {e}"));
+            let transform = craft_cms::cached(&profile, Builtin::GrayGamma22.profile(), TransformOptions::default()).map_err(error)?;
+            let mut out = [0.0; 16];
+            transform.eval(&[native[0], native[1], native[2]], &mut out).map_err(error)?;
+            return Ok(out[0]);
+        }
+    }
+    let mut px = vec![0.0f32; fmt.channels()];
+    for (c, v) in native.iter().take(colors).enumerate() {
+        px[c] = *v;
+    }
+    if fmt.alpha && colors < px.len() {
+        px[colors] = 1.0;
+    }
+    Ok(luminosity(to_rgba(&fmt, &px)))
+}
+
 /// One grayscale plane (composites reduce to Gray, as in Calculations).
 pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<f32>> {
-    let mut planes = ref_planes(doc, layer, active, r)?;
+    gray_plane_in(doc, layer, active, r, doc.bounds())
+}
+
+/// One grayscale plane over `area` (composites reduce to Gray, as in Calculations).
+pub(super) fn gray_plane_in(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef, area: Rect) -> Result<Vec<f32>> {
+    let mut planes = ref_planes_in(doc, layer, active, r, area)?;
     if planes.len() == 1
         && let Some(only) = planes.pop()
     {
@@ -308,18 +429,18 @@ pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<
         }
     }
     let n = planes.first().map_or(0, Vec::len);
+    let mut out = crate::allocation::capacity(n, "reading this channel source")?;
     let mut px = vec![0.0f32; fmt.channels()];
-    Ok((0..n)
-        .map(|i| {
-            for (c, p) in planes.iter().enumerate() {
-                px[c] = p[i];
-            }
-            if fmt.alpha {
-                px[planes.len()] = 1.0;
-            }
-            luminosity(to_rgba(&fmt, &px))
-        })
-        .collect())
+    for i in 0..n {
+        for (c, p) in planes.iter().enumerate() {
+            px[c] = p[i];
+        }
+        if fmt.alpha {
+            px[planes.len()] = 1.0;
+        }
+        out.push(luminosity(to_rgba(&fmt, &px)));
+    }
+    Ok(out)
 }
 
 /// A source spec `{document?, layer?, channel, invert?}` checked and resolved against the session
@@ -523,6 +644,179 @@ impl ResolvedSource {
         Some((band, plane))
     }
 
+    /// Validate that the source's channel and layer exist without reading pixels.
+    pub(super) fn validate(&self) -> Result<()> {
+        let doc = &*self.doc;
+        match self.r {
+            ChanRef::Composite | ChanRef::Color(_) => {
+                if let ChanRef::Color(k) = self.r
+                    && k >= color_count(doc)
+                {
+                    return Err(EngineError::Other(format!("no colour channel {k}")));
+                }
+                if let Some(id) = self.layer {
+                    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                    if l.surface().is_none() && !matches!(&l.content, LayerContent::Shape(_)) {
+                        return Err(EngineError::Other(format!("layer \"{}\" has no pixels", l.name)));
+                    }
+                }
+            }
+            ChanRef::Alpha(i) => {
+                if i >= doc.channels.len() {
+                    return Err(EngineError::Other(format!("no alpha channel {i}")));
+                }
+            }
+            ChanRef::QuickMask => {
+                if doc.quick_mask.is_none() {
+                    return Err(EngineError::Other("not in Quick Mask mode".into()));
+                }
+            }
+            ChanRef::Selection => {}
+            ChanRef::Transparency => {
+                if !self.merged_transparency {
+                    let id = self.layer.or(self.active).ok_or_else(|| EngineError::Other("transparency needs a layer".into()))?;
+                    doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                }
+            }
+            ChanRef::LayerMask => {
+                let id = self.layer.or(self.active).ok_or_else(|| EngineError::Other("layer mask needs a layer".into()))?;
+                let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                if l.mask.is_none() {
+                    return Err(EngineError::Other(format!("layer \"{}\" has no mask", l.name)));
+                }
+            }
+            ChanRef::VectorMask => {
+                let id = self.layer.or(self.active).ok_or_else(|| EngineError::Other("vector mask needs a layer".into()))?;
+                let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                if l.vector_mask.is_none() {
+                    return Err(EngineError::Other(format!("layer \"{}\" has no vector mask", l.name)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// If every pixel in `area` is known without reading tiles to produce the same grayscale value
+    /// (after `self.invert`), return that value; otherwise `Ok(None)`.
+    pub(super) fn uniform_gray_in(&self, area: Rect) -> Result<Option<f32>> {
+        let doc = &*self.doc;
+        let apply_invert = |v: f32| if self.invert { 1.0 - v } else { v };
+        let val = match self.r {
+            ChanRef::Alpha(i) => {
+                let ch = doc.channels.get(i).ok_or_else(|| EngineError::Other(format!("no alpha channel {i}")))?;
+                if !surface_is_uniform_in(&ch.surface, area) {
+                    return Ok(None);
+                }
+                let v = ch.surface.default_pixel().first().copied().unwrap_or(0.0);
+                if ch.spot.is_some() { 1.0 - v } else { v }
+            }
+            ChanRef::QuickMask => {
+                let qm = doc.quick_mask.as_ref().ok_or_else(|| EngineError::Other("not in Quick Mask mode".into()))?;
+                if !surface_is_uniform_in(&qm.surface, area) {
+                    return Ok(None);
+                }
+                qm.surface.default_pixel().first().copied().unwrap_or(0.0)
+            }
+            ChanRef::Selection => match doc.selection.as_ref() {
+                None => 0.0,
+                Some(s) if surface_is_uniform_in(s, area) => s.default_pixel().first().copied().unwrap_or(0.0),
+                Some(_) => return Ok(None),
+            },
+            ChanRef::LayerMask => {
+                let id = self.layer.or(self.active).ok_or_else(|| EngineError::Other("layer mask needs a layer".into()))?;
+                let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                let m = l.mask.as_ref().ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no mask", l.name)))?;
+                if !surface_is_uniform_in(&m.surface, area) {
+                    return Ok(None);
+                }
+                m.surface.default_pixel().first().copied().unwrap_or(0.0)
+            }
+            ChanRef::Transparency => {
+                if self.merged_transparency {
+                    if !merged_is_empty_in(doc, area) {
+                        return Ok(None);
+                    }
+                    0.0
+                } else {
+                    let id = self.layer.or(self.active).ok_or_else(|| EngineError::Other("transparency needs a layer".into()))?;
+                    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                    match l.surface() {
+                        Some(s) if surface_is_uniform_in(s, area) => to_rgba(&s.format(), &s.default_pixel())[3],
+                        None if !matches!(&l.content, LayerContent::Shape(_)) => 1.0,
+                        _ => return Ok(None),
+                    }
+                }
+            }
+            ChanRef::Color(k) => {
+                if k >= color_count(doc) {
+                    return Err(EngineError::Other(format!("no colour channel {k}")));
+                }
+                let fmt = doc.pixel_format();
+                let native = match self.layer {
+                    Some(id) => {
+                        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                        let Some(s) = l.surface() else { return Ok(None) };
+                        if !surface_is_uniform_in(s, area) {
+                            return Ok(None);
+                        }
+                        if s.format() == fmt { s.default_pixel() } else { from_rgba(&fmt, to_rgba(&s.format(), &s.default_pixel())).into_iter().collect() }
+                    }
+                    None => {
+                        if !merged_is_empty_in(doc, area) {
+                            return Ok(None);
+                        }
+                        from_rgba(&fmt, [0.0; 4]).into_iter().collect()
+                    }
+                };
+                tone(edit_mode(doc), native.get(k).copied().unwrap_or(0.0))
+            }
+            ChanRef::Composite => {
+                let fmt = doc.pixel_format();
+                let native: Vec<f32> = match self.layer {
+                    Some(id) => {
+                        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                        let Some(s) = l.surface() else { return Ok(None) };
+                        if !surface_is_uniform_in(s, area) {
+                            return Ok(None);
+                        }
+                        if s.format() == fmt { s.default_pixel() } else { from_rgba(&fmt, to_rgba(&s.format(), &s.default_pixel())).into_iter().collect() }
+                    }
+                    None => {
+                        if !merged_is_empty_in(doc, area) {
+                            return Ok(None);
+                        }
+                        from_rgba(&fmt, [0.0; 4]).into_iter().collect()
+                    }
+                };
+                gray_from_native_pixel(doc, &native)?
+            }
+            ChanRef::VectorMask => return Ok(None),
+        };
+        Ok(Some(apply_invert(val)))
+    }
+
+    /// One grayscale plane of this source over `area` (used by banded Calculations).
+    pub(super) fn gray_plane_in(&self, _cmd: &str, area: Rect) -> Result<Vec<f32>> {
+        let doc = &*self.doc;
+        let mut plane = if self.merged_transparency {
+            crate::allocation::check_dense(area, 20, "reading this channel source")?;
+            let buf = photocraft_compose::render(doc, area);
+            let mut alpha = crate::allocation::capacity(buf.px.len(), "reading this channel source")?;
+            for p in &buf.px {
+                alpha.push(p[3]);
+            }
+            alpha
+        } else {
+            gray_plane_in(doc, self.layer, self.active, self.r, area)?
+        };
+        if self.invert {
+            for v in &mut plane {
+                *v = 1.0 - *v;
+            }
+        }
+        Ok(plane)
+    }
+
     /// The source's planes over its document's canvas (the heavy part of a source spec).
     pub(super) fn planes(&self, cmd: &str) -> Result<Vec<Vec<f32>>> {
         let doc = &*self.doc;
@@ -546,6 +840,30 @@ impl ResolvedSource {
         }
         Ok(planes)
     }
+}
+
+/// True when `s` stores no tiles intersecting `area`, so every pixel in `area` equals `s.default_pixel()`.
+fn surface_is_uniform_in(s: &Surface, area: Rect) -> bool {
+    s.tile_count() == 0 || area.tiles().all(|tc| s.tile(tc).is_none())
+}
+
+/// True when `layers` contains any visible Adjustment or Filter layer (including inside visible groups),
+/// which can modify transparent `[0, 0, 0, 0]` backdrop RGB values even when `composite_bounds` is empty.
+fn has_visible_global_layer(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().filter(|l| l.visible).any(|l| match &l.content {
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => true,
+        LayerContent::Group(g) => has_visible_global_layer(&g.children),
+        _ => false,
+    })
+}
+
+/// True when `photocraft_compose::render(doc, area)` is guaranteed to produce `[0.0; 4]` everywhere in `area`.
+fn merged_is_empty_in(doc: &Document, area: Rect) -> bool {
+    if doc.mode == ColorMode::Multichannel || has_visible_global_layer(&doc.layers) {
+        return false;
+    }
+    let canvas = doc.bounds();
+    doc.layers.iter().filter(|l| l.visible).all(|l| photocraft_compose::composite_bounds(l, canvas).is_some_and(|bounds| bounds.intersect(&area).is_empty()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -646,7 +964,7 @@ pub(crate) fn source_spec(p: &Value, key: &str, prefix: &str) -> Option<Value> {
     (!m.is_empty()).then_some(Value::Object(m))
 }
 
-pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec<f32>>> {
+pub(super) fn resolve_mask(s: &Session, p: &Value, cmd: &str) -> Result<Option<ResolvedSource>> {
     match source_spec(p, "mask", "mask") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
         Some(m) if m.get("channel").is_none_or(|c| c == "none") => Ok(None),
@@ -656,10 +974,15 @@ pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec
             if cmd == "image.applyImage" && size != s.active().map(|d| d.doc.size) {
                 return Ok(None);
             }
-            let planes = resolve_source_as(s, &m, cmd, true, false)?.planes(cmd)?;
-            Ok(Some(planes.into_iter().next().ok_or_else(|| bad(cmd, "the mask has no channel to read"))?))
+            Ok(Some(resolve_source_as(s, &m, cmd, true, false)?))
         }
     }
+}
+
+pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec<f32>>> {
+    let Some(mask) = resolve_mask(s, p, cmd)? else { return Ok(None) };
+    let planes = mask.planes(cmd)?;
+    Ok(Some(planes.into_iter().next().ok_or_else(|| bad(cmd, "the mask has no channel to read"))?))
 }
 
 #[cfg(test)]
