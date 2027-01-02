@@ -359,6 +359,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         form.set_field("center", FieldValue::Point(center));
     }
+    // Nor has the Bitmap dialog rows for a step's Halftone Screen settings: they open its Halftone Screen dialog (#28996).
+    if id == crate::bitmap_dialog::COMMAND
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        crate::bitmap_dialog::keep_recorded_halftone(form, &values);
+    }
     // The Bitmap dialog has no row for the grain seed a Diffusion Dither step can name: its preview and OK keep it.
     if id == crate::bitmap_dialog::COMMAND
         && values.get("method").and_then(Value::as_str).unwrap_or("diffusion") == "diffusion"

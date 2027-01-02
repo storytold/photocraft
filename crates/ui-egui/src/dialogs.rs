@@ -207,6 +207,11 @@ pub(crate) mod params {
         ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily { check: Some(paste_vector_ui::check), ..ParamFamily::new(paste_vector_ui::owns, paste_vector_ui::run) },
         ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
+        ParamFamily {
+            cancel: Some(crate::bitmap_dialog::halftone_screen::cancel),
+            document: Some(crate::bitmap_dialog::halftone_screen::document),
+            ..ParamFamily::new(crate::bitmap_dialog::halftone_screen::owns, crate::bitmap_dialog::halftone_screen::run)
+        },
         ParamFamily { document: Some(hyphenation_dialog::document), ..ParamFamily::new(hyphenation_dialog::owns, hyphenation_dialog::run) },
         ParamFamily {
             check: Some(justification_dialog::check),

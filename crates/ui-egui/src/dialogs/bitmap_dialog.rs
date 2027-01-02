@@ -1,19 +1,25 @@
 //! Image › Mode › Bitmap… (#5559), laid out like Photoshop's dialog: Resolution (Input, read-only,
 //! and Output, in pixels/inch or pixels/centimeter), Method (Use: 50% Threshold, Pattern Dither,
-//! Diffusion Dither, Halftone Screen, Custom Pattern) with the Custom Pattern picker over the
+//! Diffusion Dither, Halftone Screen…, Custom Pattern) with the Custom Pattern picker over the
 //! pattern library, live only for Custom Pattern and greyed otherwise (#29013). The Halftone Screen
-//! settings (Frequency in lines/inch or lines/centimeter, Angle, Shape), which Photoshop asks for
-//! in a second dialog after OK, show only while Halftone Screen is the method.
+//! settings (Frequency in lines/inch or lines/centimeter, Angle, Shape) are asked for in a second
+//! dialog after OK, as in Photoshop ([`halftone_screen`], #28996), so choosing the method does not
+//! change this dialog's size.
 //!
 //! It is the filter dialog of `image.mode.bitmap` with its own rows ([`params`]): the fields are
-//! the command's params (`resolution` in pixels/inch, `frequency` in lines/inch), so OK, the live
-//! preview, `ui.dialog.set` and `ui.dialog.confirm` work as for every filter dialog.
+//! the command's params (`resolution` in pixels/inch), so OK, the live preview, `ui.dialog.set`
+//! and `ui.dialog.confirm` work as for every filter dialog. The Halftone Screen settings are fields
+//! without rows ([`defaults`]): the preview of Halftone Screen… shows the last used screen, and
+//! OK with that method opens the second dialog on them instead of converting.
 
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamKind};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+use serde_json::Value;
 
 use crate::PhotocraftApp;
+
+pub(crate) mod halftone_screen;
 
 pub(crate) const COMMAND: &str = "image.mode.bitmap";
 
@@ -28,7 +34,7 @@ const METHODS: [(&str, &str); 5] = [
     ("threshold", "50% Threshold"),
     ("pattern", "Pattern Dither"),
     ("diffusion", "Diffusion Dither"),
-    ("halftone", "Halftone Screen"),
+    ("halftone", "Halftone Screen…"),
     ("customPattern", "Custom Pattern"),
 ];
 
@@ -41,12 +47,17 @@ fn input_resolution(app: &PhotocraftApp) -> f64 {
 }
 
 /// Open defaults: Output starts at the document's resolution (Input, as in Photoshop), Custom
-/// Pattern at the Patterns panel's pattern.
+/// Pattern at the Patterns panel's pattern, and the Halftone Screen settings, which have no rows
+/// here, at the ones last confirmed in the Halftone Screen dialog.
 pub(crate) fn defaults(app: &PhotocraftApp, f: &mut DialogFields) {
     // One draw for this opening: every preview and OK show the same grain, and a recorded step does not keep it.
     let seed = photocraft_engine::filters_ext::fresh_seed();
     f.set(photocraft_engine::mode_cmds::BITMAP_DIALOG_SEED, FieldValue::Number(f64::from(seed)));
     f.set("resolution", FieldValue::Number(input_resolution(app)));
+    let (frequency, angle, shape) = halftone_screen::last_used(app.ctx());
+    f.set(halftone_screen::FREQUENCY_KEY, FieldValue::Number(frequency));
+    f.set(halftone_screen::ANGLE_KEY, FieldValue::Number(angle));
+    f.set(halftone_screen::SHAPE_KEY, FieldValue::Text(shape));
     match photocraft_engine::pattern_cmds::resolve(&app.session, "") {
         Some(p) => f.set("pattern", FieldValue::Text(p.id.to_string())),
         None => {
@@ -86,6 +97,18 @@ pub(crate) fn keep_method_on_close(ctx: &egui::Context, dialog: HostedParamDialo
     })
 }
 
+/// Gives the editor `form` of a recorded step the Halftone Screen settings of the step's `values`, which it has no
+/// rows for: the settings the step names, and the command's defaults for the ones it leaves out or names outside what the
+/// command accepts (a frequency of 1 to 999, an angle of -180 to 180, a listed shape).
+/// The Halftone Screen dialog opens on them when the editor is confirmed.
+pub(crate) fn keep_recorded_halftone(form: &mut HostedParamDialog, values: &Value) {
+    use halftone_screen::{ANGLE_KEY, FACTORY, FREQUENCY_KEY, SHAPE_KEY};
+    // A value the command would refuse or clamp (a hand-made or imported step's) falls back to the command's default.
+    form.set_field(FREQUENCY_KEY, FieldValue::Number(halftone_screen::valid_frequency(values).unwrap_or(FACTORY.0)));
+    form.set_field(ANGLE_KEY, FieldValue::Number(halftone_screen::valid_angle(values).unwrap_or(FACTORY.1)));
+    form.set_field(SHAPE_KEY, FieldValue::Text(halftone_screen::valid_shape(values).unwrap_or(FACTORY.2).to_owned()));
+}
+
 /// The dialog's rows. The filter dialog's opener gives the dialog the Custom Pattern rows.
 pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
     let input = input_resolution(app);
@@ -113,26 +136,13 @@ pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
         // Always in the dialog, as in the reference application: live only for Custom Pattern, greyed for the other methods
         // (#29013).
         Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(None)).enabled_when_in("method", ["customPattern"]),
-        Param::number_with_units(
-            "frequency",
-            tl!("Frequency:"),
-            53.0,
-            1.0,
-            3,
-            vec![
-                NumberUnit::new("lpi", UnitKind::LinesPerInch, tl!("Lines/Inch"), 1.0),
-                NumberUnit::new("lpcm", UnitKind::LinesPerCentimetre, tl!("Lines/Centimeter"), CM),
-            ],
-        )
-        .bounds(Some(FREQUENCY.0), Some(FREQUENCY.1))
-        .visible_when("method", "halftone"),
-        Param::new("angle", tl!("Angle:"), ParamKind::angle(45.0)).visible_when("method", "halftone"),
-        Param::new("shape", tl!("Shape:"), ParamKind::choice(choice(&SHAPES), Some("round".to_string()))).visible_when("method", "halftone"),
     ]
 }
 
 #[cfg(test)]
 mod cancel_memory_tests;
+#[cfg(test)]
+mod halftone_dialog_tests;
 #[cfg(test)]
 mod tests;
 

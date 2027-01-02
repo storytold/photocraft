@@ -3434,6 +3434,21 @@ fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: 
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, mut result: ParamResult) -> Result<Value, String> {
+    // A screen still asked for by an earlier Bitmap dialog ends first (whatever method this one has): the dialog ids repeat, so
+    // this one would otherwise be taken for that one's Record Again editor or playing action (#28996).
+    // A dialog the command's mode check refuses ends nothing and is refused here, its preview with it.
+    if command == crate::bitmap_dialog::COMMAND {
+        if let Err(error) = crate::bitmap_dialog::halftone_screen::refused(app) {
+            app.filter_preview = None;
+            // A playing action stops at its step; while a screen waits, the token is that conversion's and stays.
+            if crate::bitmap_dialog::halftone_screen::waiting(app).is_none() {
+                let token = crate::actions::token_of(app, result.id);
+                abandon(app, token);
+            }
+            return Err(error);
+        }
+        crate::bitmap_dialog::halftone_screen::supersede(app, ctx);
+    }
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
@@ -3442,6 +3457,10 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         let params = with_exr_parts_source(app, key, params);
         let params = crate::actions::playback_params(app, key, &result.fields, params);
         let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, key, params);
+        // Bitmap with Halftone Screen… asks for the screen in a second dialog before the step is recorded again (#28996).
+        if crate::bitmap_dialog::halftone_screen::asks(key, &params) {
+            return crate::bitmap_dialog::halftone_screen::open(app, result, params, Value::Null, crate::bitmap_dialog::halftone_screen::Then::RecordAgain);
+        }
         return crate::actions::record_again::confirm(app, dialog, key, params);
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
@@ -3496,6 +3515,14 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
                 }
                 outcome
             });
+        }
+        return outcome;
+    }
+    // Bitmap with Halftone Screen… asks for the screen in a second dialog, whose OK converts (#28996).
+    if crate::bitmap_dialog::halftone_screen::asks(command, &params) {
+        let outcome = crate::bitmap_dialog::halftone_screen::open(app, result, params, captured, crate::bitmap_dialog::halftone_screen::Then::Convert(token));
+        if outcome.is_err() {
+            abandon(app, token);
         }
         return outcome;
     }
@@ -3697,6 +3724,11 @@ pub(super) fn finish(
         && cmd == super::conditional_mode_change_dialog::COMMAND
     {
         super::conditional_mode_change_dialog::remember(app, &params, r);
+    }
+    // Halftone Screen… keeps its screen once the conversion ran (or started as a background job), before the playing action
+    // resumes and can fail after it.
+    if outcome.is_ok() && cmd == crate::bitmap_dialog::COMMAND && crate::bitmap_dialog::halftone_screen::asks(&cmd, &params) {
+        crate::bitmap_dialog::halftone_screen::remember(ctx, &result.fields);
     }
     // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
     if let Ok(r) = &outcome
