@@ -86,8 +86,15 @@ fn warning(ui: &mut egui::Ui) {
 pub struct RowsOutput {
     pub key: Option<String>,
     pub out_of_range: Option<RangeAlert>,
-    /// The rows' own tip widget ([`color_replacement_rows`]) set the angle or the roundness.
-    pub tip_set: bool,
+    /// What the rows' own tip widget ([`color_replacement_rows`]) set in this pass.
+    pub tip_set: TipSet,
+}
+
+/// The components of the brush's tip the tip widget changed in a pass.
+#[derive(Clone, Copy, Default)]
+pub struct TipSet {
+    pub angle: bool,
+    pub roundness: bool,
 }
 
 /// The Background Eraser's rows (#11910) under the compact picker's head, in the reference's order: Spacing (1 to 1000 %), the Angle and Roundness fields,
@@ -123,7 +130,7 @@ fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control:
     // The tip widget comes last in Tab order, so Tab goes from it to Size, as from its place in the head.
     let after_widget = egui::Id::unique("photocraft.compact_popup.after_tip_widget");
     focus::reserve_slot(ui.ctx(), after_widget);
-    let (widget_key, tip_set) = if tip_widget { tip_widget_row(ui, brush) } else { (None, false) };
+    let (widget_key, tip_set) = if tip_widget { tip_widget_row(ui, brush) } else { (None, TipSet::default()) };
     let tip = focus::fill_slot(&ui.ctx().clone(), after_widget, || {
         let tip = tip_rows(ui, brush, min_roundness);
         pen_rows(ui, brush, tolerance_control);
@@ -133,18 +140,20 @@ fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control:
 }
 
 /// The tip widget as the picker's head draws it. It takes the focus when the popup opens, as it does in the head: in
-/// the Size field the first Escape would only leave the field. Returns the coalesce key of an edit and whether there
-/// was one.
-fn tip_widget_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>, bool) {
+/// the Size field the first Escape would only leave the field. Returns the coalesce key of an edit and which of the
+/// angle and the roundness it changed.
+fn tip_widget_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>, TipSet) {
     let words = Env::of(ui).words::<BrushPresetWords>();
     let mut tip = TipAngle::new(f64::from(brush.angle), f64::from(brush.roundness));
     let shown = tip;
     let out = TipEllipse::new(words.tip.clone(), Bind::bound(&mut tip)).tooltip(words.tip_tooltip.clone()).least_roundness(0.0).default_stop().show(ui);
     if tip == shown {
-        return (None, false);
+        return (None, TipSet::default());
     }
-    (brush.angle, brush.roundness) = (tip.degrees as f32, tip.roundness as f32);
-    (out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)), true)
+    let (angle, roundness) = (tip.degrees as f32, tip.roundness as f32);
+    let set = TipSet { angle: angle != brush.angle, roundness: roundness != brush.roundness };
+    (brush.angle, brush.roundness) = (angle, roundness);
+    (out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)), set)
 }
 
 /// The compact picker's numeric fields edit the same brush as its tip widget.
@@ -158,7 +167,7 @@ fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, min_roundness: f64) ->
         brush.roundness = (roundness / 100.0).clamp(min_roundness as f32 / 100.0, 1.0);
     }
     let key = [&angle, &round].into_iter().flat_map(|cell| cell.events.iter()).find_map(|e| crate::history_keys::coalesce("brush", e));
-    RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range), tip_set: false }
+    RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range), tip_set: TipSet::default() }
 }
 
 /// The Spacing slider (1 to 1000 %, whole percents). Returns the coalesce key of an edit and the alert

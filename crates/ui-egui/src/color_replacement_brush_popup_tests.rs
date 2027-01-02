@@ -325,6 +325,21 @@ fn escape_takes_back_the_tip_widgets_angle_but_not_a_typed_one() {
     }
 }
 
+/// A roundness typed before the tip widget turned the angle is not the widget's: Escape keeps it.
+#[test]
+fn escape_keeps_a_typed_roundness_when_the_tip_widget_only_turned_the_angle() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        type_into(&mut h, "Roundness", "40");
+        turn_tip_widget(&mut h);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        let brush = &h.state().session.tools.brush;
+        assert_eq!(brush.angle, 0.0, "{how:?}: the widget's angle is taken back");
+        assert!((brush.roundness - 0.4).abs() < 1e-4, "{how:?}: the typed roundness stays");
+    }
+}
+
 /// The popup opens with the focus on the tip widget, not in the Size field, so one Escape closes it.
 #[test]
 fn one_escape_closes_the_untouched_popup() {

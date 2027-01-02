@@ -221,8 +221,8 @@ struct CompactRows {
     tolerance: Option<String>,
     key: Option<String>,
     out_of_range: Option<RangeAlert>,
-    /// The rows' own tip widget set the angle or the roundness in this pass.
-    tip_set: bool,
+    /// What the rows' own tip widget set in this pass.
+    tip_set: crate::bg_eraser_popup::TipSet,
 }
 
 /// Whether `tool`'s compact rows draw the tip widget, between Spacing and Angle, instead of the picker's head: the
@@ -233,7 +233,7 @@ fn tip_widget_in_rows(tool: Tool) -> bool {
 
 impl CompactRows {
     fn new(tool: Tool, brush: &BrushSettings, tolerance: Option<&String>) -> Self {
-        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.cloned(), key: None, out_of_range: None, tip_set: false }
+        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.cloned(), key: None, out_of_range: None, tip_set: Default::default() }
     }
 
     /// Draws the tool's rows.
@@ -306,8 +306,12 @@ fn revert_tip_on_escape(
     let tip = |brush: &BrushSettings| (brush.angle, brush.roundness);
     let now = tip(&rows.brush);
     let mut held = held.unwrap_or(TipOpened { opened: tip(&rows.before), set: tip(&rows.before) });
-    if rows.tip_set {
-        held.set = now;
+    // Only the components the widget changed: a value typed before the edit is not the widget's.
+    if rows.tip_set.angle {
+        held.set.0 = now.0;
+    }
+    if rows.tip_set.roundness {
+        held.set.1 = now.1;
     }
     if open {
         ui.ctx().data_mut(|data| data.insert_temp(id, held));
