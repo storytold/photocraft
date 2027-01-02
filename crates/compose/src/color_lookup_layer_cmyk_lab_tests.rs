@@ -55,3 +55,38 @@ fn cmyk_and_lab_keep_applying_the_lut_at_the_depths_not_measured() {
         }
     }
 }
+
+/// #36298: an unapplied Color Lookup layer in an 8-bit CMYK or Lab document must stay on the native
+/// compositor so flattening keeps the exact stored values of the hidden-layer document.
+#[test]
+fn cmyk_and_lab_8bit_flatten_with_color_lookup_stays_native_and_matches_hidden() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::{Document, Layer, LayerContent};
+    use photocraft_geom::Size;
+
+    for (mode, fmt, px) in [
+        (ColorMode::Cmyk, PixelFormat::CMYKA8, [0.25, 0.55, 0.15, 0.35, 1.0].as_slice()),
+        (ColorMode::Lab, PixelFormat::new(ColorMode::Lab, SampleType::U8, true), [0.6, 0.85, 0.15, 1.0].as_slice()),
+    ] {
+        let mut doc = Document::new("doc", Size::new(4, 4), mode, SampleType::U8);
+        let mut bg = Layer::raster("Background", fmt);
+        bg.surface_mut().unwrap().fill_rect(doc.bounds(), px);
+        doc.layers.push(bg);
+        let hidden = crate::flatten_to_surface(&doc, fmt, None);
+
+        let lookup = Layer { content: LayerContent::Adjustment(inverting()), ..Layer::raster("Lookup", fmt) };
+        doc.layers.push(lookup);
+        if mode == ColorMode::Cmyk {
+            assert!(crate::native::InkStack::new(&doc).is_some(), "CMYK InkStack must keep an inactive 8-bit Color Lookup layer native");
+            assert!(crate::cmyk::supports(&doc), "cmyk::supports must accept an inactive 8-bit Color Lookup layer");
+        } else {
+            assert!(crate::native_lab::LabStack::new(&doc).is_some(), "Lab LabStack must keep an inactive 8-bit Color Lookup layer native");
+        }
+        let shown = crate::flatten_to_surface(&doc, fmt, None);
+        assert_eq!(
+            shown.read_region(doc.bounds()),
+            hidden.read_region(doc.bounds()),
+            "{mode:?}: flattening with inactive Color Lookup must match hidden layer"
+        );
+    }
+}

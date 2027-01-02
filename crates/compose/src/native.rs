@@ -147,6 +147,15 @@ fn collect<'a>(layers: &'a [Layer], depth: SampleType, adjustments: bool, items:
             }
             continue;
         }
+        if let LayerContent::Adjustment(adj) = &layer.content
+            && adjust::color_lookup_unapplied(adj, Some(depth), ColorMode::Cmyk)
+            && layer.blend == BlendMode::Normal
+            && !layer.clipped
+            && !crate::effects::has_effects(layer)
+            && layer.advanced.knockout == photocraft_doc::Knockout::None
+        {
+            continue;
+        }
         let item = match plain(layer) {
             Some(s) => Item::Layer(s, alpha, mask),
             None if adjustments => Item::Adjust(ink_op(layer, depth)?, alpha, mask),

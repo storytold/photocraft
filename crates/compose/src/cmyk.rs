@@ -55,7 +55,7 @@ impl CmykBuffer {
 /// Whether [`render_cmyk`] composites `doc` natively (a CMYK document made only of layers this
 /// path handles; invisible layers don't count).
 pub fn supports(doc: &Document) -> bool {
-    doc.mode == ColorMode::Cmyk && stack_supported(&doc.layers, 0)
+    doc.mode == ColorMode::Cmyk && stack_supported(&doc.layers, doc.depth, 0)
 }
 
 /// A single source can go straight through the profile. Once layers mix, including Normal
@@ -85,11 +85,11 @@ fn clip_groups(layers: &[Layer]) -> impl Iterator<Item = (&Layer, &[Layer])> {
     })
 }
 
-fn stack_supported(layers: &[Layer], depth: u32) -> bool {
+fn stack_supported(layers: &[Layer], sample_type: SampleType, depth: u32) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
-    clip_groups(layers).all(|(base, clipped)| !base.visible || layer_supported(base, clipped, depth))
+    clip_groups(layers).all(|(base, clipped)| !base.visible || layer_supported(base, clipped, sample_type, depth))
 }
 
 /// What every natively composited layer needs, whatever its content.
@@ -120,7 +120,7 @@ fn cmyk_pixels(l: &Layer) -> bool {
     }
 }
 
-fn layer_supported(l: &Layer, clipped: &[Layer], depth: u32) -> bool {
+fn layer_supported(l: &Layer, clipped: &[Layer], sample_type: SampleType, depth: u32) -> bool {
     if !plain(l) || advanced::clips_individually(l, clipped) {
         return false;
     }
@@ -136,13 +136,13 @@ fn layer_supported(l: &Layer, clipped: &[Layer], depth: u32) -> bool {
                 && (separable(l.blend) || l.blend == BlendMode::PassThrough)
                 // A pass-through group with clipped layers mixes them through its isolated rendering.
                 && !(passes_through(l) && clipped.iter().any(|c| c.visible))
-                && stack_supported(&g.children, depth + 1)
+                && stack_supported(&g.children, sample_type, depth + 1)
         }
-        LayerContent::Adjustment(a) => ink_adjustment(a) && separable(l.blend),
+        LayerContent::Adjustment(a) => ink_adjustment_in(a, sample_type) && separable(l.blend),
         // A filter runs on the RGB compositor's composite.
         LayerContent::Filter(_) => false,
     };
-    content && clipped.iter().filter(|c| c.visible).all(|c| plain(c) && (cmyk_pixels(c) || adjusts_inks(c)) && separable(c.blend))
+    content && clipped.iter().filter(|c| c.visible).all(|c| plain(c) && (cmyk_pixels(c) || adjusts_inks_in(c, sample_type)) && separable(c.blend))
 }
 
 /// Adjustments whose CMYK result is defined ink by ink, applied here on ink values: Invert and
@@ -155,8 +155,13 @@ fn ink_adjustment(a: &Adjustment) -> bool {
     }
 }
 
-fn adjusts_inks(l: &Layer) -> bool {
-    matches!(&l.content, LayerContent::Adjustment(a) if ink_adjustment(a))
+/// [`ink_adjustment`], plus Color Lookup layers that leave 8-bit CMYK inks unchanged (#36298).
+fn ink_adjustment_in(a: &Adjustment, sample_type: SampleType) -> bool {
+    ink_adjustment(a) || super::adjust::color_lookup_unapplied(a, Some(sample_type), ColorMode::Cmyk)
+}
+
+fn adjusts_inks_in(l: &Layer, sample_type: SampleType) -> bool {
+    matches!(&l.content, LayerContent::Adjustment(a) if ink_adjustment_in(a, sample_type))
 }
 
 /// A group whose children composite straight into the backdrop (the compositor's rule).
