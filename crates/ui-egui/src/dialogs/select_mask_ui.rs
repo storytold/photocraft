@@ -326,16 +326,17 @@ pub(crate) fn on_mask_params() -> Value {
     json!({ ON_MASK: true })
 }
 
-/// Opens the workspace on the selection (or the active layer's mask when there is no selection): the Select menu and
-/// the toolbar route.
+/// Opens the workspace on the selection (or the active layer's mask when there is no selection): the Select menu, its
+/// shortcut and the options bar button. With neither, it opens on an empty mask and its tools make the selection
+/// (#18178, #31860).
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    open_with(app, true, false)
+    open_with(app, false)
 }
 
 /// Opens the workspace on the targeted layer mask, also with a selection standing (#31862 leaves the entries that are
 /// about the mask as they were).
 pub(crate) fn open_on_mask(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    open_with(app, true, true)
+    open_with(app, true)
 }
 
 /// [`open`], or [`open_on_mask`] when `params` carry [`ON_MASK`].
@@ -343,23 +344,14 @@ pub(crate) fn open_routed(app: &mut PhotocraftApp, params: &Value) -> Result<Dia
     if params.get(ON_MASK).and_then(Value::as_bool) == Some(true) { open_on_mask(app) } else { open(app) }
 }
 
-/// Opens the workspace for the options-bar button, which stays enabled with no selection and no layer mask (#18178):
-/// the workspace opens on the document and its tools make the selection. The Select menu keeps [`open`]'s refusal.
-pub(crate) fn open_without_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    open_with(app, false, false)
-}
-
 /// `on_mask`: the entry is about the layer mask, so a targeted mask is the start even with a selection.
-fn open_with(app: &mut PhotocraftApp, needs_selection: bool, on_mask: bool) -> Result<DialogId, String> {
+fn open_with(app: &mut PhotocraftApp, on_mask: bool) -> Result<DialogId, String> {
     // Opening again would drop the open workspace's work: edit it with `ui`, or cancel it.
     if app.framework.dialogs.is_open::<Hosted>() {
         return Err("Select and Mask is already open".into());
     }
-    // The document mode refuses both openers with its own reason, before the selection is explained.
+    // The document mode refuses with its own reason.
     photocraft_engine::smartselect_cmds::select_mask_document(&app.session)?;
-    if needs_selection && let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
-        return Err(format!("Select and Mask needs a selection or a layer mask ({why})"));
-    }
     let mask_targeted = app.layer_mask_targeted();
     let st = app.session.active().ok_or("no document")?;
     // From the Select menu and the toolbar a selection is what is refined, and a targeted layer mask supplies the start
@@ -484,10 +476,28 @@ fn run_held_ok(app: &mut PhotocraftApp, id: DialogId) {
     }
 }
 
+/// Whether OK has nothing to apply: Output To Selection, no selection and no layer mask on the active layer, and no
+/// edit that draws a selection (the same set the command accepts without a selection).
+fn closes_empty(app: &PhotocraftApp, params: &Value) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let masked = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
+    let draws = params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
+        edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
+    });
+    let to_selection = params.get("output").and_then(Value::as_str).is_none_or(|o| o == "selection");
+    to_selection && st.doc.selection.is_none() && !masked && !draws
+}
+
 /// Runs `select.refineEdge` for OK's `command`; a failure goes to the status bar.
 fn run_ok(app: &mut PhotocraftApp, command: &SelectMaskCommand) -> Result<Value, String> {
     let target_mask = source(app).is_some_and(|s| s.target_mask);
-    let answer = app.run(CMD, command_params(command, target_mask));
+    let params = command_params(command, target_mask);
+    // A workspace opened on nothing and left without drawing anything has nothing to refine: it closes and there is
+    // still no selection, as in the reference application (#31860). The command keeps refusing such a call.
+    if closes_empty(app, &params) {
+        return Ok(json!({ "output": "selection", "selected": false }));
+    }
+    let answer = app.run(CMD, params);
     if let Err(e) = &answer {
         app.ui.status = e.clone();
         app.ui.status_error = true;
@@ -617,6 +627,14 @@ fn compute(job: Job, cancel: &Cancel) -> Result<Computed, String> {
     };
     // With no edits yet, the selection Select and Mask starts from is where the first one starts.
     let mut base_cache = BaseCache { k, revision: job.revision, edits: Vec::new(), base: start() };
+    if job.edits.is_empty() && base_cache.base.is_none() {
+        // Nothing selected and no mask: the preview starts from an empty selection, which the refinement accepts
+        // (the command refuses a call with neither, and that stays).
+        doc.selection = Some(Surface::new(photocraft_color::PixelFormat::GRAY8));
+        if let Some(o) = params.as_object_mut() {
+            o.remove("target");
+        }
+    }
     if !job.edits.is_empty() {
         let edits = parse(&job.edits)?;
         select_mask_edits::check_size(&edits, job.doc.bounds()).map_err(|e| e.to_string())?;
@@ -647,3 +665,7 @@ fn compute(job: Job, cancel: &Cancel) -> Result<Computed, String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "select_mask_open_empty_tests.rs"]
+mod open_empty_tests;

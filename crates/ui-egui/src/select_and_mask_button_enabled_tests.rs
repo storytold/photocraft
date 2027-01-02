@@ -1,5 +1,5 @@
 //! #18178: the options bar's Select and Mask… button stays enabled with no selection, and opens
-//! the workspace; the Select menu keeps today's `select.refineEdge` rule.
+//! the workspace; since #31860 the Select menu is enabled in that state too.
 use craft::ui::runtime::commands::CommandRef;
 use egui::vec2;
 use egui_kittest::{
@@ -28,7 +28,7 @@ fn options_bar_select_and_mask_stays_enabled_without_a_selection() {
     let mut app = app_with_doc();
     assert!(app.session.active().unwrap().doc.selection.is_none());
     assert!(button_state_enabled(&app), "options bar publishes enabled with no selection");
-    assert!(!crate::menus::is_enabled(&app, SELECT_AND_MASK), "Select menu stays greyed with no selection");
+    assert!(crate::menus::is_enabled(&app, SELECT_AND_MASK), "the Select menu is enabled with no selection too (#31860)");
 
     app.run("select.all", json!({})).unwrap();
     assert!(button_state_enabled(&app), "options bar stays enabled with a selection");
@@ -70,7 +70,7 @@ fn marquee_options_bar_button_is_live_without_a_selection() {
 fn clicking_the_marquee_button_without_a_selection_opens_the_workspace() {
     let mut h = harness();
     assert!(h.state().session.active().unwrap().doc.selection.is_none());
-    assert!(!crate::menus::is_enabled(h.state(), SELECT_AND_MASK), "the Select menu is greyed in this state");
+    assert!(crate::menus::is_enabled(h.state(), SELECT_AND_MASK), "the Select menu is enabled in this state (#31860)");
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Select and Mask…").click();
     h.run_steps(8);
     assert!(h.state().select_mask_target.is_some(), "the workspace opened: {:?}", h.state().ui.status);
@@ -96,7 +96,7 @@ fn unsupported_modes_keep_their_reason_in_the_shortcut_menu_and_workspace_refusa
         assert!(reason.contains("Bitmap and Indexed Color"), "{mode}: {reason}");
         let menu = crate::menus::invoke(&mut app, &ctx, SELECT_AND_MASK, json!({})).unwrap_err();
         assert!(menu.contains("Bitmap and Indexed Color") && !menu.contains("needs a selection"), "{mode}: {menu}");
-        let direct = crate::select_mask_ui::open_without_selection(&mut app).unwrap_err();
+        let direct = crate::select_mask_ui::open(&mut app).unwrap_err();
         assert!(direct.contains("Bitmap and Indexed Color") && !direct.contains("needs a selection"), "{mode}: {direct}");
         assert!(app.select_mask_target.is_none(), "{mode}");
     }
