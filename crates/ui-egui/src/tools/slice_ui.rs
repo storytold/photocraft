@@ -5,7 +5,7 @@
 
 use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
-use craft::behavior::{Buttons, CancelReason, Cursor, EditEvent, PointerButton, Wheel};
+use craft::behavior::{Buttons, CancelReason, Cursor, EditEvent, GesturePhase, PointerButton, Wheel};
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
     SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRefusal, SliceRules, SliceTool, SliceToolSettings,
@@ -45,9 +45,9 @@ pub struct SliceUi {
     /// The primary press owns the gesture until release, even if Ctrl or Command changes.
     #[serde(skip)]
     pub press_command: Option<bool>,
-    /// A new slice the tool has begun and not yet finished or cancelled.
+    /// The canvas tool's press has begun and the host has not yet reported its end: the tool can still get the release.
     #[serde(skip)]
-    pub drawing: bool,
+    pub tool_press: bool,
     /// The open Slice Options dialog, the slice it is for and the options it opened with.
     #[serde(skip)]
     pub options: Option<(DialogId, SliceTarget, SliceOptions)>,
@@ -57,9 +57,9 @@ pub struct SliceUi {
 }
 
 impl SliceUi {
-    /// Whether a new slice or a Move or Resize is under way: the tool or the overlay can still get its release.
+    /// Whether the tool's press or a Move or Resize is under way: the tool or the overlay can still get its release.
     fn gesture_open(&self) -> bool {
-        self.drawing || self.preview.is_some()
+        self.tool_press || self.preview.is_some()
     }
 }
 
@@ -456,7 +456,14 @@ impl CanvasTool for SlicePass<'_> {
 /// `Select { number: None }` then `Refused(Locked)`: as in the reference, it opens the locked alert and keeps the
 /// selection (#26589). Only that pair is skipped; the Delete key's refusal and the Slice tool's locked press keep the
 /// status message.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, response: &ToolHostResponse) {
+    // A press the tool claims (a click, a drag, or a slice being drawn) runs from the host's Begin to its Commit or
+    // Cancel, which can come a pass after the button came up.
+    match response.gesture {
+        Some(GesturePhase::Begin) if is_slice_tool(app.ui.tool) => app.ui.slices.tool_press = true,
+        Some(GesturePhase::Commit | GesturePhase::Cancel) => app.ui.slices.tool_press = false,
+        _ => {}
+    }
     let events = state.take_events();
     let select = (app.ui.tool == Tool::SliceSelect) != app.ui.slices.press_command.unwrap_or(false);
     let locked_press = select
@@ -584,12 +591,7 @@ fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>, prec
 /// Carries out one event of the tool or the overlay.
 pub(crate) fn apply(app: &mut PhotocraftApp, event: SliceEvent) {
     match event {
-        SliceEvent::Draw(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
-            app.ui.slices.drawing = false;
-            draw(app, after);
-        }
-        SliceEvent::Draw(EditEvent::Begin { .. }) => app.ui.slices.drawing = true,
-        SliceEvent::Draw(EditEvent::Cancel { .. }) => app.ui.slices.drawing = false,
+        SliceEvent::Draw(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => draw(app, after),
         SliceEvent::Draw(_) => {}
         SliceEvent::Move { number, event, .. } | SliceEvent::Resize { number, event, .. } => edit_slice(app, number, event),
         SliceEvent::Select { number, .. } => app.ui.slices.selected = number,
