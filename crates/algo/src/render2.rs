@@ -1483,7 +1483,8 @@ pub const DEFAULT_FRAME: u32 = 19;
 pub struct FrameSpec {
     /// 1-based design (see [`FRAME_STYLES`]).
     pub frame: u32,
-    /// Distance of the frame from the canvas edge (1–100).
+    /// Distance of the frame from the canvas edge (1–100). The frames and line boxes (17 to 24) use their own
+    /// calibrated scale, see `frame_designs`.
     pub margin: f32,
     /// Ornament size 1–100.
     pub size: f32,
@@ -1493,7 +1494,7 @@ pub struct FrameSpec {
     pub lines: u32,
     /// Line / vine thickness 1–200.
     pub thickness: f32,
-    /// 0–100 %: fade the ornaments towards the inside.
+    /// 0–100 %: fade the ornaments towards the inside. The frames and line boxes have none and ignore it.
     pub fade: f32,
     pub vine_color: [f32; 4],
     pub flower_color: [f32; 4],
@@ -1922,7 +1923,9 @@ pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
         }
     }
     let fade = spec.fade.clamp(0.0, 100.0) / 100.0;
-    if fade > 0.0 {
+    // A frame or line box has no ornaments to fade: its overlapping outlines would each lose alpha and add back up.
+    let whole_frame = layout.style.starts_with("bevel") || layout.style.starts_with("lineBox");
+    if fade > 0.0 && !whole_frame {
         layout.apply_fade(&mut out, fade, canvas);
     }
     out

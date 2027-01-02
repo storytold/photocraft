@@ -148,7 +148,7 @@ impl FrameBox {
     /// A solid frame. Doubled corners make it two frames, one inside the other.
     fn bevel(&self, out: &mut Vec<Prim>, colour: [f32; 4], invert: bool) {
         let w = self.width;
-        if self.corner == Corner::Doubled && w >= 5.0 {
+        if self.corner == Corner::Doubled && w >= 2.5 {
             self.band(out, colour, 0.0, w * 0.4, invert);
             self.band(out, colour, w * 0.6, w, invert);
         } else {

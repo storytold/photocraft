@@ -377,3 +377,16 @@ fn odd_values_do_not_panic() {
     composite(&mut tiny, &picture_frame(&FrameSpec::default(), small), small, None);
     assert!(!tiny.content_bounds().is_empty() && tiny.rgba(16, 16)[3] == 0.0, "a 32 px canvas still gets a frame with a free middle");
 }
+
+#[test]
+fn fade_leaves_frames_alone_and_a_small_doubled_frame_is_doubled() {
+    for name in BEVELS.into_iter().chain(LINE_BOXES) {
+        let plain = picture_frame(&measured(name), CANVAS);
+        let faded = picture_frame(&FrameSpec { fade: 50.0, ..measured(name) }, CANVAS);
+        assert_eq!(prims_hash(&plain), prims_hash(&faded), "{name}: Fade has no ornaments to act on");
+    }
+    // At a width under 5 px the doubled bevel is still two bands, so it is not the straight one.
+    let small = Rect::new(0, 0, 32, 32);
+    let draw = |name: &str| prims_hash(&picture_frame(&FrameSpec { frame: number(name), margin: 4.0, size: 50.0, ..Default::default() }, small));
+    assert_ne!(draw("bevelDoubled"), draw("bevelStraight"));
+}

@@ -53,6 +53,8 @@ const MEDIAN: &str = "filter.noise.median";
 const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+/// The Angle Picture Frame's dialog opens at, in degrees.
+const PICTURE_FRAME_ANGLE: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -71,6 +73,16 @@ fn round_corners_default(command: &str, p: &mut Param) {
         && let ParamKind::Range { default, .. } = &mut p.kind
     {
         *default = ROUND_CORNERS_RADIUS;
+    }
+}
+
+/// A Picture Frame step without `angle` turns nothing, so the command's text says 0; the dialog opens at 10 (#31598).
+fn picture_frame_angle_default(command: &str, p: &mut Param) {
+    if command == photocraft_engine::render_cmds::PICTURE_FRAME
+        && p.key == "angle"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = PICTURE_FRAME_ANGLE;
     }
 }
 
@@ -948,6 +960,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
+            picture_frame_angle_default(command, &mut p);
             filter_slider_scale(command, &mut p);
             color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {

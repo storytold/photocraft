@@ -13,8 +13,10 @@ use photocraft_raster::Surface;
 /// The size of a picture in pixels: about twice what a list row shows, so it stays sharp on a dense display.
 const WIDTH: i32 = 64;
 const HEIGHT: i32 = 48;
-/// The first design that is a whole frame or line box (after the sixteen ornaments) and the first after them.
-const FRAMES: std::ops::Range<usize> = 16..24;
+/// A bevelled frame or a line box, which the list shows whole. The other designs are ornaments.
+fn is_whole_frame(index: usize) -> bool {
+    FRAME_STYLES[index].starts_with("bevel") || FRAME_STYLES[index].starts_with("lineBox")
+}
 
 /// Picture Frame's Frame row with a picture before every design; any other row as it is. The designs' names and the
 /// stored value stay as they are.
@@ -46,7 +48,7 @@ pub(crate) fn picture(id: &str) -> Option<ColorImage> {
 /// a whole frame would leave its ornaments a pixel or two each.
 fn image(index: usize) -> ColorImage {
     let frame = index as u32 + 1;
-    let (spec, canvas) = if FRAMES.contains(&index) {
+    let (spec, canvas) = if is_whole_frame(index) {
         (FrameSpec { frame, margin: 6.0, size: 70.0, thickness: 60.0, ..FrameSpec::default() }, photocraft_geom::Rect::new(0, 0, WIDTH, HEIGHT))
     } else {
         (
