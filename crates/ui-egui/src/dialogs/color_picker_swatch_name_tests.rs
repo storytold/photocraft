@@ -82,7 +82,17 @@ fn add_to_swatches_asks_for_the_name_with_the_first_free_number_and_returns_to_t
     assert_eq!(top(h.state_mut())["id"], json!(picker.value().to_string()), "Escape returns to the picker");
     assert_eq!(swatches(h.state_mut()), before, "and adds nothing");
 
-    // Typing replaces the selected default name; Enter answers the top dialog's OK, not the picker's.
+    // Enter on the untouched default name answers the top dialog's OK, not the picker's, and adds the swatch under it.
+    h.get_by_label("Add to Swatches").click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let defaulted = swatches(h.state_mut());
+    assert_eq!(defaulted.len(), before.len() + 1);
+    assert!(defaulted.contains(&("Swatch 2".to_owned(), "#336699".to_owned())), "{defaulted:?}");
+    assert!(picker_open(&h, picker), "OK on the default name returns to the picker, which stays open");
+
+    // Typing replaces the selected default name.
     h.get_by_label("Add to Swatches").click();
     h.run_steps(4);
     h.event(egui::Event::Text("Sea".into()));
@@ -90,7 +100,7 @@ fn add_to_swatches_asks_for_the_name_with_the_first_free_number_and_returns_to_t
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     let after = swatches(h.state_mut());
-    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.len(), defaulted.len() + 1);
     assert!(after.contains(&("Sea".to_owned(), "#336699".to_owned())), "{after:?}");
     assert!(picker_open(&h, picker), "OK returns to the picker, which stays open");
 
@@ -100,10 +110,14 @@ fn add_to_swatches_asks_for_the_name_with_the_first_free_number_and_returns_to_t
     let dialog = top(h.state_mut())["id"].clone();
     for (name, count) in [("  ", after.len()), ("Deep Sea", after.len() + 1)] {
         assert_eq!(call(h.state_mut(), "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": name}))["ok"], true);
-        call(h.state_mut(), "ui.dialog.confirm", json!({"dialog": dialog}));
+        let confirmed = call(h.state_mut(), "ui.dialog.confirm", json!({"dialog": dialog}));
+        if !name.trim().is_empty() {
+            assert_eq!(confirmed["ok"], true, "{name:?}: {confirmed}");
+        }
         h.run_steps(2);
         assert_eq!(swatches(h.state_mut()).len(), count, "{name:?}");
         assert_eq!(top(h.state_mut())["id"] == dialog, name.trim().is_empty(), "only the blank name keeps the dialog open");
     }
+    assert!(picker_open(&h, picker), "confirming the name returns to the picker, which stays open");
     assert!(swatches(h.state_mut()).contains(&("Deep Sea".to_owned(), "#336699".to_owned())));
 }
