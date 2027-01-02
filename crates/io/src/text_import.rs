@@ -2,6 +2,27 @@
 
 use photocraft_doc::{Document, Layer, LayerContent, TextLayer};
 
+/// A model only PhotoCraft should read. Editable text still lives in TySh.
+pub(crate) const PRIVATE_TEXT: [u8; 4] = *b"PcTx";
+
+/// With a gap in the preserved TextIndex values, the native builder writes
+/// an empty dictionary in the object array. Photoshop 2020 refuses the file.
+/// Match the 0.24.6 resource and object layout too: a version or a gap alone
+/// is not enough to identify a PhotoCraft block.
+pub(crate) fn sparse_native_text(bytes: &[u8]) -> bool {
+    use photocraft_text::engine_data::Value as E;
+    let Some(tree) = photocraft_text::psd::parse_txt2(bytes) else { return false };
+    matches!(&tree, E::Dict(keys) if keys.len() == 3)
+        && tree.path(&["98", "0"]).and_then(E::as_i64) == Some(14)
+        && matches!(tree.get("0"), Some(E::Dict(keys)) if keys.iter().all(|(k, _)| k == "8" || k == "1"))
+        && tree.path(&["0", "8", "0"]).and_then(E::as_array).is_some()
+        && matches!(tree.get("1"), Some(E::Dict(keys)) if keys.len() == 1)
+        && tree.path(&["1", "1"]).and_then(E::as_array).is_some_and(|objects| {
+            objects.iter().any(|obj| matches!(obj, E::Dict(items) if items.is_empty()))
+                && objects.iter().any(|obj| obj.path(&["0", "5", "0"]).and_then(E::as_array).is_some())
+        })
+}
+
 /// Largest type raster the import draws on its own (pixels). The model comes from an untrusted
 /// file: an absurd type size, scale or box must not make opening it allocate gigabytes (the
 /// renderer's own guard is far larger). A layer over it keeps empty pixels, as before, until
