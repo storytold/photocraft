@@ -25,6 +25,10 @@ pub(crate) const STAGE_DOCUMENTS_FROM: u64 = 1 << 30;
 thread_local! {
     /// Where this thread's exports stage, instead of the process-wide scratch directory.
     pub(crate) static DIR_FOR_TESTS: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// Reads of staged data on this thread that still work; later ones fail like a broken disk.
+    pub(crate) static READS_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    /// Band parts this thread can still stage; later ones fail like a full disk.
+    pub(crate) static APPENDS_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
 struct Backing(StageFile);
@@ -35,6 +39,8 @@ impl ReadAt for Backing {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> craft_psd::Result<()> {
+        #[cfg(test)]
+        READS_LEFT.set(READS_LEFT.get().checked_sub(1).ok_or_else(|| PsdError::Read("test: scratch disk read failed".into()))?);
         self.0.read_exact_at(buf, offset).map_err(|e| PsdError::Read(format!("staged export data, {} bytes at offset {offset}: {e}", buf.len())))
     }
 }
@@ -49,6 +55,9 @@ impl Stage {
     /// A stage for a document of `raw_bytes` pixel bytes, when `from` asks for one at that size
     /// and a stage file can be made in the scratch directory.
     pub(crate) fn for_document(raw_bytes: u64, from: Option<u64>) -> Option<Arc<Self>> {
+        // With a test's stage folder, a save through `encode_with` stages at any size.
+        #[cfg(test)]
+        let from = if from == Some(STAGE_DOCUMENTS_FROM) && DIR_FOR_TESTS.with(|d| d.borrow().is_some()) { Some(0) } else { from };
         if raw_bytes < from? {
             return None;
         }
@@ -97,6 +106,8 @@ impl Stage {
 
     /// Appends one part of a channel written band by band; `None` when the write fails.
     fn append(&self, data: &[u8]) -> Option<u64> {
+        #[cfg(test)]
+        APPENDS_LEFT.set(APPENDS_LEFT.get().checked_sub(1)?);
         self.file.0.append(data).ok()
     }
 
@@ -166,21 +177,33 @@ impl Parts {
             self.joined.shrink_to_fit();
             return Ok(ChannelData::new(id, Some(compression), self.joined));
         };
-        let mut parts = Vec::with_capacity(self.parts.len() + 1);
-        if !head.is_empty() {
-            parts.push(Part::Kept(head.to_vec()));
-        }
-        parts.append(&mut self.parts);
-        let mut starts = Vec::with_capacity(parts.len());
-        let mut at = 0;
-        for p in &parts {
-            starts.push(at);
-            at += p.len();
-        }
-        let joined = Joined { file: stage.file.clone(), parts, starts, len: self.len };
-        let stored = Stored { source: Source::from_arc(Arc::new(joined)), offset: 0, len: self.len };
+        let stored = joined(&stage, head.to_vec(), self.parts);
         Ok(ChannelData { id, compression: Some(compression), data: Vec::new(), stored: Some(stored) })
     }
+
+    /// The merged image: `head` (its RLE row-count table) and then the parts of each plane, which
+    /// were made with `stage` and no head of their own.
+    pub(crate) fn join(stage: &Stage, head: Vec<u8>, planes: Vec<Parts>, compression: craft_psd::Compression) -> ImageData {
+        let parts = planes.into_iter().flat_map(|p| p.parts).collect();
+        ImageData { compression, data: Vec::new(), stored: Some(joined(stage, head, parts)) }
+    }
+}
+
+/// One range over `head` and then `staged`, whose staged parts are in the file of `stage`.
+fn joined(stage: &Stage, head: Vec<u8>, staged: Vec<Part>) -> Stored {
+    let mut parts = Vec::with_capacity(staged.len() + 1);
+    if !head.is_empty() {
+        parts.push(Part::Kept(head));
+    }
+    parts.extend(staged);
+    let mut starts = Vec::with_capacity(parts.len());
+    let mut at = 0;
+    for p in &parts {
+        starts.push(at);
+        at += p.len();
+    }
+    let joined = Joined { file: stage.file.clone(), parts, starts, len: at };
+    Stored { source: Source::from_arc(Arc::new(joined)), offset: 0, len: at }
 }
 
 /// A banded channel's bytes, in memory and in its staged parts. A read is split at the parts, so
