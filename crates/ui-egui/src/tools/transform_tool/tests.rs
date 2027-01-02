@@ -3642,6 +3642,8 @@ fn free_transform_selection_of_adjustment_layer_mask_previews_and_commits() {
         .unwrap();
     app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     app.sync_views();
+    // The part leaves the background colour behind (#27482).
+    app.run("tools.setColors", json!({"background": "#ffffff"})).unwrap();
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, Some(json!("mask")), "selection transform targets the mask");
@@ -3669,6 +3671,8 @@ fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() 
     app.ui.mask_target = true;
     app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
     app.sync_views();
+    // The part leaves the background colour behind (#27482).
+    app.run("tools.setColors", json!({"background": "#ffffff"})).unwrap();
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, Some(json!("mask")));

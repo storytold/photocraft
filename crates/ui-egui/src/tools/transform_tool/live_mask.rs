@@ -47,6 +47,18 @@ impl LiveMask {
     pub(super) fn new(lifted: photocraft_raster::Surface, revision: u64) -> Self {
         Self { lifted, revision, built: None, shown: None, drawn: 0, areas: VecDeque::new(), running: None, sync_limit: LIVE_MASK_SYNC_PIXELS }
     }
+
+    /// Drops the frame shown and the one on its way: they are of the old document, and the next one is built from the new.
+    fn restart(&mut self) {
+        self.rebuild();
+        self.shown = None;
+    }
+
+    /// Has the next frame built anew, from another colour of the vacated part. The frame shown stays until then.
+    pub(super) fn rebuild(&mut self) {
+        (self.built, self.running) = (None, None);
+        self.areas.clear();
+    }
 }
 
 /// The document to show while a lone layer mask's box is open, built again only when the box or the
@@ -113,14 +125,13 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
 }
 
 /// Brings the preview's document up to `doc`, the document after an edit made while the box is open:
-/// it keeps the mask vacated of the moving values and takes the rest from `doc`. The frame shown and the one
-/// on its way are of the old document, so they go; the next one is built from the new.
+/// it keeps the mask vacated of the moving values and takes the rest from `doc`.
 fn follow(doc: &Document, revision: u64, layer: LayerId, target: &serde_json::Value, pv: &mut super::OpenPreview) {
     let params = json!({ "target": target });
     let rest = photocraft_engine::transform_cmds::lone_target(&pv.doc, Some(layer), &params).ok().flatten().cloned();
     let Some(live) = pv.live_mask.as_mut() else { return };
-    (live.revision, live.built, live.shown, live.running) = (revision, None, None, None);
-    live.areas.clear();
+    live.revision = revision;
+    live.restart();
     let mut next = doc.clone();
     if let Some(rest) = rest
         && let Ok(Some(surf)) = photocraft_engine::transform_cmds::lone_target_mut(&mut next, Some(layer), &params)

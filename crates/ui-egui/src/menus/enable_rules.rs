@@ -533,7 +533,7 @@ fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_jso
 /// Without a selection, one pixel layer's own Lock all greys them too (#29665), and so does its Lock position while the
 /// layer's pixels are the target (#29740); a lock its group holds was not measured.
 ///
-/// A linked mask that `target` names and that moves by itself has its own rule
+/// A mask that `target` names and that moves by itself has its own rule
 /// ([`photocraft_engine::transform_cmds::linked_mask_locked`]), the one the box and the command ask.
 fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value) -> bool {
     let Some(st) = app.session.active() else { return false };
@@ -967,9 +967,8 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             return true;
         }
         // A linked mask or a filter mask transforms with its layer, so the lock refuses it there too; an unlinked mask
-        // transforms by itself.
-        let unlinked_mask = target == "mask" && active.and_then(|l| l.mask.as_ref()).is_some_and(|m| !m.linked);
-        if !unlinked_mask && locked() {
+        // transforms by itself, and only Lock all keeps a selected part of it.
+        if locked() {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask

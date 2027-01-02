@@ -677,6 +677,7 @@ fn warp_layer_inner(
             Some(sel) => crate::transform_cmds::move_gray_selected(
                 &m.surface,
                 sel,
+                None,
                 &|lifted, src| warp_mesh_surface_checked(lifted, src, &map, Fold::IN_PLACE, interp, Outline::Antialiased, ctl)?.ok_or(EngineError::Cancelled),
                 &whole,
             )?,

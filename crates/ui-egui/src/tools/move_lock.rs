@@ -2,7 +2,8 @@
 //! Move tool itself, or the Move tool standing in for ⌘ with another tool) on a layer it can't
 //! move opens that message as an alert instead of silently doing nothing: the Background and any
 //! position-locked layer when there is no selection, and a layer whose selected pixels can't
-//! float (`photocraft_engine::float_cmds::locked_for_float`) when there is one. The message comes when the pointer
+//! float (`photocraft_engine::float_cmds::locked_for_float`, or `photocraft_engine::transform_cmds::mask_part_locked` for a
+//! selected part of the targeted mask) when there is one. The message comes when the pointer
 //! starts to drag, except for the drag of one locked layer measured in #19855 ([`released_drag`]), which waits for the
 //! release; a plain click says nothing.
 
@@ -41,12 +42,24 @@ pub(crate) fn background_target(app: &PhotocraftApp) -> Option<BackgroundTarget>
         .then_some(BackgroundTarget { document: doc.id, layer, revision: state.revision })
 }
 
-/// The selected pixels can't float: only a fresh cut can be refused, so a floating piece is never
-/// locked. The selection family's ⌘-drag of pixels asks this.
+/// The selected pixels, or the selected part of the targeted mask, can't float: only a fresh cut can be refused, so a
+/// floating piece is never locked. The selection family's ⌘-drag of pixels asks this.
 pub fn pixels_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     photocraft_engine::float_cmds::floating(st).is_none()
-        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_float(&st.doc, l))
+        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| {
+            if mask_targeted(app) {
+                photocraft_engine::transform_cmds::mask_part_locked(&st.doc, l.id)
+            } else {
+                photocraft_engine::float_cmds::locked_for_float(&st.doc, l)
+            }
+        })
+}
+
+/// Does a drag of the selected part float the layer's mask, which Lock position doesn't hold (#27482)? Asks what the
+/// float itself takes: an adjustment layer whose own icon is targeted has no selected part to give.
+pub fn mask_targeted(app: &PhotocraftApp) -> bool {
+    app.with_mask_target("select.float", serde_json::Value::Null)["target"] == "mask"
 }
 
 /// In Indexed Color, Bitmap (#19857) and Multichannel (#25413) documents the Move tool moves the Background, unsnapped,
@@ -73,6 +86,7 @@ fn pixel_drag_locked(app: &PhotocraftApp) -> bool {
     }
     match photocraft_engine::float_cmds::floating(st) {
         Some(f) => st.doc.effective_locks(f.layer).pixels,
+        None if mask_targeted(app) => pixels_locked(app) || st.active_layer.is_some_and(|id| st.doc.effective_locks(id).pixels),
         None => st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l)),
     }
 }
