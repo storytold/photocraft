@@ -944,7 +944,7 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     // `method`, `smoothness` and `midpoints` alone edit the gradient; with a `color` too they are no gradient edit, and the
     // colour puts the colour glow back as it did before these keys existed.
     let gradient_given =
-        p.get("stops").is_some() || p.get("opacityStops").is_some() || (GRADIENT_KEYS.iter().any(|k| p.get(k).is_some()) && color_of(p, "color").is_none());
+        p.get("stops").is_some() || p.get("opacityStops").is_some() || (GRADIENT_KEYS.iter().any(|k| p.get(k).is_some()) && p.get("color").is_none());
     if p.get("stops").is_some() && !matches!(g.paint, FxPaint::Gradient(_)) {
         // The stops below replace this one's.
         g.paint = FxPaint::Gradient(gradient(&Value::Null));
@@ -956,6 +956,15 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
             let own: serde_json::Map<String, Value> = GRADIENT_KEYS.iter().filter_map(|k| p.get(k).map(|v| ((*k).to_string(), v.clone()))).collect();
             // Only a transparency curve without moved midpoints: the editable stops hold no midpoint, so the others
             // would change its shape.
+            // Transparency stops given that differ from the recorded ones are a new curve: the midpoint the page never
+            // shows would bend it.
+            if let (Some(source), Ok(Some(given))) = (&mut g.interpolation, opacity_stops_param(p, "layer.layerStyle")) {
+                let same = given.len() == source.opacity_stops.len()
+                    && given.iter().zip(&source.opacity_stops).all(|(a, b)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
+                if !same {
+                    source.opacity_midpoints.clear();
+                }
+            }
             let recorded_opacity = g
                 .interpolation
                 .as_ref()
@@ -1671,12 +1680,12 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none; a gradient of one colour fading from 100 at 0 to 0 at 1 is stored as that colour),"midpoints":[0.05..0.95,…]? (one per segment between the colour stops; 0.5 is halfway; others need a method other than custom; with a colour and no stops, midpoints, method and smoothness are ignored and the colour glow is put back),"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation of a gradient glow; omitted on a new gradient glow: straight stops; edits keep the recorded method; custom uses straight stops; ignored on a colour glow),"smoothness":0..100=100,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none; `stops` or `opacityStops` given with a `color` win over the colour; a gradient of one colour fading from 100 at 0 to 0 at 1 is stored as that colour),"midpoints":[0.05..0.95,…]? (one per segment between the colour stops; 0.5 is halfway; others need a method other than custom; with a colour and no stops or opacityStops, a list of numbers is ignored like method and smoothness and the colour glow is put back, and a list that is no list of numbers is refused),"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation of a gradient glow; omitted on a new gradient glow: straight stops; edits keep the recorded method; custom drops the record and uses its editable stops, with the recorded transparency stops unless their midpoints are off the middle, then the baked transparency stays; ignored on a colour glow),"smoothness":0..100=100,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none; a gradient of one colour fading from 100 at 0 to 0 at 1 is stored as that colour),"midpoints":[0.05..0.95,…]? (one per segment between the colour stops; 0.5 is halfway; others need a method other than custom; with a colour and no stops, midpoints, method and smoothness are ignored and the colour glow is put back),"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation of a gradient glow; omitted on a new gradient glow: straight stops; edits keep the recorded method; custom uses straight stops; ignored on a colour glow),"smoothness":0..100=100,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none; `stops` or `opacityStops` given with a `color` win over the colour; a gradient of one colour fading from 100 at 0 to 0 at 1 is stored as that colour),"midpoints":[0.05..0.95,…]? (one per segment between the colour stops; 0.5 is halfway; others need a method other than custom; with a colour and no stops or opacityStops, a list of numbers is ignored like method and smoothness and the colour glow is put back, and a list that is no list of numbers is refused),"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation of a gradient glow; omitted on a new gradient glow: straight stops; edits keep the recorded method; custom drops the record and uses its editable stops, with the recorded transparency stops unless their midpoints are off the middle, then the baked transparency stays; ignored on a colour glow),"smoothness":0..100=100,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",

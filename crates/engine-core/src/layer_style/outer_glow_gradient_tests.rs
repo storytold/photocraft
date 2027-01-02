@@ -74,3 +74,13 @@ fn a_malformed_midpoints_next_to_a_colour_is_refused() {
 fn custom_keeps_a_transparency_curve_with_a_moved_midpoint() {
     cases::custom_keeps_a_transparency_curve_with_a_moved_midpoint(KIND);
 }
+
+#[test]
+fn new_transparency_stops_drop_the_recorded_transparency_midpoints() {
+    cases::new_transparency_stops_drop_the_recorded_transparency_midpoints(KIND);
+}
+
+#[test]
+fn an_unparsable_colour_next_to_a_method_changes_nothing() {
+    cases::an_unparsable_colour_next_to_a_method_changes_nothing(KIND);
+}

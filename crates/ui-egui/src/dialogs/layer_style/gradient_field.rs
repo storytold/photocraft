@@ -141,10 +141,11 @@ pub(super) fn same(a: &GradientStops, b: &GradientStops) -> bool {
 }
 
 /// Whether `stops` are one colour fading to transparent as `fade` is, judged as the command judges a glow: every colour
-/// stop shows the fade's colour at 8 bits (where the stops stand does not matter), the colour midpoints are halfway and
+/// stop shows the same colour at 8 bits (where the stops stand does not matter), the colour midpoints are halfway and
 /// the transparency stops are the fade's.
 pub(super) fn is_fade_of(stops: &GradientStops, fade: &GradientStops) -> bool {
-    let Some(first) = fade.color.first() else { return false };
+    // The command judges the gradient's own colour, not the swatch's.
+    let Some(first) = stops.color.first() else { return false };
     let shown = |s: &ColorStop| [s.color.r, s.color.g, s.color.b].map(|v| (v * 255.0).round() as i32);
     let segments = stops.color.len().saturating_sub(1);
     !stops.color.is_empty()

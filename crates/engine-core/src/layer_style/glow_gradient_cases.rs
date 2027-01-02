@@ -234,6 +234,31 @@ pub(super) fn custom_keeps_a_transparency_curve_with_a_moved_midpoint(kind: &str
     assert_eq!(gr.opacity_stops, baked, "{kind}: the baked transparency stays");
 }
 
+/// Transparency stops that differ from the recorded ones are a new curve and drop the record's transparency midpoints;
+/// the same stops leave them alone.
+pub(super) fn new_transparency_stops_drop_the_recorded_transparency_midpoints(kind: &str) {
+    let mut s = session();
+    s.execute(&cmd(kind), json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "opacityStops": [[0, 100], [1, 40]], "method": "linear"})).unwrap();
+    let with_midpoint = |g: &mut Glow| {
+        if let Some(source) = &mut g.interpolation {
+            source.opacity_midpoints = vec![0.25];
+        }
+    };
+    replace_with_fx(&mut s, kind, json!({"opacityStops": [[0, 100], [1, 40]]}), with_midpoint).unwrap();
+    assert_eq!(record(&glow_of(&s, kind)).opacity_midpoints, vec![0.25], "{kind}: the same stops keep the midpoint");
+    replace_with_fx(&mut s, kind, json!({"opacityStops": [[0, 100], [1, 20]]}), with_midpoint).unwrap();
+    assert!(record(&glow_of(&s, kind)).opacity_midpoints.is_empty(), "{kind}: new stops start halfway");
+}
+
+/// A `color` that does not parse, next to a method, changes nothing: it is no gradient edit either.
+pub(super) fn an_unparsable_colour_next_to_a_method_changes_nothing(kind: &str) {
+    let mut s = session();
+    s.execute(&cmd(kind), json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "method": "linear"})).unwrap();
+    let before = glow_of(&s, kind);
+    replace(&mut s, kind, json!({"color": "#abc", "method": "smooth"})).unwrap();
+    assert_eq!(glow_of(&s, kind), before, "{kind}: the method next to a bad colour is not applied");
+}
+
 /// A recorded midpoint off the middle keeps a one-colour fade a gradient when the method is chosen again.
 pub(super) fn a_recorded_midpoint_keeps_a_fade_a_gradient(kind: &str) {
     let mut s = session();

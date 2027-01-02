@@ -456,6 +456,40 @@ fn a_one_colour_fade_with_stops_inside_the_ends_offers_no_method() {
     }
 }
 
+/// A one-colour fade that is not the swatch's colour is judged by its own colour, as the command judges it: no Method is
+/// offered for what OK stores as a colour glow.
+#[test]
+fn a_one_colour_fade_is_judged_by_its_own_colour_not_the_swatchs() {
+    for kind in KINDS {
+        let mut app = app_with_layer(32);
+        app.run(&format!("layer.layerStyle.{}", kind.key()), json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "method": "smooth"})).unwrap();
+        app.session
+            .edit("One colour", |doc, active| {
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                for fx in &mut layer.effects.items {
+                    if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = fx {
+                        let red = photocraft_color::Color::rgb(1.0, 0.0, 0.0);
+                        g.paint = FxPaint::Gradient(photocraft_doc::effects::Gradient {
+                            stops: vec![(0.0, red), (1.0, red)],
+                            opacity_stops: vec![(0.0, 1.0), (1.0, 0.0)],
+                            ..Default::default()
+                        });
+                        g.interpolation = None;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let id = open(&mut app, Some(kind.key())).unwrap();
+        let glow_id = first_of(&app, id, kind);
+        pass(&mut app);
+        edit(&mut app, id, |d| d.set_param(glow_id, "color", StyleValue::Color(Srgba::from_rgb_array([1.0; 3]))));
+        pass(&mut app);
+        assert_eq!(text(&app, id, glow_id, glow_fill::KEY).as_deref(), Some("gradient"), "{kind:?}: Gradient stays chosen");
+        assert!(!method_shown(&app, id, glow_id), "{kind:?}: red fading out offers no Method whatever the swatch shows");
+    }
+}
+
 /// An OK without edits keeps a glow exactly: a colour, a gradient with a recorded method, and a gradient without one
 /// (a baked curve, as an older file leaves it), whose stops are used as they are.
 #[test]
