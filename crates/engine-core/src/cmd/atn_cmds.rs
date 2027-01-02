@@ -63,6 +63,9 @@ mod steps_path;
 mod steps_perspective_crop;
 mod steps_perspective_warp;
 mod steps_type_path;
+mod steps_work_path;
+#[cfg(test)]
+mod steps_work_path_tests;
 
 mod steps_other;
 mod steps_reduce_noise;
@@ -298,6 +301,14 @@ mod levels_auto_entry_tests;
 mod canvas_size_default_anchor_tests;
 
 #[cfg(test)]
+mod color_range_sampled_tests;
+#[cfg(test)]
 mod flame_tests;
+
+#[cfg(test)]
+mod spot_channel_steps_tests;
+
+#[cfg(test)]
+mod focus_area_step_tests;
 #[cfg(test)]
 mod save_selection_step_tests;

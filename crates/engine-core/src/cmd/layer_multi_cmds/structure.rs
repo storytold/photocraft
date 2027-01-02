@@ -109,8 +109,8 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let roots = top_level(doc, &sel);
         let is_group = |id: &LayerId| doc.layer(*id).is_some_and(Layer::is_group);
         // Explicit settings leave the Background intact, still recording the edit (#30758).
-        // Keep the existing behaviour for action playback and selections that include groups.
-        let skip = background.filter(|_| toggle.is_none() && !playing && !roots.iter().any(is_group));
+        // A group can supply the dialog defaults too. Only action playback keeps its previous exception.
+        let skip = background.filter(|_| toggle.is_none() && !playing);
         let position_skipped: HashSet<LayerId> =
             if roots.iter().any(|id| !is_group(id)) { roots.into_iter().filter(is_group).collect() } else { HashSet::new() };
         for id in &sel {
