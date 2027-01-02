@@ -68,6 +68,7 @@ fn style_thumbnails_paint_pattern_overlay_from_large_saved_pattern() {
         blend: None,
         opacity: None,
         fill_opacity: None,
+        effects_scale: None,
         builtin_reset: false,
     };
     let panel_img = StyleLibrary::held(&mut app).render_thumbnail(&style_preset);
@@ -140,6 +141,7 @@ fn narrow_saved_pattern_uses_longest_side_ratio_for_thumbnail_scale() {
         blend: None,
         opacity: None,
         fill_opacity: None,
+        effects_scale: None,
         builtin_reset: false,
     };
     let panel_img = StyleLibrary::held(&mut app).render_thumbnail(&style_preset);

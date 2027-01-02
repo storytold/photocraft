@@ -33,6 +33,10 @@ pub struct StylePreset {
     /// Layer opacity saved with the blending options (0..1).
     #[serde(default)]
     pub opacity: Option<f32>,
+    /// Global effects scale (`Lefx` → `Scl ` percentage, where 100 % corresponds to 72 ppi and
+    /// 416.6666666666667 % to 300 ppi). `None` when absent or created without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects_scale: Option<f64>,
     /// This is the built-in Default Style (None), whatever it is called now: applying it with `add` leaves the layer's blend
     /// mode, opacity and fill as they are (it still switches the effects stack on). A style
     /// the user saves with the same values is not it.
@@ -56,7 +60,20 @@ impl StylePreset {
             .as_array()
             .map(|a| a.iter().filter_map(|e| effect_from_params(e.get(0)?.as_str()?, e.get(1).unwrap_or(&Value::Null))).collect())
             .unwrap_or_default();
-        StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill, opacity: None, builtin_reset: false }
+        StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill, opacity: None, effects_scale: None, builtin_reset: false }
+    }
+
+    /// The Scale Effects percentage needed to keep this style's dimensions at `dest_dpi`,
+    /// treating `effects_scale` as `author_dpi / 72 * 100`. Returns `None` when no valid scale
+    /// is stored or when it already matches `dest_dpi`.
+    pub(crate) fn scale_percent(&self, dest_dpi: f32) -> Option<f64> {
+        let scale = self.effects_scale.filter(|v| v.is_finite() && *v > 0.0)?;
+        let from = (scale / 100.0 * 72.0) as f32;
+        if !from.is_finite() || from <= 0.0 {
+            return None;
+        }
+        let percent = crate::extra_cmds::size_percent(from, dest_dpi);
+        (percent != 100.0).then_some(percent)
     }
 
     /// The Fill that replacing a layer's style with this preset writes: the one it carries, else
@@ -313,6 +330,19 @@ pub(crate) fn locked_refusal(s: &Session, p: &Value) -> Result<()> {
     check_locks(s, &targets(s, p))
 }
 
+/// Convert preset effects to the document's colour mode and scale them from the style's
+/// stored `Lefx` → `Scl ` percentage (100 % = 72 ppi) to `doc.resolution_dpi`.
+pub(crate) fn effects_for_doc(style: &StylePreset, effects: Vec<Effect>, doc: &Document) -> Vec<Effect> {
+    let mode = doc.mode;
+    let mut effects: Vec<_> = effects.into_iter().map(|e| e.in_mode(mode)).collect();
+    if let Some(percent) = style.scale_percent(doc.resolution_dpi) {
+        let mut fx = photocraft_doc::Effects { items: effects, ..Default::default() };
+        crate::image_cmds::scale_effects_rounded(&mut fx, percent);
+        effects = fx.items;
+    }
+    effects
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.presets.apply";
     let style = find_style(s, p, CMD)?.clone();
@@ -329,8 +359,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
         }
         // A preset's colours are RGB; the layer's are in the document's mode.
-        let mode = doc.mode;
-        let effects: Vec<_> = effects.iter().cloned().map(|e| e.in_mode(mode)).collect();
+        let effects = effects_for_doc(&style, effects.clone(), doc);
         for id in &ids {
             // Styles can't sit on the Background: Photoshop turns it into a normal layer first.
             crate::extra_cmds::background_to_layer(doc, *id);
@@ -414,6 +443,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         blend: p.get("blend").and_then(Value::as_str).and_then(crate::commands::parse_blend).or_else(|| with_blend.then_some(l.blend)),
         fill_opacity: p.get("fillOpacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.fill_opacity)),
         opacity: p.get("opacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.opacity)),
+        effects_scale: None,
         builtin_reset: false,
     };
     // Without a group the style stands outside them, after the last one (#32118).
@@ -526,14 +556,16 @@ pub fn sample_thumbnail(s: &Session, style: &StylePreset, size: u32) -> Vec<u8> 
         }
         surf.write_region(Rect::new(0, 0, size as i32, size as i32), &px);
     }
+    let mut effects = Vec::new();
     for fx in &style.effects {
         if let Ok((fx, pat)) = crate::pattern_cmds::resolve_effect(s, fx.clone()) {
             if let Some(p) = pat {
                 crate::pattern_cmds::ensure_in_doc(&mut doc, &p);
             }
-            l.effects.items.push(fx);
+            effects.push(fx);
         }
     }
+    l.effects.items = effects_for_doc(style, effects, &doc);
     l.effects.enabled = true;
     if let Some(b) = style.blend {
         l.blend = b;

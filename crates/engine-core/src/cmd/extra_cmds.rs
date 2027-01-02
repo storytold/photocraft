@@ -1753,7 +1753,7 @@ pub(crate) fn rasterize_all(s: &mut Session) -> Result<Value> {
 }
 
 /// The scale, in percent, that keeps the printed size of something copied at `from` ppi in a document at `to` ppi.
-fn size_percent(from: f32, to: f32) -> f64 {
+pub(crate) fn size_percent(from: f32, to: f32) -> f64 {
     let percent = f64::from(to) / f64::from(from) * 100.0;
     // Files store the resolution rounded (72 ppi can come back as 72.009): that is no other resolution.
     let same = (percent - 100.0).abs() < 0.02;

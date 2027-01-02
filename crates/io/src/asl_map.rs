@@ -6,8 +6,8 @@
 //! the styles' Pattern Overlays, pattern strokes and bevel textures.
 //!
 //! What PhotoCraft doesn't model (an effect kind it doesn't know, advanced blending keys, an
-//! effects scale other than 100 %) is left out with a warning naming the style, and the rest of
-//! the file still imports.
+//! invalid effects scale) is left out with a warning naming the style, and the rest of the file
+//! still imports.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -33,6 +33,9 @@ pub struct AslStyle {
     pub opacity: Option<f32>,
     /// 0..1.
     pub fill_opacity: Option<f32>,
+    /// Global effects scale (`Lefx` → `Scl ` percentage, e.g. `100.0` for 72 ppi,
+    /// `416.6666666666667` for 300 ppi). `None` when absent or invalid.
+    pub effects_scale: Option<f64>,
 }
 
 /// The result of reading a library.
@@ -120,7 +123,7 @@ pub fn read_asl(bytes: &[u8]) -> Result<AslImport, String> {
     for (i, s) in file.styles.iter().enumerate() {
         let base = if s.name.trim().is_empty() { format!("Style {}", i + 1) } else { s.name.trim().to_string() };
         let name = taken.unique(&base);
-        let mut style = AslStyle { name: name.clone(), effects: Vec::new(), blend: None, opacity: None, fill_opacity: None };
+        let mut style = AslStyle { name: name.clone(), effects: Vec::new(), blend: None, opacity: None, fill_opacity: None, effects_scale: None };
         let mut left_out: Vec<String> = Vec::new();
         if let Some(fx) = get_desc(&s.style, "Lefx") {
             let (master, mut effects) = effects_from_descriptor(fx);
@@ -132,8 +135,18 @@ pub fn read_asl(bytes: &[u8]) -> Result<AslImport, String> {
                     left_out.push(String::from_utf8_lossy(k.as_bytes()).trim().to_string());
                 }
             }
-            if let Some(scale) = num(fx.get("Scl ")).filter(|v| v.is_finite() && (v - 100.0).abs() > 0.01) {
-                left_out.push(format!("effects scale {scale:.0} %"));
+            if let Some(v) = fx.get("Scl ") {
+                match v {
+                    Value::UnitFloat { unit: [b'#', b'P', b'r', b'c'], value } if value.is_finite() && *value > 0.0 => {
+                        style.effects_scale = Some(*value);
+                    }
+                    Value::UnitFloat { unit: [b'#', b'P', b'r', b'c'], value } => {
+                        left_out.push(format!("effects scale {value} %"));
+                    }
+                    _ => {
+                        left_out.push("effects scale".to_string());
+                    }
+                }
             }
             style.effects = effects;
         }
@@ -190,6 +203,11 @@ pub fn write_asl(styles: &[AslStyle], patterns: &[Pattern]) -> Result<Vec<u8>, S
                 // A style library's effects object has class `Lefx` (a layer's `lfx2` uses `null`).
                 let mut lefx = effects_descriptor(true, &s.effects);
                 lefx.class_id = Id::new("Lefx");
+                if let Some(scale) = s.effects_scale.filter(|v| v.is_finite() && *v > 0.0)
+                    && let Some((_, value)) = lefx.items.iter_mut().find(|(k, _)| k.as_bytes() == b"Scl ")
+                {
+                    *value = Value::UnitFloat { unit: *b"#Prc", value: scale };
+                }
                 let mut d =
                     Descriptor::new("Styl").with("documentMode", Value::Descriptor(Descriptor::new("documentMode"))).with("Lefx", Value::Descriptor(lefx));
                 if s.blend.is_some() || s.opacity.is_some() || s.fill_opacity.is_some() {
@@ -264,7 +282,7 @@ mod tests {
             b.texture = Some(BevelTexture { name: "Grid".into(), id: "pat-2".into(), scale: 0.5, depth: 1.0, invert: false, link: true, phase: (0.0, 0.0) });
         }
         vec![
-            AslStyle { name: "Gold".into(), effects: fx, blend: Some(BlendMode::Screen), opacity: Some(0.8), fill_opacity: Some(0.25) },
+            AslStyle { name: "Gold".into(), effects: fx, blend: Some(BlendMode::Screen), opacity: Some(0.8), fill_opacity: Some(0.25), effects_scale: None },
             AslStyle {
                 name: "Textured".into(),
                 effects: vec![
@@ -282,6 +300,7 @@ mod tests {
                 blend: None,
                 opacity: None,
                 fill_opacity: None,
+                effects_scale: None,
             },
         ]
     }
@@ -428,5 +447,45 @@ mod tests {
         let id = style_id(3, "Gold");
         assert_eq!(id.len(), 36);
         assert_ne!(id, style_id(4, "Gold"));
+    }
+
+    #[test]
+    fn global_effects_scale_round_trips_without_warning() {
+        let pc = |v: f64| Value::UnitFloat { unit: *b"#Prc", value: v };
+        let px = |v: f64| Value::UnitFloat { unit: *b"#Pxl", value: v };
+        for scale in [50.0, 100.0, 200.0, 300.0_f64 / 72.0 * 100.0] {
+            let lefx = Descriptor::new("Lefx").with("Scl ", pc(scale)).with(
+                "ebbl",
+                Value::Descriptor(Descriptor::new("ebbl").with("enab", Value::Boolean(true)).with("blur", px(20.0)).with("useTexture", Value::Boolean(false))),
+            );
+            let bytes = synthetic(lefx, None, &["Derelict - Base metal 01"]);
+            let imp = read_asl(&bytes).unwrap();
+            assert!(imp.warnings.is_empty(), "scale {scale}: expected no warnings, got {:?}", imp.warnings);
+            assert_eq!(imp.styles[0].effects_scale, Some(scale));
+            let exported = write_asl(&imp.styles, &imp.patterns).unwrap();
+            let file = asl::parse(&exported).unwrap();
+            let out_lefx = get_desc(&file.styles[0].style, "Lefx").unwrap();
+            assert_eq!(out_lefx.get("Scl "), Some(&pc(scale)), "exported Scl must preserve exact f64");
+        }
+        // Absent `Scl ` stays `None`, emits no warning, and exports the default 100 %.
+        let absent = synthetic(Descriptor::new("Lefx"), None, &["Absent"]);
+        let imp = read_asl(&absent).unwrap();
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+        assert_eq!(imp.styles[0].effects_scale, None);
+        let file = asl::parse(&write_asl(&imp.styles, &[]).unwrap()).unwrap();
+        assert_eq!(get_desc(&file.styles[0].style, "Lefx").unwrap().get("Scl "), Some(&pc(100.0)));
+        // Invalid `Scl ` values emit a warning, stay `None`, and export 100 %.
+        for bad in [pc(0.0), pc(-10.0), pc(f64::NAN), pc(f64::INFINITY), px(42.0), Value::Text(UnicodeString::new_nul("big"))] {
+            let bytes = synthetic(Descriptor::new("Lefx").with("Scl ", bad.clone()), None, &["Bad"]);
+            let imp = read_asl(&bytes).unwrap();
+            assert_eq!(imp.styles[0].effects_scale, None, "{bad:?}");
+            assert!(imp.warnings.iter().any(|w| w.contains("effects scale")), "{bad:?}: {:?}", imp.warnings);
+            let file = asl::parse(&write_asl(&imp.styles, &[]).unwrap()).unwrap();
+            assert_eq!(get_desc(&file.styles[0].style, "Lefx").unwrap().get("Scl "), Some(&pc(100.0)));
+        }
+        // PSD `lfx2` export stays at 100 %.
+        let lfx2 = crate::effects_map::write_lfx2(true, &[]);
+        let (vd, _) = craft_psd::descriptor::VersionedDescriptor::parse_prefix(&lfx2[4..]).unwrap();
+        assert_eq!(vd.descriptor.get("Scl "), Some(&pc(100.0)));
     }
 }
