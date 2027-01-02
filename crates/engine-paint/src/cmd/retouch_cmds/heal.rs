@@ -719,9 +719,13 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush), points: stroke.points.clone() });
     let painted = threshold_stroke.as_ref().unwrap_or(&stroke);
     // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
-    let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
-        .then(|| photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
-        .flatten();
+    let within = if doc_mode == Some(photocraft_color::ColorMode::Indexed) {
+        let (bounds, _) = photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS)
+            .ok_or_else(|| bad(CMD, "History Brush exceeded the stroke budget or coverage allocation failed"))?;
+        Some(bounds.inflate(2))
+    } else {
+        None
+    };
     // A mask's lock is refused before the source (#28462), a layer's pixels after it (#12850).
     let mask = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
     if mask {

@@ -134,7 +134,8 @@ pub(crate) fn reject_huge_area(cmd: &str, area: u64, max: u64) -> Result<()> {
 /// every dab is placed (tips, dynamics and scattering included) and checked against `max`, and
 /// only a stroke that fits is made dense. `max` is a parameter so tests can inject a small budget.
 fn coverage_within(cmd: &str, stroke: &Stroke, max: u64) -> Result<(Rect, Vec<f32>)> {
-    photocraft_paint::retouch::stroke_coverage_within(stroke, max).ok_or_else(|| bad(cmd, format!("stroke too large (at most {max} px)")))
+    photocraft_paint::retouch::stroke_coverage_within(stroke, max)
+        .ok_or_else(|| bad(cmd, format!("stroke too large (at most {max} px) or coverage allocation failed")))
 }
 
 /// [`coverage_within`] at the shared allowance.
