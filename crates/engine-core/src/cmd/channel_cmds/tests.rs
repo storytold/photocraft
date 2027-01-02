@@ -319,11 +319,11 @@ fn shortcut_slots_target_channels() {
     assert!(err.contains(if cfg!(target_os = "macos") { "no channel for ⌘7" } else { "no channel for Ctrl+7" }), "{err}");
     s.execute("channel.target.composite", json!({})).unwrap();
     assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Composite);
-    // Grayscale: ⌘3 is the first alpha channel.
+    // Grayscale: ⌘3 is Gray, ⌘4 the first alpha channel (#27556).
     let mut g = crate::session();
     g.execute("file.new", json!({"width": 4, "height": 4, "mode": "gray"})).unwrap();
     g.execute("channel.new", json!({})).unwrap();
-    g.execute("channel.target.slot3", json!({})).unwrap();
+    g.execute("channel.target.slot4", json!({})).unwrap();
     assert_eq!(g.active().unwrap().channel_view.target, ChannelTarget::Alpha(0));
 }
 
