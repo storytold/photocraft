@@ -1222,6 +1222,8 @@ mod ripple_percent_sign_tests;
 #[cfg(test)]
 mod ripple_range_alert_tests;
 #[cfg(test)]
+mod ripple_size_default_tests;
+#[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
 mod shape_blur_radius_typing_tests;
