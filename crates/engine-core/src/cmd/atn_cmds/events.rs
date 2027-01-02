@@ -101,6 +101,9 @@ enum Lost {
     /// The command reads only this one spelling as anything other than what replay does, so every
     /// other value survives -- a differently cased one included, because it too plays as replay's.
     DiffersAt(&'static str),
+    /// The command reads only a boolean `true` as a change from what replay does, so every other
+    /// value survives: anything else plays as `false`, replay's own value.
+    OnlyTrue,
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
@@ -112,6 +115,9 @@ const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     ("filter.other.maximum", &[("preserve", Lost::DiffersAt("roundness"))]),
     // Eqlz is exported with no fields; replay equalizes the selected area only.
     ("image.adjustments.equalize", &[("selectedAreaOnly", Lost::ReplaysAsBool(true))]),
+    // Grow and Similar carry Tlrn only; replay keeps a hard edge, as `antiAlias: false` does.
+    ("select.grow", &[("antiAlias", Lost::OnlyTrue)]),
+    ("select.similar", &[("antiAlias", Lost::OnlyTrue)]),
 ];
 
 /// Whether every setting of `p` that its event cannot hold would play the same without it
@@ -129,6 +135,7 @@ fn holds_its_settings(id: &str, p: &Value) -> bool {
                 || v.as_bool().is_some_and(|b| played.parse::<bool>() == Ok(b))
         }
         (Some(v), Lost::DiffersAt(spelling)) => v.as_str() != Some(spelling),
+        (Some(v), Lost::OnlyTrue) => v.as_bool() != Some(true),
     })
 }
 
