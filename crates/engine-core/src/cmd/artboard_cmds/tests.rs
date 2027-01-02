@@ -1384,7 +1384,7 @@ fn a_layers_array_sets_every_listed_boards_background_and_size_in_one_step() {
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0]})).is_err());
     // A width that only the second board cannot take changes neither, and a field for one board is refused.
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "width": i32::MAX - 100, "background": "white"})).is_err());
-    for (key, value) in [("layer", json!(a.0)), ("x", json!(5)), ("rect", json!([0, 0, 9, 9])), ("name", json!("N"))] {
+    for (key, value) in [("layer", json!(a.0)), ("rect", json!([0, 0, 9, 9])), ("name", json!("N"))] {
         let mut params = json!({"layers": [a.0, b.0], "resizeLayers": true, "width": 60});
         params[key] = value;
         assert!(s.execute("layer.artboard.set", params).is_err(), "{key}");
@@ -1412,6 +1412,58 @@ fn a_layers_array_sets_every_listed_boards_background_and_size_in_one_step() {
     s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "height": 90})).unwrap();
     let board = doc(&s).layer(a).and_then(Layer::artboard).unwrap();
     assert_eq!((board.rect.height(), board.preset.as_str()), (90, "iPhone 8/7/6"));
+}
+
+/// A listed board inside another listed board would have its contents moved by both offsets, so a
+/// move that would do that is refused whole; without moving contents, or without a move, it is fine.
+#[test]
+fn a_layers_array_refuses_moving_a_board_together_with_a_board_inside_it() {
+    let mut s = session(8);
+    let outer = board_with_square(&mut s);
+    let child = doc(&s).layer(outer).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id).expect("the board holds the square");
+    s.execute("layer.select", json!({"layer": child.0, "mode": "replace"})).unwrap();
+    let inner = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("nest", |doc, _| {
+        let g = doc.layer_mut(inner).ok_or(EngineError::NoLayer(inner))?;
+        if let photocraft_doc::LayerContent::Group(grp) = &mut g.content {
+            grp.artboard = Some(photocraft_doc::Artboard { rect: Rect::new(14, 14, 22, 22), background: Default::default(), preset: String::new() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    let before = content(&s, child);
+    for order in [[outer.0, inner.0], [inner.0, outer.0]] {
+        let err = s.execute("layer.artboard.set", json!({"layers": order, "x": 100})).unwrap_err().to_string();
+        assert!(err.contains("move it twice"), "{err}");
+    }
+    assert_eq!((s.active().unwrap().history.entries().len(), content(&s, child)), (steps, before), "a refused edit changes nothing");
+    // Not moving the contents, or not moving the boards, is accepted.
+    s.execute("layer.artboard.set", json!({"layers": [outer.0, inner.0], "x": 100, "moveContents": false})).unwrap();
+    assert_eq!(content(&s, child), before);
+    s.execute("layer.artboard.set", json!({"layers": [outer.0, inner.0], "background": "black"})).unwrap();
+}
+
+/// A `layers` request that lists only an imported nested board takes a preset like the same request with `layer`.
+#[test]
+fn a_layers_array_applies_a_preset_to_a_nested_board() {
+    let mut s = session(8);
+    let outer = board_with_square(&mut s);
+    let child = doc(&s).layer(outer).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id).expect("the board holds the square");
+    s.execute("layer.select", json!({"layer": child.0, "mode": "replace"})).unwrap();
+    let inner = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("nest", |doc, _| {
+        let g = doc.layer_mut(inner).ok_or(EngineError::NoLayer(inner))?;
+        if let photocraft_doc::LayerContent::Group(grp) = &mut g.content {
+            grp.artboard = Some(photocraft_doc::Artboard { rect: Rect::new(14, 14, 22, 22), background: Default::default(), preset: String::new() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.artboard.set", json!({"layers": [inner.0], "preset": "A4"})).unwrap();
+    let board = doc(&s).layer(inner).and_then(Layer::artboard).unwrap();
+    assert_eq!(board.preset, "A4");
+    assert!(board.rect.width() > 8, "the board took the preset's size");
 }
 
 #[test]

@@ -91,10 +91,23 @@ impl BakedChecker {
         (x.abs() == y.abs() && side >= 1.0 && side.fract() == 0.0).then_some(BakedChecker { cell: side as i32, dark_first: (x < 0.0) != (y < 0.0), colors })
     }
 
+    /// Cells of `cell` pixels in `colors` whose first cell is the light one, for an image that is not a view of a
+    /// document: a picture of its own, drawn one texel to a device pixel.
+    pub(super) fn flat(cell: f32, colors: [[u8; 3]; 2]) -> Self {
+        BakedChecker { cell: cell.round().clamp(1.0, 1024.0) as i32, dark_first: false, colors }
+    }
+
     /// Mixes the cells under `img`, whose first pixel is the document's pixel `at`: every pixel comes out opaque.
     pub(super) fn mix_under(&self, img: &mut egui::ColorImage, at: [i32; 2]) {
-        let decode: [f32; 256] = std::array::from_fn(|v| photocraft_color::convert::srgb_to_linear(v as f32 / 255.0));
+        self.mix(img, at, true);
+    }
+
+    /// As [`Self::mix_under`]; with `linear` off the display-encoded values are mixed, as egui's blending over the
+    /// cells does where the canvas does not bake them in.
+    pub(super) fn mix(&self, img: &mut egui::ColorImage, at: [i32; 2], linear: bool) {
+        let decode: [f32; 256] = std::array::from_fn(|v| if linear { photocraft_color::convert::srgb_to_linear(v as f32 / 255.0) } else { v as f32 / 255.0 });
         let decoded = |v: u8| decode[usize::from(v)];
+        let encode = |v: f32| if linear { photocraft_color::convert::linear_to_srgb(v) } else { v };
         let under = self.colors.map(|c| (egui::Color32::from_rgb(c[0], c[1], c[2]), c.map(decoded)));
         let width = img.size[0].max(1);
         for (row, pixels) in img.pixels.chunks_mut(width).enumerate() {
@@ -112,7 +125,7 @@ impl BakedChecker {
                 let a = f32::from(px.a()) / 255.0;
                 let [r, g, b, _] = px.to_srgba_unmultiplied();
                 let mix = |over: u8, under: f32| {
-                    let v = photocraft_color::convert::linear_to_srgb(decoded(over) * a + under * (1.0 - a));
+                    let v = encode(decoded(over) * a + under * (1.0 - a));
                     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
                 };
                 *px = egui::Color32::from_rgb(mix(r, linear[0]), mix(g, linear[1]), mix(b, linear[2]));
@@ -651,3 +664,7 @@ mod tests {
         assert!(!baked(1.0005, 0.0), "cells of 8.004 device pixels");
     }
 }
+
+#[cfg(test)]
+#[path = "duotone_canvas_colour_tests.rs"]
+mod duotone_canvas_colour_tests;

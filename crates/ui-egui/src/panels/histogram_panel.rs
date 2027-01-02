@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use craft::imaging::scopes::histogram_statistics;
+use craft::imaging::scopes::{HistogramStatistics, histogram_statistics};
 use craft::imaging::ui::adjust::{ToneChannel, ToneSpace as UiToneSpace};
 use craft::imaging::ui::histogram::{ChannelColor, LevelRange};
 use craft::imaging::ui::scopes::{
@@ -38,7 +38,7 @@ const OPTIONS_PREF: &str = "histogramPanel";
 /// ([`channel_options`]); one it lacks shows as its composite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistChannel {
-    /// RGB, CMYK, Lab's Lightness or Gray.
+    /// RGB, CMYK, Lab's pooled Composite or Gray.
     #[default]
     Composite,
     Red,
@@ -48,6 +48,7 @@ pub enum HistChannel {
     Magenta,
     Yellow,
     Black,
+    Lightness,
     A,
     B,
     Luminosity,
@@ -57,7 +58,7 @@ pub enum HistChannel {
 
 impl HistChannel {
     /// Every channel, in the order of [`HistChannel::key`]'s names.
-    const ALL: [HistChannel; 12] = [
+    const ALL: [HistChannel; 13] = [
         HistChannel::Composite,
         HistChannel::Red,
         HistChannel::Green,
@@ -66,6 +67,7 @@ impl HistChannel {
         HistChannel::Magenta,
         HistChannel::Yellow,
         HistChannel::Black,
+        HistChannel::Lightness,
         HistChannel::A,
         HistChannel::B,
         HistChannel::Luminosity,
@@ -83,6 +85,7 @@ impl HistChannel {
             HistChannel::Magenta => "magenta",
             HistChannel::Yellow => "yellow",
             HistChannel::Black => "black",
+            HistChannel::Lightness => "lightness",
             HistChannel::A => "a",
             HistChannel::B => "b",
             HistChannel::Luminosity => "luminosity",
@@ -102,7 +105,7 @@ impl HistChannel {
             HistChannel::Composite => match tone_space(mode) {
                 ToneSpace::Rgb => ToneChannel::Composite(UiToneSpace::Rgb),
                 ToneSpace::Cmyk => ToneChannel::Composite(UiToneSpace::Cmyk),
-                ToneSpace::Lab => ToneChannel::Lightness,
+                ToneSpace::Lab => ToneChannel::Composite(UiToneSpace::Lab),
             },
             HistChannel::Red => ToneChannel::Red,
             HistChannel::Green => ToneChannel::Green,
@@ -111,6 +114,7 @@ impl HistChannel {
             HistChannel::Magenta => ToneChannel::Magenta,
             HistChannel::Yellow => ToneChannel::Yellow,
             HistChannel::Black => ToneChannel::Black,
+            HistChannel::Lightness => ToneChannel::Lightness,
             HistChannel::A => ToneChannel::A,
             HistChannel::B => ToneChannel::B,
             HistChannel::Luminosity | HistChannel::Colors => return None,
@@ -195,7 +199,7 @@ pub fn channel_options(mode: ColorMode) -> Vec<(HistChannel, &'static str)> {
             (Luminosity, "Luminosity"),
             (Colors, "Colors"),
         ],
-        ToneSpace::Lab => vec![(Composite, "Lightness"), (A, "a"), (B, "b"), (Luminosity, "Luminosity")],
+        ToneSpace::Lab => vec![(Composite, "Composite"), (Lightness, "Lightness"), (A, "a"), (B, "b")],
         ToneSpace::Rgb => vec![(Composite, "RGB"), (Red, "Red"), (Green, "Green"), (Blue, "Blue"), (Luminosity, "Luminosity"), (Colors, "Colors")],
     }
 }
@@ -220,18 +224,34 @@ pub fn color_channels(mode: ColorMode) -> &'static [HistChannel] {
     match tone_space(mode) {
         _ if gray(mode) => &[],
         ToneSpace::Cmyk => &[Cyan, Magenta, Yellow, Black],
-        ToneSpace::Lab => &[A, B],
+        ToneSpace::Lab => &[Lightness, A, B],
         ToneSpace::Rgb => &[Red, Green, Blue],
     }
 }
 
-/// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`).
-pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256] {
+/// Whether `channel` plots the pooled Lab counts of `h`: the composite of a histogram counted in Lab. The space it was
+/// counted in decides, not the document's mode: a histogram shown until the recount of a converted document lands keeps
+/// the space it was counted in (and its own composite, `h[0]`, when that was not Lab).
+fn pooled_lab(h: &Histograms, channel: HistChannel) -> bool {
     use HistChannel::*;
-    let i = match (tone_space(mode), channel) {
-        (_, Luminosity) => return &h.lum,
-        (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) | (ToneSpace::Lab, A) => 1,
-        (ToneSpace::Rgb, Green) | (ToneSpace::Cmyk, Magenta) | (ToneSpace::Lab, B) => 2,
+    !matches!(channel, Lightness | A | B | Luminosity) && h.has_lab_composite()
+}
+
+/// The 256 bins of `channel` in `h`, read by the space `h` was counted in (`h.space`). That is the mode's space once
+/// the count lands; until the recount of a converted document does, it is the space the document had, and a channel it
+/// lacks shows that histogram's composite. A Lab-counted Composite plots the pooled counts, fitted to `u32` bins by one
+/// common factor when they would not fit ([`statistics`] reads them exactly).
+pub fn bins(h: &Histograms, channel: HistChannel) -> &[u32; 256] {
+    use HistChannel::*;
+    if channel == Luminosity {
+        return &h.lum;
+    }
+    if pooled_lab(h, channel) {
+        return &h.lab_composite_plot;
+    }
+    let i = match (h.space, channel) {
+        (ToneSpace::Lab, A) | (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) => 1,
+        (ToneSpace::Lab, B) | (ToneSpace::Rgb, Green) | (ToneSpace::Cmyk, Magenta) => 2,
         (ToneSpace::Rgb, Blue) | (ToneSpace::Cmyk, Yellow) => 3,
         (ToneSpace::Cmyk, Black) => 4,
         _ => 0,
@@ -245,7 +265,8 @@ pub fn channel_label(mode: ColorMode, channel: HistChannel) -> &'static str {
 }
 
 /// The level of `channel` at a straight RGBA 0..1 pixel, as the histogram bins it (the Color
-/// Sampler marks).
+/// Sampler marks). The exception is a Lab document's Composite: the histogram counts the pixel's
+/// quantized Lightness, a and b levels separately (pooled), while the single mark is their average.
 pub fn channel_level(mode: ColorMode, channel: HistChannel, rgba: [f32; 4]) -> u8 {
     use HistChannel::*;
     let rgb = [rgba[0], rgba[1], rgba[2]].map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
@@ -271,9 +292,15 @@ pub fn channel_level(mode: ColorMode, channel: HistChannel, rgba: [f32; 4]) -> u
         (ToneSpace::Lab, c) => {
             let l = photocraft_color::convert::srgb_to_lab(rgb);
             match c {
+                Lightness => q(l[0] / 100.0),
                 A => q((l[1] + 128.0) / 255.0),
                 B => q((l[2] + 128.0) / 255.0),
-                _ => q(l[0] / 100.0),
+                _ => {
+                    let ll = u16::from(q(l[0] / 100.0));
+                    let la = u16::from(q((l[1] + 128.0) / 255.0));
+                    let lb = u16::from(q((l[2] + 128.0) / 255.0));
+                    ((ll + la + lb) / 3) as u8
+                }
             }
         }
     }
@@ -590,19 +617,24 @@ fn scope_channels(h: &Histograms, mode: ColorMode) -> Vec<ScopeChannel<'_>> {
     channel_options(mode)
         .into_iter()
         .filter(|(c, _)| *c != HistChannel::Colors)
-        .map(|(c, label)| ScopeChannel::new(c.key(), tl!(label), c.ink(mode), bins(h, mode, c).as_slice(), colors.contains(&c)))
+        .map(|(c, label)| ScopeChannel::new(c.key(), tl!(label), c.ink(mode), bins(h, c).as_slice(), colors.contains(&c)))
         .collect()
 }
 
-/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows).
-fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
+/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows). A
+/// 32-bit RGB document's histogram counts sRGB-encoded levels, so its markers encode the unrounded composite the same way.
+pub(crate) fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
     let mark_channel = if channel == HistChannel::Colors { HistChannel::Composite } else { channel };
+    let encode = app.session.active().is_some_and(|st| tone::encodes_srgb(&st.doc));
     crate::panels::sampler_readouts(app)
         .iter()
         .filter_map(|v| {
-            let rgb = v["rgb"].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / 255.0) as f32).collect::<Vec<_>>();
-            let (&red, &green, &blue) = (rgb.first()?, rgb.get(1)?, rgb.get(2)?);
-            Some((f32::from(channel_level(mode, mark_channel, [red, green, blue, 1.0])), Label::from(v["number"].to_string())))
+            let list = |key: &str, scale: f64| -> Option<[f32; 3]> {
+                let c = v[key].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / scale) as f32).collect::<Vec<_>>();
+                Some([*c.first()?, *c.get(1)?, *c.get(2)?])
+            };
+            let rgb = if encode { list("composite", 1.0).or_else(|| list("rgb", 255.0))?.map(tone::srgb_level) } else { list("rgb", 255.0)? };
+            Some((f32::from(channel_level(mode, mark_channel, [rgb[0], rgb[1], rgb[2], 1.0])), Label::from(v["number"].to_string())))
         })
         .collect()
 }
@@ -701,11 +733,46 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     true
 }
 
-/// The statistics `ui.inspect` reports for `bins`, inspecting `levels`. `pixels` is the count the Pixels row reports:
+/// The statistics of `channel` in `h`, over `levels`: exact for a Lab-counted Composite, whose pooled bins can exceed `u32`.
+fn statistics(h: &Histograms, channel: HistChannel, levels: Option<[u8; 2]>) -> Option<HistogramStatistics> {
+    if pooled_lab(h, channel) { wide_statistics(&h.lab_composite, levels) } else { histogram_statistics(bins(h, channel), levels) }
+}
+
+/// [`histogram_statistics`] for `u64` bins, by the same rules.
+fn wide_statistics(bins: &[u64; 256], levels: Option<[u8; 2]>) -> Option<HistogramStatistics> {
+    let total: u64 = bins.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let total_f = total as f64;
+    let mean = bins.iter().enumerate().map(|(level, count)| level as f64 * *count as f64).sum::<f64>() / total_f;
+    let variance = bins.iter().enumerate().map(|(level, count)| (level as f64 - mean).powi(2) * *count as f64).sum::<f64>() / total_f;
+    let mut running = 0u64;
+    let median = bins
+        .iter()
+        .position(|count| {
+            running += count;
+            running * 2 >= total
+        })
+        .unwrap_or(0);
+    let level = levels.map(|[a, b]| [a.min(b), a.max(b)]);
+    let sum = |lo: u8, hi: u8| bins[usize::from(lo)..=usize::from(hi)].iter().sum::<u64>();
+    Some(HistogramStatistics {
+        mean,
+        standard_deviation: variance.sqrt(),
+        median: u8::try_from(median).unwrap_or(u8::MAX),
+        pixels: total,
+        level,
+        count: level.map(|[lo, hi]| sum(lo, hi)),
+        percentile: level.map(|[lo, hi]| 100.0 * (if lo == hi { sum(0, hi) } else { sum(lo, hi) }) as f64 / total_f),
+        clipped: [100.0 * bins[0] as f64 / total_f, 100.0 * bins[255] as f64 / total_f],
+    })
+}
+
+/// The statistics `ui.inspect` reports for `visible`, inspecting `levels`. `pixels` is the count the Pixels row reports:
 /// every pixel the count kept, transparent ones included, so with a selection it is the selection's size, while the
 /// moments and ratios come from the bins, which hold only the visible pixels. `None` when nothing was counted.
-fn statistics_json(bins: &[u32], levels: Option<[u8; 2]>, pixels: u64) -> Option<Value> {
-    let visible = histogram_statistics(bins, levels);
+fn statistics_json(visible: Option<HistogramStatistics>, levels: Option<[u8; 2]>, pixels: u64) -> Option<Value> {
     if visible.is_none() && pixels == 0 {
         return None;
     }
@@ -760,7 +827,7 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
         "current": entry.zip(committed).is_some_and(|(e, k)| e.key == HistKey { preview: e.key.preview, ..k }),
         "cacheLevel": entry.map(|e| e.hist.level.max(1)),
         "maxCacheLevel": max_cache_level(app),
-        "stats": entry.and_then(|e| statistics_json(bins(&e.hist, mode, ch), range, e.hist.pixel_count)),
+        "stats": entry.and_then(|e| statistics_json(statistics(&e.hist, ch, range), range, e.hist.pixel_count)),
     })
 }
 

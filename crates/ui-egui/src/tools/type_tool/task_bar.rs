@@ -167,7 +167,7 @@ fn align_buttons(vertical: bool) -> [(&'static str, &'static str, &'static str);
 
 /// How many of the shown type unit make one stored (PostScript) point, and the unit's mark. Points are of the size
 /// Units & Rulers ▸ Point/Pica Size sets (#26009).
-fn type_unit(app: &PhotocraftApp) -> (f64, &'static str) {
+pub(crate) fn type_unit(app: &PhotocraftApp) -> (f64, &'static str) {
     let units = &app.session.prefs().units_and_rulers;
     match units.type_units {
         photocraft_engine::prefs::TypeUnit::Points => (units.point_size.per_inch() / 72.0, "pt"),
@@ -596,6 +596,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
         assert!(!eligible(&app));
@@ -658,6 +659,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
 
@@ -691,6 +693,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
         assert!(crate::menus::is_enabled(&app, "type.warpText"));
@@ -710,6 +713,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
         app.ui.task_bar_shown = Some([10.0, 20.0, 110.0, 50.0]);

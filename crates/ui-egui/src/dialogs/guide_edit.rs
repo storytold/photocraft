@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::PhotocraftApp;
 use crate::edit_session::{EditSession, FinishError};
 use photocraft_doc::{DocId, Document, Guides};
-use photocraft_engine::prefs::{PointSize, Unit};
+use photocraft_engine::prefs::{PointSize, PrefsStore, Unit};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Guide {
@@ -99,6 +99,12 @@ pub(crate) fn retryable(app: &PhotocraftApp) -> bool {
     app.guide_edit.as_ref().is_some_and(|d| !stale(app, d))
 }
 
+fn preview_prefs(source: &PrefsStore) -> PrefsStore {
+    let mut prefs = source.clone();
+    prefs.edit(|p| p.script_events.enabled = false);
+    prefs
+}
+
 /// Validate changed parameters on a COW document, retaining the last valid preview on error.
 fn prepare(app: &PhotocraftApp, draft: &mut Draft, values: &NewGuideValues) -> Result<(), String> {
     if stale(app, draft) {
@@ -112,7 +118,7 @@ fn prepare(app: &PhotocraftApp, draft: &mut Draft, values: &NewGuideValues) -> R
     // A cheap COW document on parameter changes only. The existing engine owns units,
     // validation, colour inheritance and turning a guide into the other orientation.
     let mut preview = photocraft_engine::Session::new();
-    preview.prefs = app.session.prefs.clone();
+    preview.prefs = preview_prefs(&app.session.prefs);
     preview.add_document((*st.doc).clone(), None);
     let result = preview.execute("view.editGuide", params.clone()).map_err(|e| e.to_string()).and_then(|_| {
         let g = &preview.active().ok_or("no preview document")?.doc.guides;
@@ -199,4 +205,13 @@ pub(crate) fn preview<'a>(app: &'a PhotocraftApp, doc: &Document) -> Option<&'a 
         return None;
     }
     draft.guides.as_ref()
+}
+
+#[test]
+fn only_the_guide_preview_disables_script_events() {
+    let mut source = PrefsStore::default();
+    source.edit(|p| p.script_events.enabled = true);
+    let preview = preview_prefs(&source);
+    assert!(!preview.get().script_events.enabled);
+    assert!(source.get().script_events.enabled);
 }

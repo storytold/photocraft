@@ -9,6 +9,7 @@ use crate::image::Image;
 
 pub(crate) mod exact;
 pub(crate) mod preview;
+pub(crate) mod weak_edges;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fft;
@@ -43,23 +44,38 @@ pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f3
     exact::run(src, out, ctx, amount, radius, threshold, &Interrupt::NONE).unwrap_or_default()
 }
 
+pub(crate) fn unsharp_gaussian(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32) -> Vec<f32> {
+    exact::run_gaussian(src, out, ctx, (amount, radius, threshold), &Interrupt::NONE).unwrap_or_default()
+}
+
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
-    smart_with(src, out, ctx, amount, radius, reduce_noise, &Interrupt::NONE).unwrap_or_default()
-}
-
-pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount, reduce_noise))
-}
-
-pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
-    let k = amount / 100.0;
-    let nr = (reduce_noise / 100.0).clamp(0.0, 1.0);
-    move |o, b| {
-        let d = o - b;
-        // Suppress small (noise-level) differences.
-        let keep = 1.0 - nr * (-(d.abs() * 40.0)).exp();
-        o + k * d * keep
+    let mut data = smart_with(src, out, ctx, amount, radius, &Interrupt::NONE).unwrap_or_default();
+    let settings = weak_edges::Settings { amount, radius, noise: reduce_noise };
+    // Like a sharpening that is rejected, Reduce Noise that would hold too much gives no result.
+    if !smart_is_identity(amount, radius) && !weak_edges::hold_back(&mut data, &weak_edges::Pixels::Window(src), out, ctx, settings, &Interrupt::NONE) {
+        return Vec::new();
     }
+    data
+}
+
+pub(crate) fn smart_is_identity(amount: f32, radius: f32) -> bool {
+    (amount == 0.0 || radius == 0.0) && exact::valid_params(amount, radius, 0.0)
+}
+
+/// How far a Gaussian blur of `sigma` reads.
+pub(crate) fn blur_reach(sigma: f32) -> i32 {
+    ((sigma.max(0.0) * 3.0).ceil() as i32).saturating_add(1)
+}
+
+/// Smart Sharpen before its Reduce Noise ([`weak_edges::hold_back`]).
+pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
+    let combine = (!smart_is_identity(amount, radius)).then(|| smart_combine(amount));
+    exact::run_with(src, out, ctx, radius, ctl, combine)
+}
+
+pub(crate) fn smart_combine(amount: f32) -> impl Fn(f32, f32) -> f32 {
+    let k = amount / 100.0;
+    move |o, b| o + k * (o - b)
 }
 
 std::thread_local! {
@@ -80,6 +96,36 @@ pub(crate) fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Read on the calling thread before dispatching tiles to workers.
+pub(crate) fn one_channel() -> bool {
+    ONE_CHANNEL.with(std::cell::Cell::get)
+}
+
+std::thread_local! {
+    static ALPHA_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, a filter whose opacity the caller puts back afterwards (a layer with locked transparency, or an edit of colour
+/// channels alone). Smart Sharpen changes the opacity of an edge, and a soft selection weights a colour by its opacity, so
+/// inside `f` the old opacity is back before the selection mixes the colours: they then mix by the coverage alone, in
+/// floating point, and overshoot is not clipped to the surface's range before the mix (#32082).
+/// Read on the calling thread, which is where `apply` decides ([`alpha_kept`]).
+pub(crate) fn with_alpha_kept<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ALPHA_KEPT.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(ALPHA_KEPT.with(|c| c.replace(true)));
+    f()
+}
+
+/// Whether the caller runs the filter inside [`with_alpha_kept`].
+pub(crate) fn alpha_kept() -> bool {
+    ALPHA_KEPT.with(std::cell::Cell::get)
+}
+
 /// What High Pass adds to a and b instead of 0.5, or `None` for 0.5. Lab stores neutral a and b at
 /// 128/255 at every depth, and 0.5 misses that by half a level of 8 bits. Only 16-bit Lab is
 /// corrected: 8-bit Lab keeps its old result on purpose (rounding hides the offset on flat areas),
@@ -87,7 +133,7 @@ pub(crate) fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
 /// measured.
 pub(crate) fn lab_ab_mid(mode: photocraft_color::ColorMode, sample: photocraft_color::SampleType) -> Option<f32> {
     let lab16 = mode == photocraft_color::ColorMode::Lab && sample == photocraft_color::SampleType::U16;
-    (lab16 && !ONE_CHANNEL.with(std::cell::Cell::get)).then_some(128.0 / 255.0)
+    (lab16 && !one_channel()).then_some(128.0 / 255.0)
 }
 
 /// The value a residual is added to for channel `c`.

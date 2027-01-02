@@ -90,7 +90,7 @@ const FADE: &str = "An integer between 0 and 100 is required. Closest value inse
 fn out_of_range_values_insert_the_closest_end_and_show_the_alert() {
     let (mut h, id) = open();
     for (label, key, typed, limit, message) in
-        [("Luminance", "luminance", "999", 200.0, WIDE), ("Intensity", "intensity", "0", 1.0, WIDE), ("Fade", "fade", "150", 100.0, FADE)]
+        [("Luminance", "luminance", "999", 200.0, WIDE), ("Color Intensity", "intensity", "0", 1.0, WIDE), ("Fade", "fade", "150", 100.0, FADE)]
     {
         type_field(&mut h, label, typed);
         assert_eq!(alerts(&h), vec![("Match Color".to_owned(), message.to_owned())], "{label} {typed}");

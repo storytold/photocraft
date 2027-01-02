@@ -508,6 +508,35 @@ fn a_script_of_another_document_ends_it_first() {
     }
 }
 
+/// A custom event is an event of its command: its script runs past the mode, as a built-in event's does, so the mode
+/// ends first for a command of another document's Close and for a command the mode lets through.
+#[test]
+fn a_script_of_a_custom_event_ends_it_first() {
+    const MANAGER: &str = "file.scripts.scriptEventsManager";
+    let mut h = harness();
+    for _ in 0..3 {
+        h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    }
+    h.run_steps(4);
+    for command in ["file.close", "swatches.add"] {
+        // A Close of a document that is not the shown one.
+        let params = if command == "file.close" { json!({"document": 1}) } else { json!({}) };
+        h.state_mut().session.execute(MANAGER, json!({"enabled": true, "removeAll": true})).unwrap();
+        h.state_mut().session.execute(MANAGER, json!({"addEvent": {"name": command, "label": command}})).unwrap();
+        // A custom event with no script bound leaves the comparison alone.
+        invoke(&mut h, COMMAND, json!({})).unwrap();
+        assert!(on(h.state()), "{command}");
+        invoke(&mut h, command, params.clone()).unwrap();
+        assert!(on(h.state()), "{command}: no script is bound");
+
+        let script = json!({"add": {"event": command, "steps": [["layer.new.layer", {}]]}});
+        h.state_mut().session.execute(MANAGER, script).unwrap();
+        invoke(&mut h, command, params).unwrap();
+        assert!(!on(h.state()), "{command}: a script that edits ends it first");
+        h.state_mut().session.execute(MANAGER, json!({"removeAll": true})).unwrap();
+    }
+}
+
 /// A print does not lock its document, and its script runs when it ends.
 #[test]
 fn it_waits_for_a_print() {

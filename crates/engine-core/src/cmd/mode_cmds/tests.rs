@@ -556,7 +556,7 @@ fn clearing_color_table_transparency_restores_indexed_pixels() {
     let pixel = |s: &mut Session| -> [f32; 4] { serde_json::from_value(s.execute("document.pixel", json!({"x": 5, "y": 8})).unwrap()).unwrap() };
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "colors": 2, "forced": "none", "dither": "none"})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "colors": 2, "forced": "none", "dither": "none", "transparency": false})).unwrap();
     assert_eq!(doc(&s).color_table.as_ref().unwrap().colors, vec![[255, 0, 0]]);
     assert_eq!(pixel(&mut s), [1.0, 0.0, 0.0, 1.0]);
 
@@ -570,7 +570,7 @@ fn clearing_color_table_transparency_restores_indexed_pixels() {
 
     let mut control = crate::session();
     control.execute("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
-    control.execute("image.mode.indexedColor", json!({"palette": "exact", "colors": 2, "forced": "none", "dither": "none"})).unwrap();
+    control.execute("image.mode.indexedColor", json!({"palette": "exact", "colors": 2, "forced": "none", "dither": "none", "transparency": false})).unwrap();
     control.execute("image.mode.colorTable", json!({"entries": {"0": "#0000ff"}})).unwrap();
     let blue: [f32; 4] = serde_json::from_value(control.execute("document.pixel", json!({"x": 5, "y": 8})).unwrap()).unwrap();
     assert_eq!(blue, [0.0, 0.0, 1.0, 1.0]);

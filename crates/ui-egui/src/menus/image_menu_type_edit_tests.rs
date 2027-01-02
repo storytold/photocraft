@@ -29,6 +29,7 @@ fn editing(layer: u64) -> crate::state::TextEdit {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     }
 }
 

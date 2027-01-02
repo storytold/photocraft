@@ -114,11 +114,11 @@ fn palettes_match_the_recorded_originals() {
 }
 
 /// The pre-speed-up median cut and k-means, kept as the oracle for the faster ones.
-fn median_cut_reference(pts: &[([f32; 3], u32)], n: usize) -> Vec<[f32; 3]> {
+fn median_cut_reference(pts: &[([f32; 3], u64)], n: usize) -> Vec<[f32; 3]> {
     if pts.is_empty() || n == 0 {
         return Vec::new();
     }
-    let mut boxes: Vec<Vec<([f32; 3], u32)>> = vec![pts.to_vec()];
+    let mut boxes: Vec<Vec<([f32; 3], u64)>> = vec![pts.to_vec()];
     while boxes.len() < n {
         let (bi, axis, score) = boxes
             .iter()
@@ -141,11 +141,11 @@ fn median_cut_reference(pts: &[([f32; 3], u32)], n: usize) -> Vec<[f32; 3]> {
         }
         let mut b = boxes.swap_remove(bi);
         b.sort_by(|p, q| p.0[axis].total_cmp(&q.0[axis]));
-        let total: u64 = b.iter().map(|p| u64::from(p.1)).sum();
+        let total: u64 = b.iter().map(|p| p.1).sum();
         let mut acc = 0u64;
         let mut cut = 1;
         for (i, p) in b.iter().enumerate() {
-            acc += u64::from(p.1);
+            acc += p.1;
             if acc * 2 >= total {
                 cut = (i + 1).clamp(1, b.len() - 1);
                 break;
@@ -158,13 +158,13 @@ fn median_cut_reference(pts: &[([f32; 3], u32)], n: usize) -> Vec<[f32; 3]> {
     boxes
         .iter()
         .map(|b| {
-            let w: f64 = b.iter().map(|p| f64::from(p.1)).sum();
-            std::array::from_fn(|a| (b.iter().map(|p| f64::from(p.0[a]) * f64::from(p.1)).sum::<f64>() / w) as f32)
+            let w: f64 = b.iter().map(|p| p.1 as f64).sum();
+            std::array::from_fn(|a| (b.iter().map(|p| f64::from(p.0[a]) * p.1 as f64).sum::<f64>() / w) as f32)
         })
         .collect()
 }
 
-fn kmeans_reference(pts: &[([f32; 3], u32)], centers: &mut [[f32; 3]], iters: usize) {
+fn kmeans_reference(pts: &[([f32; 3], u64)], centers: &mut [[f32; 3]], iters: usize) {
     for _ in 0..iters {
         let lookup = Nearest::new(centers.iter().copied());
         let mut sum = vec![[0.0f64; 3]; centers.len()];
@@ -172,9 +172,9 @@ fn kmeans_reference(pts: &[([f32; 3], u32)], centers: &mut [[f32; 3]], iters: us
         for (p, w) in pts {
             let i = lookup.find(*p);
             for a in 0..3 {
-                sum[i][a] += f64::from(p[a]) * f64::from(*w);
+                sum[i][a] += f64::from(p[a]) * *w as f64;
             }
-            cnt[i] += f64::from(*w);
+            cnt[i] += *w as f64;
         }
         for (i, c) in centers.iter_mut().enumerate() {
             if cnt[i] > 0.0 {
@@ -186,7 +186,7 @@ fn kmeans_reference(pts: &[([f32; 3], u32)], centers: &mut [[f32; 3]], iters: us
 
 /// Points with many repeated coordinates (ties), negative values, -0.0 and weights up to
 /// a few thousand, so the stable-sort and float-order rules are all exercised.
-fn tie_heavy_points(n: usize, seed: u64) -> Vec<([f32; 3], u32)> {
+fn tie_heavy_points(n: usize, seed: u64) -> Vec<([f32; 3], u64)> {
     let mut s = seed;
     let mut next = move || {
         s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -199,7 +199,7 @@ fn tie_heavy_points(n: usize, seed: u64) -> Vec<([f32; 3], u32)> {
                 1 => 0.0,
                 _ => (next() % range) as f32 * 0.5 - (range / 4) as f32,
             };
-            ([c(24), c(300), c(150)], 1 + next() % 3000)
+            ([c(24), c(300), c(150)], 1 + u64::from(next() % 3000))
         })
         .collect()
 }
@@ -230,7 +230,7 @@ fn radix_sort_is_the_stable_total_cmp_sort() {
         let mut pts = tie_heavy_points(5_000, 9 + axis as u64);
         // The weight field doubles as an id: equal keys must keep their input order.
         for (i, p) in pts.iter_mut().enumerate() {
-            p.1 = i as u32;
+            p.1 = i as u64;
         }
         pts[10].0[axis] = f32::NAN;
         pts[11].0[axis] = -f32::NAN;
@@ -239,7 +239,7 @@ fn radix_sort_is_the_stable_total_cmp_sort() {
         let mut expected = pts.clone();
         expected.sort_by(|p, q| p.0[axis].total_cmp(&q.0[axis]));
         radix_sort_along(&mut pts, axis);
-        let bits = |v: &[([f32; 3], u32)]| v.iter().map(|p| (p.0.map(f32::to_bits), p.1)).collect::<Vec<_>>();
+        let bits = |v: &[([f32; 3], u64)]| v.iter().map(|p| (p.0.map(f32::to_bits), p.1)).collect::<Vec<_>>();
         assert_eq!(bits(&pts), bits(&expected), "axis {axis}");
     }
 }
@@ -319,6 +319,15 @@ fn forced_colours_filling_the_count_do_not_panic() {
         assert_eq!(pal, vec![[0, 0, 0], [255, 255, 255]], "{kind:?}");
         let pal = build_palette(&gradient(8, 8), kind, 8, Forced::Primaries).unwrap();
         assert_eq!(pal.len(), 8, "{kind:?}");
+    }
+}
+
+#[test]
+fn single_entry_budget_returns_one_opaque_entry_for_computed_palettes() {
+    let px = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    for kind in [PaletteKind::Adaptive, PaletteKind::Perceptual, PaletteKind::Selective] {
+        let pal = build_palette(&px, kind, 1, Forced::None).unwrap();
+        assert_eq!(pal.len(), 1, "{kind:?}");
     }
 }
 
@@ -601,4 +610,73 @@ fn custom_pattern_workspace_is_preflighted() {
     assert!(custom_pattern_working_bytes(limit + 1).is_err());
     assert!(custom_pattern_working_bytes(usize::MAX).is_err());
     assert!(custom_pattern_working_bytes(4097 * 4096).is_ok());
+}
+
+fn exact_options(dither: Dither, transparent: Option<usize>) -> QuantizeOptions {
+    QuantizeOptions { dither, amount: 1.0, transparent, cube_step: None, preserve_exact: true, preserve_exact_pattern_noise: true }
+}
+
+/// The transparent index is not a table colour: a pixel whose colour is on that entry and on a later one
+/// takes the later one, and a colour only on the transparent entry is not kept.
+#[test]
+fn exact_table_skips_the_transparent_index_inside_the_palette() {
+    let pal: Vec<Rgb8> = vec![[34, 0, 0], [34, 0, 0], [17, 0, 0], [200, 200, 200]];
+    let px8 = |rgb: [u8; 3]| [f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0, 1.0];
+    for dither in [Dither::Diffusion, Dither::Pattern, Dither::Noise] {
+        let mut px = vec![px8([34, 0, 0]), px8([17, 0, 0]), [0.0; 4]];
+        let idx = quantize_with_options(&mut px, 3, &pal, exact_options(dither, Some(0)));
+        assert_eq!(idx[0], 1, "{dither:?}: the colour on the transparent entry takes the later entry");
+        assert_eq!(idx[1], 2, "{dither:?}: other table colours are kept");
+        assert_eq!(idx[2], 0, "{dither:?}: the clear pixel takes the transparent entry");
+        assert_eq!(px[0][3], 1.0);
+    }
+    // Without a transparent index the first entry wins.
+    let mut px = vec![px8([34, 0, 0])];
+    let idx = quantize_with_options(&mut px, 1, &pal, exact_options(Dither::Pattern, None));
+    assert_eq!(idx[0], 0);
+}
+
+/// Pattern and Noise only keep table colours when asked to: otherwise they match `quantize_with_step`.
+#[test]
+fn pattern_and_noise_keep_table_colours_only_when_asked() {
+    // Closely spaced entries, so the full-strength shift moves pixels to other entries.
+    let pal: Vec<Rgb8> = (0..64u8).map(|i| [i * 4, i * 2, 0]).collect();
+    let (w, h) = (16usize, 16usize);
+    // Sixteen-bit-like values: near table colours but not whole multiples of 1/255.
+    let src: Vec<[f32; 4]> = (0..w * h)
+        .map(|i| {
+            let c = pal[i % pal.len()].map(|v| f32::from(v) / 255.0 + 0.001);
+            [c[0], c[1], c[2], 1.0]
+        })
+        .collect();
+    for dither in [Dither::Pattern, Dither::Noise] {
+        let mut plain = src.clone();
+        let want = quantize_with_step(&mut plain, w, &pal, dither, 1.0, None, None);
+        let mut off = src.clone();
+        let opts = QuantizeOptions { preserve_exact_pattern_noise: false, ..exact_options(dither, None) };
+        let got = quantize_with_options(&mut off, w, &pal, opts);
+        assert_eq!((got, off.clone()), (want, plain), "{dither:?}: off must match quantize_with_step");
+
+        let mut on = src.clone();
+        let kept = quantize_with_options(&mut on, w, &pal, exact_options(dither, None));
+        assert!(on != off, "{dither:?}: keeping table colours must change the output");
+        for (i, (p, k)) in on.iter().zip(&kept).enumerate() {
+            assert_eq!(rgb8(p), pal[usize::from(*k)], "{dither:?}: pixel {i} is a table colour");
+            assert_eq!(*k as usize, i % pal.len(), "{dither:?}: pixel {i} keeps its own entry");
+        }
+    }
+}
+
+/// Counts past 32 bits keep their proportions: every selected colour gets the whole weight, none a lower one.
+#[test]
+fn favoured_counts_keep_their_proportions_when_they_are_huge() {
+    let px = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
+    let counts = |first: u64| {
+        let mut hist = vec![([0, 0, 0], first), ([255, 255, 255], 1)];
+        favour(&mut hist, &px, &[true, true]);
+        [hist[0].1, hist[1].1]
+    };
+    assert_eq!(counts(1), [SELECTED_WEIGHT; 2]);
+    let big = u64::from(u32::MAX) - 100;
+    assert_eq!(counts(big), [big + SELECTED_WEIGHT - 1, SELECTED_WEIGHT]);
 }
