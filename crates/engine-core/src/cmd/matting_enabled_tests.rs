@@ -94,6 +94,26 @@ fn matting_is_greyed_with_the_mask_targeted_and_back_with_the_colour_channels() 
     assert_matting(&mut s, true, "after targeting the colour channels");
 }
 
+/// On a layer with an enabled mask Color Decontaminate is enabled too, so its refusals here come from `can_matte`, not
+/// from the missing mask.
+#[test]
+fn all_four_are_greyed_on_a_masked_layer_with_a_selection_hidden_or_at_32_bit() {
+    let mut s = session(8);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_matting(&mut s, true, "a mask, colour channels targeted");
+    select(&mut s);
+    assert_matting(&mut s, false, "masked layer, selection");
+    s.execute("select.deselect", json!({})).unwrap();
+    set_visible(&mut s, false);
+    assert_matting(&mut s, false, "masked layer, hidden");
+    set_visible(&mut s, true);
+    assert_matting(&mut s, true, "masked layer, after showing it");
+
+    let mut s = session(32);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_matting(&mut s, false, "masked layer, 32 bit");
+}
+
 /// A layer with a mask, which the Channels panel then targets.
 fn target_a_mask(s: &mut Session) {
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
