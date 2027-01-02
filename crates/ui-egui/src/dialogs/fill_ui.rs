@@ -110,7 +110,7 @@ fn single_channel(target: &Value) -> bool {
 }
 
 /// The keys of the Mode entries greyed on a [`single_channel`].
-fn channel_greyed_keys() -> impl Iterator<Item = String> {
+pub(crate) fn channel_greyed_keys() -> impl Iterator<Item = String> {
     CHANNEL_GREYED_MODES.iter().map(|m| m.key().to_string()).chain(["behind".to_string(), "clear".to_string()])
 }
 
