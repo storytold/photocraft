@@ -100,6 +100,50 @@ fn escape_closes_only_the_alert() {
 }
 
 #[test]
+fn enter_closes_only_the_alert() {
+    let (mut app, files) = app_with(false);
+    let (_dir, path) = file("broken.icc", b"short");
+    let id = crate::filter_dialog::open(&mut app, "edit.colorSettings").unwrap();
+    let ctx = app.ctx().clone();
+    crate::filter_dialog::profile_load(&mut app, &ctx, id, "load");
+    files.answer(Picked::Paths(vec![path])).expect("a file dialog is open");
+    app.poll_file_dialog();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1500.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_context(ctx)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(4);
+    let (id, before) = {
+        let app = h.state();
+        let shown = alerts(app);
+        assert_eq!(shown.len(), 1, "the alert is open");
+        let id = shown[0].1.expect("the alert is a child of the dialog");
+        (id, fields(app, id))
+    };
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(alerts(h.state()).is_empty(), "Enter closed the alert");
+    assert!(is_open(h.state(), id) && fields(h.state(), id) == before, "the dialog stays open with its values");
+}
+
+#[test]
+fn a_device_link_file_gives_the_alert() {
+    // The engine refuses the class before it stores anything.
+    let mut link = craft::cms::Builtin::Srgb.profile().clone();
+    link.class = craft::cms::ProfileClass::DeviceLink;
+    let (_dir, path) = file("link.icc", link.with_encoded_bytes().to_bytes().as_slice());
+    let (mut app, files) = app_with(false);
+    let id = load(&mut app, &files, "edit.colorSettings", Picked::Paths(vec![path]));
+    let shown = alerts(&app);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].1, Some(id));
+    assert!(shown[0].2.starts_with("Could not load link.icc: "), "{}", shown[0].2);
+    assert!(is_open(&app, id));
+}
+
+#[test]
 fn empty_and_oversized_files_give_the_alert() {
     for (name, size) in [("empty.icc", 0_u64), ("huge.icc", (32 << 20) + 1)] {
         let (mut app, files) = app_with(false);
