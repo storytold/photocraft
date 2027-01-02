@@ -278,7 +278,8 @@ pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output
 }
 
 /// [`hsb_hsl`] from RGB, for 8-bit samples of an RGB document. The reference application rounds the
-/// saturation, and the lightness of dark colours, down (#30238). The hue is the one of [`hsb_hsl`].
+/// HSB saturation, and the HSL lightness of dark colours, down (#30238). The hue and the HSL
+/// saturation are the ones of [`hsb_hsl`].
 pub(crate) fn hsb_hsl_encode_8bit(src: &Image, out: Rect, ctx: &Ctx, output: HsbModel) -> Vec<f32> {
     let mut res = hsb_hsl(src, out, ctx, HsbModel::Rgb, output, SampleType::U8);
     if ctx.mode != ColorMode::Rgb || output == HsbModel::Rgb {
@@ -288,9 +289,12 @@ pub(crate) fn hsb_hsl_encode_8bit(src: &Image, out: Rect, ctx: &Ctx, output: Hsb
     for (px, rgb) in res.chunks_exact_mut(src.ch).zip(source.chunks_exact(src.ch)) {
         let levels = rgb.iter().take(3).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as i32);
         let (min, max) = levels.fold((255, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        let (saturation, last) = if output == HsbModel::Hsb { (hsb_saturation(min, max), max) } else { hsl_saturation_lightness(min, max) };
-        for (v, level) in px.iter_mut().skip(1).zip([saturation, last]) {
-            *v = level as f32 / 255.0;
+        if output == HsbModel::Hsb {
+            px[1] = hsb_saturation(min, max) as f32 / 255.0;
+            px[2] = max as f32 / 255.0;
+        } else {
+            // The HSL saturation was not measured: it stays the one of `hsb_hsl`.
+            px[2] = hsl_lightness(min, max) as f32 / 255.0;
         }
     }
     res
@@ -301,15 +305,12 @@ fn hsb_saturation(min: i32, max: i32) -> i32 {
     if max > min { (256 * (max - min) - 1) / max } else { 0 }
 }
 
-/// The measured HSL saturation and lightness of an 8-bit colour with these smallest and largest channels.
-fn hsl_saturation_lightness(min: i32, max: i32) -> (i32, i32) {
+/// The measured HSL lightness of an 8-bit colour with these smallest and largest channels.
+fn hsl_lightness(min: i32, max: i32) -> i32 {
     let (d, sum) = (max - min, max + min);
-    // Not 0 when the channels differ: neither black nor white then.
-    let range = 255 - (sum - 255).abs();
-    let saturation = if d > 0 { (2 * 255 * d + range) / (2 * range) } else { 0 };
     // 257 gives 129, except for the two nearly gray colours (128,128,129) and (128,129,129).
     let up = sum > 257 || (sum == 257 && d > 1);
-    (saturation, (sum + i32::from(up)) / 2)
+    (sum + i32::from(up)) / 2
 }
 
 #[cfg(test)]

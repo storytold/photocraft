@@ -62,6 +62,13 @@ fn hsl_lightness_rounds_down_below_the_middle_and_up_above_it() {
     }
 }
 
+/// The HSL saturation was not measured: it keeps the value of the fraction rounded to the nearest level,
+/// 76.5 of (35, 50, 65) being 76 there.
+#[test]
+fn hsl_saturation_keeps_its_fraction_rounding() {
+    assert_eq!(levels(&[[65, 50, 35]], HsbModel::Hsl), [(76, 50)]);
+}
+
 #[test]
 fn deeper_samples_keep_the_exact_fractions() {
     for (depth, tolerance) in [(SampleType::U16, 1.0 / 65535.0), (SampleType::F32, 1e-6)] {
