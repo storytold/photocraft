@@ -44,13 +44,14 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod black_white_presets;
+pub(crate) mod channel_keys;
 mod session;
 pub mod values;
 
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
-pub(crate) use session::{PropertiesAdjust, layer_key, show_live};
+pub(crate) use session::{PropertiesAdjust, controls_below_id, layer_key, show_live};
 pub use session::{layer_editor, layer_reset};
 
 /// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has
@@ -279,8 +280,11 @@ pub struct EditorSetup {
     pub tone: Option<ColorBalanceTone>,
     /// The Smart Filter the dialog edits is not reachable from the active document: the editor shows no controls.
     pub stale: bool,
-    /// The last clipping report from the Levels editor. This is shared across the per-pass setup clones so a
-    /// release report clears the overlay while an automation-set value remains until the editor reports a change.
+    /// The height the Properties panel shows under the editor: Curves sizes its graph to the panel less this.
+    pub fill_reserve: Option<f32>,
+    /// The last clipping report from the Levels or Curves editor (an Alt-held thumb or end point). It is shared across
+    /// the per-pass setup clones so a release report clears the overlay, while a display set from outside (automation)
+    /// stays until the editor reports a change.
     pub reported_clipping: Arc<std::sync::Mutex<Option<LevelsClip>>>,
     /// The curve preset the Curves dialog has selected (#14379); `None` is the Default curve, with no preset to delete.
     pub curves_current: Option<String>,
@@ -306,6 +310,7 @@ impl Default for EditorSetup {
             swatches: [[0.0; 3], [1.0; 3]],
             tone: None,
             stale: false,
+            fill_reserve: None,
             reported_clipping: Arc::new(std::sync::Mutex::new(None)),
             curves_current: None,
             white_balance: None,
@@ -502,6 +507,17 @@ fn grain_row_events(values: &mut [f64], index: usize, row: EditEvents<f64>, even
     }
 }
 
+/// Sets the clipping display to the Levels or Curves editor's `report` when it differs from the report before. The
+/// editor reports `Some` only while an Alt-held thumb or end point moves and `None` as soon as that gesture ends; the
+/// previous report lives in the shared setup state, since the setup is cloned for each pass and a per-clone copy loses
+/// the release edge.
+fn follow_clipping(setup: &EditorSetup, report: Option<LevelsClip>, clipping: &mut Option<LevelsClip>) {
+    let changed = setup.reported_clipping.lock().ok().map(|mut previous| std::mem::replace(&mut *previous, report) != report);
+    if changed != Some(false) {
+        *clipping = report;
+    }
+}
+
 /// Shows the editor of `kind` over `value` for one pass.
 fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, cx: &mut AdjustDialogCx<'_>) -> AdjustOut {
     let context = cx.context;
@@ -531,24 +547,14 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             if setup.gray_picker_unavailable {
                 panel = panel.picker_enabled(craft::imaging::ui::adjust::TonePicker::Gray, false);
             }
+            if !context.is_dialog() {
+                panel = panel.channel_keys(channel_keys::commands());
+            }
             let out = panel.show(ui);
             // Options… is the column's second footer button, read like Auto (the first); Properties shows none.
             let in_dialog = context.is_dialog();
             let options = in_dialog && cx.pressed == Some(1);
-            // The panel reports `Some` only while Alt-dragging an input end and `None` as
-            // soon as that gesture ends. Keep the previous report in shared setup state:
-            // setup is cloned for each pass, and a per-clone Cell loses the release edge.
-            let changed = setup.reported_clipping.lock().ok().map(|mut previous| {
-                if *previous == out.clipping {
-                    false
-                } else {
-                    *previous = out.clipping;
-                    true
-                }
-            });
-            if changed != Some(false) {
-                *cx.clipping = out.clipping;
-            }
+            follow_clipping(setup, out.clipping, cx.clipping);
             // Auto on the RGB composite is the default algorithm (#25741), not the panel's 0.1 % clip.
             let auto = out.edit.iter().any(|event| matches!(event, EditEvent::Set { label, .. } if label.as_ref() == "Auto"));
             let composite = auto.then(|| levels_auto_composite(setup, out.channel)).flatten();
@@ -587,7 +593,16 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             if let Some(top) = setup.curve_field_levels {
                 panel = panel.field_levels(top);
             }
+            // In Properties the graph takes the panel's width and the height left under the panel's other controls. The
+            // dialog sizes itself to its content, so there it stays square and grows with the dialog's width.
+            if let Some(reserve) = setup.fill_reserve {
+                panel = panel.fill_height(reserve);
+            }
+            if !context.is_dialog() {
+                panel = panel.channel_keys(channel_keys::commands());
+            }
             let out = panel.show(ui);
+            follow_clipping(setup, out.clipping, cx.clipping);
             let mut edit = out.edit.map(|curves| AdjustValue::Curves { curves });
             // The panel reports the other mode's icon and leaves the conversion to the engine.
             if let Some(mode) = out.mode {

@@ -114,7 +114,7 @@ pub(crate) fn auto_select(ctx: &egui::Context) -> bool {
 }
 
 /// The adjustment layer whose controls the Properties panel shows: the active layer, with neither of its masks targeted.
-fn shown_adjustment(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+pub(crate) fn shown_adjustment(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     let state = app.session.active()?;
     let layer = state.doc.layer(state.active_layer?)?;
     if crate::mask_props_ui::targeted(app, layer) || crate::mask_props_ui::vector_targeted(app, layer) {
@@ -367,6 +367,22 @@ pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
 /// Whether the dock asked for the Properties panel's body in this frame (a frame that recorded nothing: no).
 pub(crate) fn was_shown(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(shown_id())).unwrap_or(false)
+}
+
+/// The temp-memory slot of whether the dock asked for the Properties panel in the last whole frame.
+fn shown_last_id() -> egui::Id {
+    egui::Id::unique("photocraft.properties.shown-last-frame")
+}
+
+/// At a frame's end, keeps [`was_shown`] for the next frame, whose keys run before the panel's pass.
+pub(crate) fn keep_shown(ctx: &egui::Context) {
+    let shown = was_shown(ctx);
+    ctx.data_mut(|d| d.insert_temp(shown_last_id(), shown));
+}
+
+/// Whether the Properties panel showed in the last whole frame, docked or floating.
+pub(crate) fn shown_last_frame(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(shown_last_id())).unwrap_or(false)
 }
 
 /// Marks the session's current active-layer change as answered without moving the focus: the selection happened while

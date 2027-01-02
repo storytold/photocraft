@@ -132,6 +132,7 @@ pub(crate) use info::{SamplerReadouts, sampler_readouts};
 pub(crate) use layers::blend_options;
 pub(crate) use layers_tree::listed_filter;
 pub use options_bar::options_bar;
+pub(crate) use properties::adjustments::{shown_adjustment as properties_adjustment, shown_last_frame as properties_shown_last_frame};
 pub(crate) use properties::{frame_end as properties_frame_end, frame_start as properties_frame_start, shown as properties_shown};
 pub(crate) use status_bar::document_window_status;
 pub use status_bar::status_bar;
