@@ -31,6 +31,18 @@ fn real_pixels_and_default_pixels_keep_the_layer_path() {
 }
 
 #[test]
+fn hidden_color_keeps_the_ink_path_until_a_pixel_has_coverage() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut doc = document(depth);
+        doc.layers[0].surface_mut().unwrap().write_pixel(0, 0, &[1.0, 0.0, 0.0, 0.0]);
+        assert!(doc.is_multichannel_inks_only(), "{depth:?}");
+
+        doc.layers[0].surface_mut().unwrap().write_pixel(1, 0, &[0.0, 0.0, 0.0, 1.0 / 255.0]);
+        assert!(!doc.is_multichannel_inks_only(), "{depth:?}");
+    }
+}
+
+#[test]
 fn other_layer_structures_keep_the_layer_path() {
     let mut doc = document(SampleType::U8);
     doc.layers[0].locks.position = false;
