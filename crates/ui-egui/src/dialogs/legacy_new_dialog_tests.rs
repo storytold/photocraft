@@ -532,6 +532,7 @@ fn tab_reaches_every_row_and_button_in_order() {
     let known: Vec<&str> = reached.iter().map(String::as_str).filter(|name| rows.contains(name)).collect();
     assert_eq!(known, rows, "all stops: {reached:?}");
 
+    set(&mut h, id, "unit", json!("pixels"));
     type_number(&mut h, "Width", "640");
     assert_eq!(number(&fields(&h, id)["size"]["width"]), 640.0, "the typed number replaces the old one");
 }
