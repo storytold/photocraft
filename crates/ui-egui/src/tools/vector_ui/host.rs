@@ -16,6 +16,7 @@ use craft::ui::primitives::Draw;
 use photocraft_doc::DocId;
 use serde_json::json;
 
+use super::custom_shape_drag::CustomShapePass;
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
 use super::path_ops::{PathSelectionEvent, PathSelectionPass, PathSelectionTool};
 use super::pen::{self, pen_path};
@@ -32,6 +33,8 @@ pub(crate) struct VectorTools {
     pub(crate) pen: PenTool,
     /// The Shape tools.
     pub(crate) shapes: ShapeDragTool,
+    /// The box a Custom Shape ⇧-drag draws in place of the framework's ([`CustomShapePass`]).
+    pub(crate) custom_box: Option<ShapeGeometry>,
     /// The Freeform Pen.
     pub(crate) freeform: FreeformPenTool,
     /// Path Selection.
@@ -52,6 +55,7 @@ impl Default for VectorTools {
         Self {
             pen: PenTool::new(),
             shapes: ShapeDragTool::new(),
+            custom_box: None,
             freeform: FreeformPenTool::default(),
             path_selection: Default::default(),
             press_mods: Mods::default(),
@@ -93,7 +97,7 @@ impl VectorTools {
 /// The View › Snap To kinds a Shape-tool drag snaps to: guides and the grid, not other layers' edges and centres
 /// (#16864), the canvas edges (#19816), the canvas centre (#32904) or the selection (#32891), as in the reference
 /// application.
-const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center).without(SnapKind::Selection);
+pub(super) const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center).without(SnapKind::Selection);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,7 +190,14 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
             Box::new(AnchorsPass { scope, tool, anchors: AnchorTool::new(tool).draft(&mut state.pen) })
         }
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
-        Which::Shapes => Box::new(&mut state.shapes),
+        Which::Shapes if state.shapes.kind() == ShapeKind::Custom => {
+            Box::new(CustomShapePass { scope, tool: &mut state.shapes, proportional: &mut state.custom_box })
+        }
+        Which::Shapes => {
+            // A tool change can end a Custom Shape drag here, where `CustomShapePass` does not see its cancel.
+            state.custom_box = None;
+            Box::new(&mut state.shapes)
+        }
         Which::Freeform => {
             scope.with_app(|app| state.freeform.path_ends(app, host.idx));
             Box::new(&mut state.freeform)
@@ -449,6 +460,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
         match event {
             ShapeDragEvent::Draw(EditEvent::Commit { after, .. }) => {
                 let mods = craft::ui::runtime::pointer::mods(app.ctx());
+                let after = state.custom_box.take().unwrap_or(after);
                 // The modifiers held at the press choose the path operation (#13366, #13320): the
                 // press latch in `state` carries them, so the framework's shape drag need not report them.
                 super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
@@ -671,8 +683,8 @@ fn with_pen<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut PenTool) -> R) -> R 
 
 /// The shape the Shape tool is drawing and its kind, while a drag has begun: the outline the app paints as a preview.
 pub(crate) fn shape_preview(app: &PhotocraftApp) -> Option<(ShapeKind, &ShapeGeometry)> {
-    let shapes = &app.canvas_tools.vector.shapes;
-    shapes.shape().map(|geometry| (shapes.kind(), geometry))
+    let vector = &app.canvas_tools.vector;
+    vector.shapes.shape().map(|geometry| (vector.shapes.kind(), vector.custom_box.as_ref().unwrap_or(geometry)))
 }
 
 /// Applies one pass's Pen events in order. The Pen reports an edit's `Commit` before the `Finished` that follows it.

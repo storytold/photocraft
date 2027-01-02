@@ -17,6 +17,7 @@ use crate::shape_paint_ui::paint_param;
 use crate::state::{Tool, ToolOptions};
 
 pub(crate) mod alignment;
+mod custom_shape_drag;
 mod freeform;
 pub(crate) mod host;
 mod options;

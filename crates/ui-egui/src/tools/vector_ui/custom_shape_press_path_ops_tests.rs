@@ -1,6 +1,6 @@
 //! #13469: Custom Shape path operations come from the press, geometry from the live modifiers.
 //! The fixture is our own single rectangular contour, not the reference application's Tiger asset.
-//! Proportional corner placement and History labels remain the separate #13464/#13461 work.
+//! History labels remain the separate #13461 work.
 
 use egui::Modifiers;
 use photocraft_doc::{
@@ -81,7 +81,7 @@ fn shift_at_press_combines_a_proportional_component() {
     joined(&app, target, layers, history, PathOp::Combine);
     let [x0, y0, x1, y1] = component_bounds(&app);
     assert!(((y1 - y0) / (x1 - x0) - 0.58).abs() < 1e-5, "the preset keeps its defined proportions");
-    // Corner anchoring of this proportional box is separately tracked by #13464 / #13604.
+    near([x0, y0, x1, y1], [450.0, 450.0, 550.0, 508.0]);
     assert!(covered(&mut app, 500.0, 500.0) && covered(&mut app, 575.0, 375.0));
 }
 
