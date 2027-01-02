@@ -70,8 +70,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             Ok((group, items))
         },
         |s, (group, mut items)| {
-            let group = super::super::gradients::unique_group(&s.presets().shapes, &group);
-            let mut taken: HashSet<String> = s.presets().shapes.iter().flat_map(|g| g.items.iter().map(|i| i.name.clone())).collect();
+            let group = super::free_group_name(s, &group);
+            let mut taken: HashSet<String> = super::library(&s.presets().shapes).into_iter().flat_map(|g| g.items.iter().map(|i| i.name.clone())).collect();
             taken.extend(s.edit_state.custom_shapes.iter().map(|c| c.name.clone()));
             let mut suffixes: HashMap<String, usize> = HashMap::new();
             for item in &mut items {

@@ -54,14 +54,22 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-/// A named folder of presets, optionally holding one level of subgroups (the Gradients panel's
-/// Legacy Gradients set, #17550; every other kind leaves it empty).
+/// A named folder of presets, optionally holding subgroups (one level in the Gradients panel's Legacy Gradients set, #17550;
+/// any depth for shapes, #30950; every other kind leaves it empty).
 #[derive(Clone, Debug, PartialEq, Serialize, craft_ui_macros::PlainData)]
 pub struct Group<T> {
     pub name: String,
     pub items: Vec<T>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subgroups: Vec<Group<T>>,
+    /// How many of the presets beside it, in the group that holds it, stand before this one: 0 shows it first. Only shape
+    /// groups stand between presets (#30950).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub before: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 // Manual `Deserialize`: the derived impl would require `T: Default` for the recursive `subgroups` field
@@ -90,18 +98,20 @@ where
                 let mut name: Option<String> = None;
                 let mut items: Vec<T> = Vec::new();
                 let mut subgroups: Vec<Group<T>> = Vec::new();
+                let mut before = 0;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "name" => name = Some(map.next_value()?),
                         "items" => items = map.next_value()?,
                         "subgroups" => subgroups = map.next_value()?,
+                        "before" => before = map.next_value()?,
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
                 let name = name.ok_or_else(|| Error::missing_field("name"))?;
-                Ok(Group { name, items, subgroups })
+                Ok(Group { name, items, subgroups, before })
             }
         }
         deserializer.deserialize_map(GroupVisitor(std::marker::PhantomData))
@@ -110,7 +120,7 @@ where
 
 impl<T> Group<T> {
     pub fn new(name: &str, items: Vec<T>) -> Self {
-        Group { name: name.into(), items, subgroups: Vec::new() }
+        Group { name: name.into(), items, subgroups: Vec::new(), before: 0 }
     }
 
     /// Every preset in this group, subgroups included.

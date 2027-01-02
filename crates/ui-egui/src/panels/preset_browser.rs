@@ -1441,7 +1441,7 @@ fn shapes_panel_data(session: &photocraft_engine::Session) -> (Vec<Folder>, Vec<
     let mut groups = photocraft_engine::presets::shapes::all_groups(session);
     let mut keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(session));
     // `all_groups` adds the defined shapes as one last group, after the library's.
-    let defined = if groups.len() > session.presets().shapes.len() { groups.pop().zip(keys.pop()) } else { None };
+    let defined = if groups.len() > photocraft_engine::presets::shapes::library_groups(session) { groups.pop().zip(keys.pop()) } else { None };
     let item = |keys: &[String], group: &photocraft_engine::presets::Group<ShapePreset>| -> Vec<(String, String)> {
         keys.iter().cloned().zip(group.items.iter().map(|shape| shape.name.clone())).collect()
     };
@@ -1533,7 +1533,7 @@ const SHAPE_PICKER: &str = "shapePicker";
 /// The Shape picker: the options bar's field, or with `at` the popover a right-click on the canvas opens there with no
 /// field (#13463). A pick sets the Custom Shape tool's shape. Returns whether the popover is still open.
 fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2>) -> bool {
-    let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
+    let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(|rows: &Vec<ShapeRow>, _: &Env| shape_rows(rows)));
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
     // The row of the shape the tool draws, also when its key is a name another shape now shares (#30929).
@@ -1595,36 +1595,41 @@ pub(crate) fn show_shape_popover(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 /// The key prefix of a shape group's row in the shape picker.
 const SHAPE_GROUP: &str = "group:";
 
-/// What the Shape picker lists: the library's groups with their swatches, and the Define Custom Shape results, which sit
-/// at the top level after the last group, as in the reference application (#14296). They come from their own list, not
-/// from a group's name, so a library group named like them keeps its folder. Each swatch has its [`shape_keys`] key,
-/// so two shapes of one name stay apart (#14291).
-fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<Swatch>)>, Vec<Swatch>) {
-    let all = photocraft_engine::presets::shapes::all_groups(session);
-    let keys = shape_keys(&all, photocraft_engine::presets::shapes::has_custom_shapes(session));
-    let library = session.presets().shapes.len();
-    let mut groups: Vec<(String, Vec<Swatch>)> = all
-        .into_iter()
-        .zip(keys)
-        .map(|(group, keys)| (group.name, keys.into_iter().zip(group.items).map(|(key, shape)| shape_swatch(key, shape)).collect()))
-        .collect();
-    // `all_groups` adds the defined shapes as one last group, after the library's.
-    let top = if groups.len() > library { groups.pop().map(|(_, shapes)| shapes).unwrap_or_default() } else { Vec::new() };
-    (groups, top)
+/// A row of the Shape picker: a group, or with `swatch` a shape, `depth` groups in.
+#[derive(MemoProps)]
+struct ShapeRow {
+    depth: usize,
+    name: String,
+    swatch: Option<Swatch>,
 }
 
-/// The Shape picker's rows: each library group with its shapes, then the defined shapes at the top level.
-fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env) -> Vec<PresetRow<String>> {
-    let row = |shape: &Swatch, depth| {
-        PresetRow::item(shape.key.clone(), shape.name.clone(), depth).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0))
+/// What the Shape picker lists: the library's groups with their shapes and the groups inside them (#30950), and the Define
+/// Custom Shape results, which sit at the top level after the last group, as in the reference application (#14296). They
+/// come from their own list, not from a group's name, so a library group named like them keeps its folder. Each swatch has
+/// its [`shape_keys`] key, so two shapes of one name stay apart (#14291).
+fn shape_picker_data(session: &photocraft_engine::Session) -> Vec<ShapeRow> {
+    use photocraft_engine::presets::shapes::{TreeRow, all_groups, has_custom_shapes, tree_rows};
+    let all = all_groups(session);
+    let keys = shape_keys(&all, has_custom_shapes(session));
+    let row = |(depth, row): (usize, TreeRow)| match row {
+        TreeRow::Group(gi) => Some(ShapeRow { depth, name: all.get(gi)?.name.clone(), swatch: None }),
+        TreeRow::Shape(gi, ii) => {
+            let shape = all.get(gi)?.items.get(ii)?.clone();
+            Some(ShapeRow { depth, name: shape.name.clone(), swatch: Some(shape_swatch(keys.get(gi)?.get(ii)?.clone(), shape)) })
+        }
     };
-    let mut rows = Vec::new();
-    for (group, shapes) in groups {
-        rows.push(PresetRow::group(format!("{SHAPE_GROUP}{group}"), group.clone(), 0));
-        rows.extend(shapes.iter().map(|shape| row(shape, 1)));
-    }
-    rows.extend(top.iter().map(|shape| row(shape, 0)));
-    rows
+    tree_rows(session).into_iter().filter_map(row).collect()
+}
+
+/// The Shape picker's rows.
+fn shape_rows(rows: &[ShapeRow]) -> Vec<PresetRow<String>> {
+    let row = |row: &ShapeRow| match &row.swatch {
+        None => PresetRow::group(format!("{SHAPE_GROUP}{}", row.name), row.name.clone(), row.depth),
+        Some(shape) => {
+            PresetRow::item(shape.key.clone(), shape.name.clone(), row.depth).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0))
+        }
+    };
+    rows.iter().map(row).collect()
 }
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
@@ -2951,15 +2956,23 @@ fn transform_dropped_shape(app: &mut PhotocraftApp, ctx: &egui::Context, reply: 
 }
 
 /// Where the Shapes panel's selection and the Custom Shape tool's shape are before a Shapes panel rename, delete or
-/// move, as (group index, index in the group), and what a delete removes: (group index, index of the shape), or the
-/// whole group without an index, or what a move moves ([`shapes_before_edit`], [`shapes_before_manager_edit`]).
+/// move, as (group index, index in the group), and what a delete removes, or what a move moves ([`shapes_before_edit`],
+/// [`shapes_before_manager_edit`]).
 pub(crate) struct ChosenShapes {
     selected: Option<(usize, usize)>,
     tool: Option<(usize, usize)>,
-    deleted: Option<(usize, Option<usize>)>,
+    deleted: Option<DeletedShapes>,
     moved: Option<ShapeMove>,
     /// The index of the defined custom shapes' group before a New, which can add a library group before it.
     added: Option<usize>,
+}
+
+/// What a delete removes.
+enum DeletedShapes {
+    /// One shape: (group index, index in the group).
+    One(usize, usize),
+    /// A group and the groups inside it.
+    Groups(std::ops::Range<usize>),
 }
 
 /// A Shapes panel move (Move To, or a drag that reorders): the moved shape's place before it, the group names before
@@ -2991,7 +3004,7 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
         // New can give a defined custom shape's name to a library shape, which comes first, so the tool's shape is
         // keyed by group and position after it. The new row is selected ([`after`]).
         PresetEvent::Footer(PresetFooterEvent::New) => {
-            let custom = (groups.len() > app.session.presets().shapes.len()).then(|| groups.len() - 1);
+            let custom = (groups.len() > photocraft_engine::presets::shapes::library_groups(&app.session)).then(|| groups.len() - 1);
             Some(ChosenShapes { selected: None, tool, deleted: None, moved: None, added: custom })
         }
         PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None, added: None }),
@@ -2999,15 +3012,16 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
         PresetEvent::Delete(PresetKey::Item(key)) => Some(ChosenShapes {
             selected: None,
             tool,
-            deleted: shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key).map(|(gi, ii)| (gi, Some(ii))),
+            deleted: shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key).map(|(gi, ii)| DeletedShapes::One(gi, ii)),
             moved: None,
             added: None,
         }),
         PresetEvent::Footer(PresetFooterEvent::Delete) => {
-            Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
+            Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| DeletedShapes::One(gi, ii)), moved: None, added: None })
         }
         PresetEvent::Delete(PresetKey::Group(group)) => {
-            let deleted = groups.iter().position(|g| &g.name == group).map(|gi| (gi, None));
+            let deleted =
+                groups.iter().position(|g| &g.name == group).map(|gi| DeletedShapes::Groups(photocraft_engine::presets::shapes::group_range(&app.session, gi)));
             Some(ChosenShapes { selected, tool, deleted, moved: None, added: None })
         }
         _ => None,
@@ -3018,17 +3032,16 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
 /// (in `group` when given) among the preset groups, which come before the custom shapes in `groups`, as the command
 /// finds it. `None` when there is no such shape (the command fails too).
 fn shape_move(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<ShapePreset>], params: &Value) -> Option<ShapeMove> {
-    use photocraft_engine::presets::PresetsExt;
     let name = params["preset"].as_str()?;
     let group = params["group"].as_str();
     let from = groups
         .iter()
-        .take(app.session.presets().shapes.len())
+        .take(photocraft_engine::presets::shapes::library_groups(&app.session))
         .enumerate()
         .filter(|(_, g)| group.is_none_or(|n| g.name == n))
         .find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == name)?)))?;
     let index = params["index"].as_u64().map(|i| usize::try_from(i).unwrap_or(usize::MAX));
-    let custom = groups.len() > app.session.presets().shapes.len();
+    let custom = groups.len() > photocraft_engine::presets::shapes::library_groups(&app.session);
     Some(ShapeMove { from, groups: groups.iter().map(|g| g.name.clone()).collect(), custom, to: params["to"].as_str()?.to_string(), index })
 }
 
@@ -3054,11 +3067,10 @@ fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<S
 /// index, and its delete moves the ones after it up a place as the panel's does, so the selection and the tool's
 /// shape follow their shapes the same way ([`keep_chosen_shapes`]).
 pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<usize>) -> ChosenShapes {
-    use photocraft_engine::presets::PresetsExt;
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let (selected, tool) = chosen_now(app, &groups);
-    let custom = app.session.presets().shapes.len();
-    ChosenShapes { selected, tool, deleted: deleted.map(|i| (custom, Some(i))), moved: None, added: None }
+    let custom = photocraft_engine::presets::shapes::library_groups(&app.session);
+    ChosenShapes { selected, tool, deleted: deleted.map(|i| DeletedShapes::One(custom, i)), moved: None, added: None }
 }
 
 /// After a Shapes panel rename or delete, the selection and the Custom Shape tool's shape, at `chosen` before it
@@ -3092,11 +3104,11 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
         };
         follow().unwrap_or(at)
     };
-    let after_delete = |(gi, ii): (usize, usize)| match chosen.deleted {
-        Some((dg, None)) if dg == gi => None,
-        Some((dg, None)) if dg < gi => Some((gi - 1, ii)),
-        Some((dg, Some(di))) if dg == gi && di == ii => None,
-        Some((dg, Some(di))) if dg == gi && di < ii => Some((gi, ii - 1)),
+    let after_delete = |(gi, ii): (usize, usize)| match &chosen.deleted {
+        Some(DeletedShapes::Groups(gone)) if gone.contains(&gi) => None,
+        Some(DeletedShapes::Groups(gone)) if gone.end <= gi => Some((gi - gone.len(), ii)),
+        Some(DeletedShapes::One(dg, di)) if *dg == gi && *di == ii => None,
+        Some(DeletedShapes::One(dg, di)) if *dg == gi && *di < ii => Some((gi, ii - 1)),
         _ => Some((gi, ii)),
     };
     // A New adds a shape at the end of a library group (and a group when there is none), before the custom shapes.

@@ -595,7 +595,7 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
             "patterns" => drop(s.patterns.items.remove(i)),
             "contours" => crate::contour_lib_cmds::manager_delete(s, i, cmd)?,
             "tools" => crate::presets::tools::manager_delete(s, i, cmd)?,
-            _ => drop(s.edit_state.custom_shapes.remove(i)),
+            _ => drop(crate::presets::shapes::remove_defined(s, i)),
         },
         "move" => {
             let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad(cmd, "missing `to`"))? as usize;
