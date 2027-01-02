@@ -54,6 +54,21 @@ fn a_five_point_step_past_the_limits_is_ignored() {
     assert_eq!(pressed(6.0, "type.decreaseSizeMore", 1, json!({})), 1.0, "landing on the limit is allowed");
 }
 
+/// A shown size the fields take, on a layer scaled up, converts below the smallest size: the layer keeps the smallest
+/// one (#34701). A shown size the fields don't take is still refused.
+#[test]
+fn a_shown_size_that_converts_below_the_smallest_keeps_the_smallest() {
+    let floor = crate::type_cmds::TYPE_SIZE_MIN_PT;
+    let (mut s, id) = layer(30.0);
+    s.execute("type.edit", json!({"layer": id, "transform": [2, 0, 0, 2, 10, 100]})).unwrap();
+    for refused in [0.0, -5.0, floor / 2.0] {
+        assert!(s.execute("type.setStyle", json!({"layer": id, "size": refused, "metricsAsShown": true})).is_err(), "{refused}");
+        assert_eq!(size(&s, id), 30.0, "{refused}: nothing changed");
+    }
+    s.execute("type.setStyle", json!({"layer": id, "size": floor, "metricsAsShown": true})).unwrap();
+    assert_eq!(size(&s, id), floor as f32);
+}
+
 #[test]
 fn an_explicit_step_and_sizes_below_one_point_keep_the_smallest_size() {
     let floor = crate::type_cmds::TYPE_SIZE_MIN_PT as f32;

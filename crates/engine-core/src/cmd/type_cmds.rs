@@ -114,6 +114,13 @@ pub fn type_size_in_range(size: f64) -> bool {
     size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
 }
 
+/// The size a layer whose controls show `scale` times its own points stores for the `shown` size. A shown size at the
+/// fields' floor, on a layer scaled up, converts below it: it keeps the floor, as Reset Character does (#34701).
+pub fn stored_type_size(shown: f64, scale: f64) -> f64 {
+    let size = shown / scale;
+    if size < TYPE_SIZE_MIN_PT && type_size_in_range(shown) { TYPE_SIZE_MIN_PT } else { size }
+}
+
 /// The hyphenation limits of a paragraph that are whole numbers (#29151), each with its smallest and largest value.
 /// `hyphenateWordSize` is the stored word length, one more than the reference shows (2 to 25).
 const HYPHENATION_COUNTS: [(&str, u32, u32); 4] =
@@ -1565,7 +1572,7 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
     let mut params = p.clone();
     for key in ["size", "leading", "leadingBy"] {
         if let Some(value) = p.get(key).and_then(Value::as_f64) {
-            let value = value / scale;
+            let value = if key == "size" { stored_type_size(value, scale) } else { value / scale };
             if !value.is_finite() || value.abs() > f64::from(f32::MAX) {
                 return Err(bad("type.setStyle", "shown size and leading must convert to finite point values"));
             }

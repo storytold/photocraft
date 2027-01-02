@@ -136,7 +136,7 @@ pub(super) fn set_size(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
         if app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor) {
             crate::type_transform::finish(app);
         }
-        size /= f64::from(super::defaults::shown_scale(app));
+        size = photocraft_engine::type_cmds::stored_type_size(size, f64::from(super::defaults::shown_scale(app)));
     }
     // A size the layer refuses would refuse the next letters with it.
     if photocraft_engine::type_cmds::check_size_tracking(&json!({ "size": size })).is_err() {
