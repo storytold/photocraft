@@ -247,6 +247,9 @@ impl CanvasTools {
     /// Records who began the painting stroke, at the pass that runs its press: a press in the platform's own input is
     /// the person's, also when an injected step shares the pass ([`PersonPress`]); otherwise a pass whose input carries
     /// injected input acts for automation. A stroke that began at another point is a new one.
+    ///
+    /// When the person begins a stroke, any queued injected pointer steps (such as an in-flight `ui.pointer` or
+    /// `ui.click` deferred from this press's frame) are withdrawn so they cannot join or end it (#36109).
     fn note_stroke_origin(&mut self, ctx: &egui::Context) {
         let Some(start) = self.paint.stroke.as_ref().map(|stroke| stroke.start) else {
             self.stroke_origin = None;
@@ -255,8 +258,13 @@ impl CanvasTools {
         if self.stroke_origin.is_some_and(|(at, _)| at == start) {
             return;
         }
-        let injected = !person_press(ctx) && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
-        self.stroke_origin = Some((start, if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
+        let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+        let injected = !person_press(ctx) && host.injected_pass();
+        let origin = if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person };
+        self.stroke_origin = Some((start, origin));
+        if origin == StrokeOrigin::Person {
+            host.withdraw_injected(ctx.viewport_id());
+        }
     }
 }
 
