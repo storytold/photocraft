@@ -11,7 +11,7 @@ const FONTS: [&str; 2] = ["Inter", "JetBrains Mono"];
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-use super::commit_tests::ime;
+use super::commit_tests::{ime, type_keys};
 
 /// A key press through the window host, as the platform's reaches the focused editor.
 fn key(app: &mut PhotocraftApp, key: Key) {
@@ -116,18 +116,47 @@ fn undo_to(h: &mut H, steps: usize) {
     let _ = h.run_ok();
 }
 
-/// Picks `font` in the first family field: open it, type the name, then accept it as `accept` says
-/// (Enter, ArrowDown then Enter, a click on its row, or a hover).
+const STEP: [&str; 3] = ["Caret Step Probe", "Caret Step Probe Alpha", "Caret Step Probe Beta"];
+
+/// Runs the caret test with three matching families. Registration lasts for the process and
+/// would displace other tests' visible rows, so only the child adds faces and opens the picker.
+fn step_catalog() -> bool {
+    const CHILD: &str = "PHOTOCRAFT_TEST_CARET_STEP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = "tools::type_tool::font_commit_tests::caret_font_choices_style_only_subsequent_typing_including_ime";
+        let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        // A stale filter also exits successfully, with zero tests.
+        assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+        return false;
+    }
+    let _catalog = crate::served_fonts::changing_catalog();
+    let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    for family in STEP {
+        let ps = family.replace(' ', "");
+        text.fonts.register_font_data(renamed_face(&photocraft_text::fonts::INTER_REGULAR, family, "Regular", &ps, 400));
+    }
+    true
+}
+
+/// Picks or previews `font` in the first family field. The arrow route searches for a whole family
+/// name and moves to its sibling, so accepting the unchanged query would pick the wrong font.
 fn choose(h: &mut H, font: &str, accept: &str) {
     h.query_all_by_label("Font family").next().unwrap().click();
     h.run();
-    h.query_all_by_label("Font family").next().unwrap().type_text(font);
+    h.query_all_by_label("Font family").next().unwrap().type_text(if accept == "arrow-enter" { STEP[0] } else { font });
     h.run();
     match accept {
         "enter" => h.key_press(Key::Enter),
         "arrow-enter" => {
-            h.key_press(Key::ArrowDown);
-            h.run();
+            // The first Down enters the results. The banner follows the lead while the field keeps the query.
+            for family in [STEP[0], font] {
+                h.key_press(Key::ArrowDown);
+                h.run();
+                h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, &format!("{family} Regular"));
+                h.get_by_label(&format!("Font preview: {family}"));
+                assert!(super::insertion_style::pending(h.state()).is_none(), "a preview must not choose {family}");
+            }
             h.key_press(Key::Enter);
         }
         // The search lists the family's faces as "Family Style" rows (#17345); the bundled faces are Regular.
@@ -144,14 +173,53 @@ fn checkmark(h: &mut H) {
     h.run();
 }
 
+/// Independent of `choose`: one Down enters the first result. Only the character inserted
+/// between two existing letters may take the accepted family.
+fn one_down_at_the_caret(h: &mut H) {
+    let id = text_layer(h, 0, "ab");
+    // Enter on the exact family alone keeps the inherited weight. Picking the row takes Regular.
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "fontStyle": "SemiBold"})).unwrap();
+    select(h, [1, 1]);
+    h.run();
+    let before = saved(h, id);
+    let steps = past_len(h);
+    h.query_all_by_label("Font family").next().unwrap().click();
+    h.run();
+    h.query_all_by_label("Font family").next().unwrap().type_text(STEP[0]);
+    h.run();
+    let tops = STEP.map(|family| h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, &format!("{family} Regular")).rect().top());
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "the exact match precedes both siblings: {tops:?}");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(super::insertion_style::pending(h.state()).unwrap().style.font_family, STEP[0]);
+    assert_eq!(saved(h, id), before, "accepting a face at the caret leaves existing text alone");
+    assert_eq!(past_len(h), steps, "accepting a face at the caret creates no history entry");
+    surrender_focus(h);
+    type_keys(h.state_mut(), "X");
+    h.run();
+    checkmark(h);
+    let committed = saved(h, id);
+    assert_eq!(committed["text"], "aXb");
+    assert_eq!(families(&committed), [FONTS[0], STEP[0], FONTS[0]]);
+    assert_eq!([0, 1, 2].map(|i| char_style(h.state(), id, i).weight), [600, 400, 600]);
+}
+
+/// A matching prefix alone lets the wrong sibling survive typing and commit. Follow the
+/// exact choice through the real field, both IME replacements and the committed layer.
 #[test]
 fn caret_font_choices_style_only_subsequent_typing_including_ime() {
-    // One app: each case's text layer goes with Undo before the next case makes its own.
-    // Each acceptance once, as each reaches the caret's pending style by its own route through the family field
-    // (ArrowDown applies its row once per step). They take turns with the caret at the start of the text and at its
-    // end, after a letter that follows a paragraph break and after a joined emoji.
+    if !step_catalog() {
+        return;
+    }
+    let _catalog = crate::served_fonts::steady_catalog();
+    // Reuse one full app for the raw key control and every route through the options bar (#34095).
+    // Undo each layer before the next case, rotating the caret between the start, a letter
+    // after a paragraph break and a joined emoji.
     let mut h = document();
     let base = past_len(&h);
+    one_down_at_the_caret(&mut h);
     let original = 0;
     for (accept, text, end) in [("enter", "abcdef", false), ("click", "ab\ncdé", true), ("arrow-enter", "AéB👩‍💻", true)] {
         let caret = if end { text.chars().count() } else { 0 };
@@ -162,38 +230,37 @@ fn caret_font_choices_style_only_subsequent_typing_including_ime() {
         h.run();
         let before = saved(&h, id);
         let steps = h.state().session.active().unwrap().history.entries().len();
-        let requested = FONTS[1 - original];
-        choose(&mut h, requested, accept);
-        // ArrowDown steps to the row below the typed match, which depends on the installed fonts
-        // ("JetBrains Mono NL" where it is installed), so the pending font is the row it accepted.
-        let font =
-            h.state().ui.type_insertion_style.as_ref().map(|s| s.style.font_family.clone()).unwrap_or_else(|| panic!("a pending font at the caret: {label:?}"));
-        let font = font.as_str();
-        assert!(font.starts_with(requested) && font != FONTS[original], "the accepted row matches the typed name: {font} {label:?}");
-        if accept != "arrow-enter" {
-            assert_eq!(font, requested, "{label:?}");
-        }
+        let font = if accept == "arrow-enter" { STEP[1] } else { FONTS[1 - original] };
+        choose(&mut h, font, accept);
+        assert_eq!(super::insertion_style::pending(h.state()).unwrap().style.font_family, font, "{label:?}");
         assert_eq!(saved(&h, id), before, "a font choice at a caret never restyles existing characters: {label:?}");
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "{label:?}");
         crate::type_font_preview::set(h.state_mut(), font.into());
         assert!(crate::type_font_preview::display_doc(h.state_mut(), 0).is_none());
-        // Two preedit replacements and the final commit keep the pending font.
+        // A correct commit can hide a wrong preedit. Check the layer while each replacement
+        // is marked, then commit different text so a dropped commit cannot go unnoticed.
+        let check_insert = |h: &H, inserted: &str| {
+            let actual = saved(h, id);
+            let mut expected_text: Vec<_> = text.chars().collect();
+            expected_text.splice(caret..caret, inserted.chars());
+            assert_eq!(actual["text"], expected_text.into_iter().collect::<String>(), "{label:?} inserting {inserted}");
+            let mut expected = families(&before);
+            expected.splice(caret..caret, inserted.chars().map(|_| font.to_owned()));
+            assert_eq!(families(&actual), expected, "{label:?} inserting {inserted}");
+        };
         surrender_focus(&mut h);
-        ime(h.state_mut(), egui::ImeEvent::Preedit { text: "é".into(), active_range_chars: None });
-        h.run();
-        ime(h.state_mut(), egui::ImeEvent::Preedit { text: "éX".into(), active_range_chars: None });
-        h.run();
+        for preedit in ["é", "éx"] {
+            ime(h.state_mut(), egui::ImeEvent::Preedit { text: preedit.into(), active_range_chars: None });
+            h.run();
+            check_insert(&h, preedit);
+        }
         ime(h.state_mut(), egui::ImeEvent::Commit("éX".into()));
         h.run();
-        super::host::type_text(h.state_mut(), "Z");
+        check_insert(&h, "éX");
+        type_keys(h.state_mut(), "Z");
         h.run();
-        let mut expected = families(&before);
-        expected.splice(caret..caret, std::iter::repeat_n(font.to_string(), 3));
-        assert_eq!(families(&saved(&h, id)), expected, "{label:?}");
-        let mut expected_text: Vec<char> = text.chars().collect();
-        expected_text.splice(caret..caret, "éXZ".chars());
+        check_insert(&h, "éXZ");
         let typed = saved(&h, id);
-        assert_eq!(typed["text"], expected_text.into_iter().collect::<String>(), "the IME and typed text land at the caret: {label:?}");
         assert!(h.state().ui.type_insertion_style.is_some(), "the pending font is still set before the commit: {label:?}");
         checkmark(&mut h);
         assert_eq!(saved(&h, id), typed, "{label:?}");
@@ -483,6 +550,7 @@ fn char_style(app: &PhotocraftApp, id: LayerId, at: usize) -> photocraft_doc::te
 #[test]
 fn a_named_face_without_a_postscript_name_survives_typing_at_the_caret() {
     {
+        let _catalog = crate::served_fonts::changing_catalog();
         let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
         text.fonts.register_font_data(caret_face(&photocraft_text::fonts::INTER_SEMIBOLD, "Outline", ""));
         text.fonts.register_font_data(caret_face(&photocraft_text::fonts::INTER_REGULAR, "Regular", "CaretFaceTestRegular"));
