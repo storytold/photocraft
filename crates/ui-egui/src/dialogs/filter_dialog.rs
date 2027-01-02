@@ -2430,8 +2430,8 @@ fn trim_transparent_refused(app: &PhotocraftApp) -> bool {
 
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 const EXACT: &str = "exact";
-/// The values the Indexed Color dialog set with an Exact it chose itself, in its captured state.
-const AUTOMATIC_EXACT: &str = "automaticExact";
+/// The values the Indexed Color dialog opened on instead of the remembered ones, in its captured state.
+const AUTOMATIC_VALUES: &str = "automaticValues";
 
 /// How the Indexed Color dialog opens on the active image (#29024): on Exact with the image's number of colours when it
 /// has at most 256, else with Exact greyed. An image with transparency was not measured: it opens as remembered, with
@@ -2473,13 +2473,9 @@ impl IndexedOpening {
         Some(Self { exact_greyed: false, values })
     }
 
-    /// The values an automatic Exact sets, for the dialog's captured state.
+    /// [`Self::values`] for the dialog's captured state.
     fn captured(&self) -> Value {
-        if self.exact_greyed {
-            Value::Null
-        } else {
-            json!({ AUTOMATIC_EXACT: self.values.iter().map(|(key, value)| ((*key).to_owned(), json!(value))).collect::<serde_json::Map<_, _>>() })
-        }
+        json!({ AUTOMATIC_VALUES: self.values.iter().map(|(key, value)| ((*key).to_owned(), json!(value))).collect::<serde_json::Map<_, _>>() })
     }
 
     /// Sets the values of `opening` in the open dialog `id`: its opening laid the remembered ones over the given fields.
@@ -2500,13 +2496,13 @@ fn grey_exact(params: Vec<Param>, opening: Option<&IndexedOpening>) -> Vec<Param
     params.into_iter().map(|p| if p.key == "palette" { p.disabled_options([EXACT]) } else { p }).collect()
 }
 
-/// What the Indexed Color dialog remembered for the values an automatic Exact sets: those `result` left as they were set do
-/// not replace it, whatever else was changed.
-fn held_by_automatic_exact(ctx: &egui::Context, command: &str, captured: &Value, result: &ParamResult) -> Vec<(String, Option<FieldValue>)> {
+/// What the Indexed Color dialog remembered for the values it opened on instead: those `result` left as they were set, an
+/// automatic Exact or the palette in place of a greyed one, do not replace it, whatever else was changed.
+fn held_by_automatic_values(ctx: &egui::Context, command: &str, captured: &Value, result: &ParamResult) -> Vec<(String, Option<FieldValue>)> {
     if command != INDEXED_COLOR {
         return Vec::new();
     }
-    let set = captured.get(AUTOMATIC_EXACT).and_then(Value::as_object).into_iter().flatten();
+    let set = captured.get(AUTOMATIC_VALUES).and_then(Value::as_object).into_iter().flatten();
     let unchanged = set.filter(|(key, value)| result.fields.get(key).is_some_and(|kept| json!(kept) == **value));
     unchanged.map(|(key, _)| (key.clone(), saved_field(ctx, command, key))).collect()
 }
@@ -3686,7 +3682,7 @@ pub(super) fn finish(
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
     // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
     let held_settings = held_settings(app, ctx, &cmd);
-    let held_by_exact = held_by_automatic_exact(ctx, &cmd, captured, result);
+    let held_by_automatic = held_by_automatic_values(ctx, &cmd, captured, result);
     app.session.begin_dialog_run(&cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     app.session.end_dialog_run();
@@ -3780,7 +3776,7 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
-        restore_fields(ctx, &cmd, held_by_exact);
+        restore_fields(ctx, &cmd, held_by_automatic);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);

@@ -31,6 +31,12 @@ fn image(app: &mut PhotocraftApp, colors: usize) {
     app.sync_views();
 }
 
+/// A new empty document without a background.
+fn transparent(app: &mut PhotocraftApp) {
+    app.run("file.new", json!({"width": 20, "height": 20, "background": "transparent"})).unwrap();
+    app.sync_views();
+}
+
 fn open(app: &mut PhotocraftApp) -> DialogId {
     let ctx = app.ctx().clone();
     crate::menus::invoke(app, &ctx, COMMAND, json!({})).expect("the command opens its dialog");
@@ -191,10 +197,6 @@ fn another_palette_keeps_the_other_remembered_values() {
 #[test]
 fn an_image_with_transparency_opens_on_the_remembered_palette() {
     let mut app = app();
-    let transparent = |app: &mut PhotocraftApp| {
-        app.run("file.new", json!({"width": 20, "height": 20, "background": "transparent"})).unwrap();
-        app.sync_views();
-    };
     transparent(&mut app);
     let id = open(&mut app);
     assert_eq!(shown(&app, id), is("selective", 256, "blackWhite"));
@@ -207,6 +209,29 @@ fn an_image_with_transparency_opens_on_the_remembered_palette() {
     image(&mut app, 300);
     let id = open(&mut app);
     assert_eq!(shown(&app, id).0, "selective", "not on a greyed Exact");
+}
+
+/// A remembered Exact gives way where it is greyed. It comes back on the next image that can have it, unless another
+/// palette was picked meanwhile.
+#[test]
+fn a_remembered_exact_survives_an_image_that_greys_it() {
+    for (picked, confirm, remembered) in [(None, true, "exact"), (None, false, "exact"), (Some("adaptive"), true, "adaptive")] {
+        let mut app = app();
+        transparent(&mut app);
+        let id = open(&mut app);
+        set(&mut app, id, "palette", json!("exact"));
+        close(&mut app, id, true);
+        image(&mut app, 300);
+        let id = open(&mut app);
+        assert_eq!(shown(&app, id).0, "selective", "not on a greyed Exact");
+        if let Some(picked) = picked {
+            set(&mut app, id, "palette", json!(picked));
+        }
+        close(&mut app, id, confirm);
+        transparent(&mut app);
+        let id = open(&mut app);
+        assert_eq!(shown(&app, id).0, remembered, "{picked:?}, OK: {confirm}");
+    }
 }
 
 /// Whether Exact can be picked in the Palette list of an image with `colors` colours.
