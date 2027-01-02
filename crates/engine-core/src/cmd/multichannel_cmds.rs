@@ -13,7 +13,9 @@
 //!
 //! Existing alpha channels stay alpha channels. Converting back reinterprets the channel data when
 //! the count matches the target (3 → RGB / Lab, 4 → CMYK, 1 → Grayscale), the inverse of the
-//! above; otherwise, or when the command is asked to flatten first, the printed look is converted.
+//! above. For a Cyan, Magenta, Yellow triplet with no layer content converted to Grayscale (see
+//! `convert_from`), Cyan becomes the picture and the two other inks remain channels. Otherwise the
+//! printed look is converted.
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
@@ -231,16 +233,41 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
 /// Image › Mode › RGB / CMYK / Lab / Grayscale from a Multichannel document (called by
 /// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none. `flatten` is the
 /// command that was asked to flatten first: the new Background then holds the rendered look of
-/// the layers over the inks, even where the inks alone would be reused as the new channels.
+/// the layers over the inks, even where the inks alone would be reused as the new channels (not for
+/// the first plate as Gray below: that document has no layer content, so `flatten` changes nothing).
+///
+/// Grayscale takes the first plate as the picture and keeps the other two as channels when the
+/// document is 8-bit without a Quick Mask, has no layer besides the empty Background, its only
+/// channels are the inks Cyan, Magenta and Yellow, and the target is every ink or the composite.
+/// A document with other layers prints them over the inks. The document records no earlier mode, so
+/// the ink names and count stand for the RGB triplet: a CMYK-derived triplet with Black deleted
+/// also takes this conversion.
 pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&str>) -> Result<Value> {
     if !matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale) {
         return Err(EngineError::Other(format!("a Multichannel document can't be converted to {mode:?}")));
     }
     // The inks leave; the other channels close up.
-    let Some((spots, view)) = s.active().map(|st| (st.doc.channels.iter().map(|c| c.spot.is_some()).collect::<Vec<_>>(), st.channel_view.clone())) else {
+    let Some((spots, mut view)) = s.active().map(|st| (st.doc.channels.iter().map(|c| c.spot.is_some()).collect::<Vec<_>>(), st.channel_view.clone())) else {
         return Err(EngineError::NoDocument);
     };
-    let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
+    let first_as_gray = mode == ColorMode::Grayscale
+        && s.active().is_some_and(|st| {
+            st.doc.depth == photocraft_color::SampleType::U8
+                && st.doc.quick_mask.is_none()
+                && st.doc.is_multichannel_inks_only()
+                && st.doc.channels.len() == 3
+                && ink_names(&st.doc) == ["Cyan", "Magenta", "Yellow"]
+                && (view.all_inks || view.target == ChannelTarget::Composite)
+        });
+    let map: Vec<Option<usize>> = if first_as_gray {
+        vec![None, Some(0), Some(1)]
+    } else {
+        spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect()
+    };
+    let view_before = crate::channel_cmds::view_before_step(s);
+    if first_as_gray {
+        view.target_picture_plate();
+    }
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         crate::channel_cmds::admit_mode(doc, mode)?;
         if let Some(command) = flatten {
@@ -248,15 +275,19 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&st
             // As before any flatten: a placed layer with no stored pixels is rendered, not left out.
             crate::color_cmds::prepare_profile_smart_layers(doc, false)?;
         }
-        let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
+        let (mut inks, mut others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
+        if first_as_gray {
+            others = inks.split_off(1);
+        }
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a
         // time, all over the canvas: refuse a canvas past the working budget before allocating.
         // The appearance branch also holds the stored surface (up to 4 B per sample) while `shown`
         // and the interleaved output are alive; the reinterpret branch drops each plane first.
         let out_cc = mode.color_channels() as u64;
-        let reinterpret =
-            flatten.is_none() && matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
+        // The first plate as Gray has no layer content to add, so `flatten` does not change the branch.
+        let reinterpret = (flatten.is_none() || first_as_gray)
+            && matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
         let samples = out_cc.saturating_add(1).saturating_mul(4);
         let stored = if reinterpret { 0 } else { samples };
         crate::allocation::check_dense(canvas, samples.saturating_add(20).saturating_add(stored), "converting from Multichannel")?;
@@ -300,6 +331,16 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&st
         Ok(if reinterpret { "channels" } else { "appearance" })
     })?;
     remap_view(s, &view, &map);
+    if let Some(st) = s.active() {
+        let redo = if first_as_gray {
+            // Replay the removal on the current view so an eye set after undo stays on a surviving plate.
+            crate::channel_cmds::RedoView::FirstPlateToGray
+        } else {
+            // Restore the remapped target and eyes after the inks leave their old indices.
+            crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()))
+        };
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, redo);
+    }
     // The inks are gone: so is the pair of every ink together, and the target may have left them.
     s.sync_tools_mask_target();
     s.sync_tools_quick_mask();
@@ -396,3 +437,7 @@ mod tests;
 #[cfg(test)]
 #[path = "multichannel_background_tests.rs"]
 mod background_tests;
+
+#[cfg(test)]
+#[path = "multichannel_to_gray_tests.rs"]
+mod multichannel_to_gray_tests;

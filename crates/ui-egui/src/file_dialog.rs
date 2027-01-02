@@ -102,6 +102,9 @@ pub(crate) struct Pending {
     id: PickId,
     #[cfg(not(target_arch = "wasm32"))]
     request: PickRequest,
+    /// The embedded type describes the bytes and must not override a typed suffix.
+    #[cfg(not(target_arch = "wasm32"))]
+    embedded: bool,
     #[cfg(not(target_arch = "wasm32"))]
     recovery: Option<DialogId>,
     /// The web dialog's answer.
@@ -133,6 +136,7 @@ pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
 
 enum SaveKind {
     Document,
+    Embedded(String),
     SaveAs,
     Unnamed,
     Export,
@@ -231,7 +235,7 @@ impl PhotocraftApp {
             request.fallback = true;
         }
         let id = self.framework.files().pick(request.clone());
-        Ok(Pending { image_processor_source_owner: None, id, request, recovery: None, then })
+        Ok(Pending { image_processor_source_owner: None, id, request, embedded: false, recovery: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -322,6 +326,22 @@ impl PhotocraftApp {
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
+    }
+
+    /// Convert to Linked writes the original bytes. Only offer their type when known.
+    pub(crate) fn pick_save_embedded(
+        &mut self,
+        suggested: &str,
+        extension: Option<String>,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let Some(extension) = extension else { return self.pick_save(suggested, then) };
+        let result = self.pick_save_in(suggested, SaveKind::Embedded(extension), None, Listed::All, None, then)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = &mut self.file_dialog {
+            pending.embedded = true;
+        }
+        Ok(result)
     }
 
     /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
@@ -456,7 +476,11 @@ impl PhotocraftApp {
             }
         }
         let formats = self.listed_formats(listed);
-        let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
+        let mut request = if let SaveKind::Embedded(ext) = &kind {
+            filters::embedded_save_request(&suggested, ext)
+        } else {
+            save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref())
+        };
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
@@ -879,6 +903,15 @@ impl PhotocraftApp {
         Ok(self.session.active().ok_or("no document")?.doc.id)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn save_extension_policy(&self) -> craft::dialogs::service::ExtensionPolicy {
+        craft::dialogs::service::ExtensionPolicy {
+            lowercase: self.session.prefs().file_handling.lowercase_extension,
+            add_suggested: true,
+            picked_type: !self.file_dialog.as_ref().is_some_and(|pending| pending.embedded),
+        }
+    }
+
     /// Shows the queued native pickers with `parent` (the window) as their parent and settles the
     /// answers, once at the end of a frame. A second pass in the same frame pumps again with no
     /// input of its own to apply: the panels hold the only state. The Save extension policy comes
@@ -886,11 +919,7 @@ impl PhotocraftApp {
     /// always add the suggested extension to a bare name (the format follows the extension).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pump_files(&mut self, parent: &eframe::Frame) {
-        let policy = craft::dialogs::service::ExtensionPolicy {
-            lowercase: self.session.prefs().file_handling.lowercase_extension,
-            add_suggested: true,
-            picked_type: true,
-        };
+        let policy = self.save_extension_policy();
         // PLAN: `Services::file_panels: Option<craft::dialogs::FilePanels>` is dialogs-w59's field.
         let Some(panels) = self.services.file_panels.as_mut() else { return };
         panels.set_extension_policy(policy);

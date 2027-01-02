@@ -79,6 +79,16 @@ fn taps(angle: f32, distance: f32, clip: Option<(Rect, Rect)>) -> Option<Vec<Tap
     }
     let steps = distance.ceil() as i32;
     let (sin, cos) = angle.to_radians().sin_cos();
+    let integral = distance.fract() == 0.0;
+    let (ux, uy) = if cos.abs() >= sin.abs() {
+        if cos < 0.0 { (-cos, sin) } else { (cos, -sin) }
+    } else if -sin < 0.0 {
+        (-cos, sin)
+    } else {
+        (cos, -sin)
+    };
+    let step = distance / steps as f32;
+    let half = steps / 2;
     let norm = 1.0 / (steps + 1) as f32;
     let capacity = usize::try_from(steps + 1).ok()?.checked_mul(4)?;
     let mut merged: Vec<(i32, i32, f32)> = Vec::new();
@@ -86,9 +96,16 @@ fn taps(angle: f32, distance: f32, clip: Option<(Rect, Rect)>) -> Option<Vec<Tap
     let mut slots = std::collections::HashMap::new();
     slots.try_reserve(capacity).ok()?;
     for i in 0..=steps {
-        // Match PR #902's f32 geometry, normalized weights and first-seen merge order.
-        let t = i as f32 / steps as f32 - 0.5;
-        let (x, y) = (cos * distance * t, -sin * distance * t);
+        // Match blur::motion_offsets's f32 geometry, normalized weights and first-seen merge order.
+        // Integer distances sample -floor(d/2) ..= +ceil(d/2) whole steps along (ux, uy), so an odd
+        // distance is off-centre by half a pixel; fractional distances stay centred on the pixel.
+        let (x, y) = if integral {
+            let offset = (i - half) as f32 * step;
+            (ux * offset, uy * offset)
+        } else {
+            let t = i as f32 / steps as f32 - 0.5;
+            (cos * distance * t, -sin * distance * t)
+        };
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
         let (fx, fy) = (x - ix as f32, y - iy as f32);
         for (x, y, weight) in [(ix, iy, (1.0 - fx) * (1.0 - fy)), (ix + 1, iy, fx * (1.0 - fy)), (ix, iy + 1, (1.0 - fx) * fy), (ix + 1, iy + 1, fx * fy)] {
