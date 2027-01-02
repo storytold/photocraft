@@ -506,10 +506,12 @@ fn read_only_target_is_refused_before_anything_is_written() {
     assert_no_temp(&d.0);
 }
 
-/// The real file system as the document portal serves it: every step succeeds, and the portal
+/// The real file system as the document portal serves it. The portal
 /// reports the target's host file as itself (a granted name) or as a hidden staging file.
+#[derive(Default)]
 struct Portal {
     granted: bool,
+    deny_cleanup: bool,
 }
 
 impl AtomicFs for Portal {
@@ -520,6 +522,10 @@ impl AtomicFs for Portal {
         RealFs.rename(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
+        if self.deny_cleanup {
+            assert!(!path.file_name().unwrap().to_string_lossy().starts_with(".xdp-"), "only remove through the portal");
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         RealFs.remove(path)
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
@@ -540,15 +546,30 @@ impl AtomicFs for Portal {
 fn a_portal_name_that_was_not_granted_fails_and_leaves_nothing() {
     let d = TempDir::new("portal");
     let p = d.0.join("Document Name.png");
-    let e = atomic_write_with(&Portal { granted: false }, NO_RETRY, &p, b"new").unwrap_err();
+    let e = atomic_write_with(&Portal::default(), NO_RETRY, &p, b"new").unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     assert!(e.to_string().contains("Document Name.png") && e.to_string().contains("document portal"), "{e}");
     let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(left.is_empty(), "nothing is left in the folder: {left:?}");
 
-    atomic_write_with(&Portal { granted: true }, NO_RETRY, &p, b"new").unwrap();
+    atomic_write_with(&Portal { granted: true, ..Default::default() }, NO_RETRY, &p, b"new").unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"new");
     assert_no_temp(&d.0);
+}
+
+/// #12782: when cleanup fails, the user needs the hidden file's name on the host.
+#[test]
+fn failed_portal_cleanup_names_the_remaining_host_file() {
+    let d = TempDir::new("portal-leftover");
+    let requested = d.0.join("drawing.psd");
+    let portal = Portal { deny_cleanup: true, ..Default::default() };
+    let host = portal.portal_host_path(&requested).unwrap();
+    let err = atomic_write_with(&portal, NO_RETRY, &requested, b"complete").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    let message = err.to_string();
+    assert!(message.contains(&requested.display().to_string()), "{message}");
+    assert!(message.contains(&host.display().to_string()), "{message}");
+    assert_eq!(std::fs::read(requested).unwrap(), b"complete");
 }
 
 #[test]
