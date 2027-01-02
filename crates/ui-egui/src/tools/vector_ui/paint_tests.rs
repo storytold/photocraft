@@ -67,7 +67,7 @@ fn draw(app: &mut PhotocraftApp, tool: Tool, from: [f64; 2], to: [f64; 2]) {
     shapes::finish_drag(app, shapes::kind_of(tool), &geometry(tool, from, to), Mods::default());
 }
 
-fn harness(app: Box<PhotocraftApp>, properties: bool) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness(app: Box<PhotocraftApp>, properties: bool) -> Harness<'static, Box<PhotocraftApp>> {
     // kittest's default step: 0.25 s a frame.
     let ctx = app.ctx().clone();
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25).with_context(ctx).build_ui_state(

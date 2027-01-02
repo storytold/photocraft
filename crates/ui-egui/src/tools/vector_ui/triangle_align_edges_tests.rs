@@ -9,7 +9,6 @@ use egui::accesskit::Toggled;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::test_input::harness;
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::{Tool, ToolOptions};
@@ -73,7 +72,10 @@ fn a_greyed_checkbox_keeps_snapping_in_path_mode() {
 /// options bar, on after Reset Tool: here too, exactly one, on, enabled in Shape mode and greyed in Path mode.
 #[test]
 fn every_shape_tool_and_the_pen_show_one_align_edges_checkbox() {
-    let mut h = harness(Tool::Rectangle);
+    // The options bar alone, without the rest of the window.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let mut h = super::paint_tests::harness(app, false);
     for tool in [Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::Line, Tool::CustomShape, Tool::Pen] {
         for (mode, greyed) in [(VectorMode::Shape, false), (VectorMode::Path, true)] {
             let app = h.state_mut();

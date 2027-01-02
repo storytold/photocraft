@@ -108,6 +108,8 @@ fn paths_panel_stroke_button_paints_with_the_brushs_own_size() {
 #[test]
 fn stroke_path_journals_the_selected_spot_healing_mode() {
     let mut app = app();
+    // Healing costs time per pixel of the path, and only the recorded command counts here.
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": false, "knots": [[96, 100], [104, 100]]}]}})).unwrap();
     pick(&mut app, Tool::SpotHealing, Some(5.0));
     app.ui.tool_options.spot_mode = "multiply".into();
     pick(&mut app, Tool::Pen, None);

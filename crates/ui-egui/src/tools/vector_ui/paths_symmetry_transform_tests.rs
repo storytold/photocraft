@@ -111,29 +111,41 @@ fn enter_and_escape_leave_an_unmoved_path_as_the_symmetry_in_one_state() {
     }
 }
 
-/// The row clicked in the Paths panel has the key focus. One Enter or Escape ends the box all the same.
+/// The row clicked in the Paths panel has the key focus. One Enter or Escape ends the box all the same, and Delete with
+/// the Pen reaches the clicked path (#5702).
 #[test]
-fn one_key_ends_the_box_while_the_list_has_the_focus() {
+fn one_key_ends_the_box_and_delete_removes_the_path_while_the_list_has_the_focus() {
     use crate::shortcut_dispatch::tests::{app_harness, tap};
     use egui_kittest::kittest::Queryable;
-    for key in [egui::Key::Enter, egui::Key::Escape] {
-        let mut h = app_harness(app(Tool::Brush));
-        crate::panels::panel_docking::show_panel(h.state_mut(), "paths", Some(true)).unwrap();
-        h.run_steps(5);
-        let row = h.query_all_by_label("Path 1").map(|node| node.rect()).find(|rect| rect.is_positive()).expect("the row").center();
+    let click = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, name: &str| {
+        let row = h.query_all_by_label(name).map(|node| node.rect()).find(|rect| rect.is_positive()).expect("the row").center();
         for pressed in [true, false] {
             h.event(egui::Event::PointerMoved(row));
             h.event(egui::Event::PointerButton { pos: row, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.run_steps(2);
         }
-        make(h.state_mut(), 0);
+        assert!(h.ctx.memory(|memory| memory.focused()).is_some(), "the list has the focus");
+    };
+    let mut h = app_harness(app(Tool::Brush));
+    h.state_mut().run("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[20, 20], [120, 160]]}]}})).unwrap();
+    crate::panels::panel_docking::show_panel(h.state_mut(), "paths", Some(true)).unwrap();
+    h.run_steps(5);
+    for (index, name, key) in [(0, "Path 1", egui::Key::Enter), (1, "Path 2", egui::Key::Escape)] {
+        click(&mut h, name);
+        make(h.state_mut(), index);
         h.run_steps(3);
         assert!(in_box(h.state()) && h.ctx.memory(|memory| memory.focused()).is_some(), "the list has the focus");
         tap(&mut h, key, egui::Modifiers::NONE);
         h.run_steps(3);
         assert!(h.state().ui.transform.is_none(), "{key:?}");
-        assert_eq!(source(h.state()), Some("Path 1"));
+        assert_eq!(source(h.state()), Some(name));
     }
+    h.state_mut().ui.tool = Tool::Pen;
+    click(&mut h, "Work Path");
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"));
+    tap(&mut h, egui::Key::Delete, egui::Modifiers::NONE);
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.work_path.is_none(), "{}", h.state().ui.status);
 }
 
 /// Escape answers OK: it keeps a ticked box and opens the transform box.
