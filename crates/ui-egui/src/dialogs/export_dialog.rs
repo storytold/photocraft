@@ -877,6 +877,48 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
             return Err(tl!("image is too large for indexed PNG conversion; choose a smaller image size").to_string());
         }
         crate::app::ensure_memory_to_save(&current.doc, "export.png", &settings(f))?;
+        // Indexed Color is greyed in RGB 16 and 32 bit, Grayscale 32 bit, CMYK and Lab (#30414); the copy goes through
+        // 8-bit RGB first.
+        if !session.is_enabled("image.mode.indexedColor") {
+            // The visible layers are composited in the document's own mode first, with their transparency, as Indexed
+            // Color would composite them: converting them one by one would blend a CMYK or Lab document in RGB.
+            // One visible layer with live effects is composited in that mode too (an effect that blends, such as a
+            // Multiply Color Overlay, would otherwise blend in RGB): an empty layer above it gives Merge Visible two.
+            // Merge Visible drops a hidden clipping base but keeps the visible layers clipped to it, which would then
+            // draw unclipped: the copy hides them first, as the compositor does not draw a clipping group of a hidden
+            // base. Groups are merged as a unit and keep their own clipping.
+            session
+                .edit("Export", |d, _| {
+                    let mut base_visible = true;
+                    for layer in d.layers.iter_mut() {
+                        if layer.clipped {
+                            layer.visible &= base_visible;
+                        } else {
+                            base_visible = layer.visible;
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+            let (merge, lone_effects) = session.active().map_or((false, None), |d| {
+                let visible: Vec<_> = d.doc.layers.iter().filter(|l| l.visible).collect();
+                let merge = visible.len() > 1 || visible.iter().any(|l| l.is_group());
+                let lone = match visible.as_slice() {
+                    [only] if !merge && photocraft_compose::effects::has_effects(only) => Some(only.id),
+                    _ => None,
+                };
+                (merge, lone)
+            });
+            if merge {
+                session.execute("layer.mergeVisible", json!({})).map_err(|e| e.to_string())?;
+            } else if let Some(layer) = lone_effects {
+                for (command, params) in [("layer.select", json!({"layer": layer.0})), ("layer.new.layer", json!({})), ("layer.mergeVisible", json!({}))] {
+                    session.execute(command, params).map_err(|e| e.to_string())?;
+                }
+            }
+            session.execute("image.mode.rgb", json!({})).map_err(|e| e.to_string())?;
+            session.execute("image.mode.bits8", json!({})).map_err(|e| e.to_string())?;
+        }
         // Reuse the existing bounded Indexed Color conversion, with its existing quantizer defaults.
         // This affects the exported clone only; ordinary and Quick Export maps never carry this flag.
         session

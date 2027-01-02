@@ -607,7 +607,14 @@ pub(super) fn open(app: &mut PhotocraftApp, stem: String, source: PixelSize, are
     options.quality = defaults.jpeg_quality;
     options.lossless = defaults.webp_lossless;
     let mut dialog = HostedLegacyExportAs::new(app.ctx(), stem, source, options, defaults);
-    dialog.values.no_palette_mode = !app.session.is_enabled("image.mode.indexedColor");
+    // RGB above 8 bit, Grayscale 32 bit, CMYK and Lab are greyed for Indexed Color (#30414), but the export copy is
+    // converted to 8-bit RGB first.
+    let converts_first = app.session.active().is_some_and(|s| {
+        (s.doc.mode == photocraft_doc::ColorMode::Rgb && s.doc.depth != photocraft_doc::SampleType::U8)
+            || (s.doc.mode == photocraft_doc::ColorMode::Grayscale && s.doc.depth == photocraft_doc::SampleType::F32)
+            || matches!(s.doc.mode, photocraft_doc::ColorMode::Cmyk | photocraft_doc::ColorMode::Lab)
+    });
+    dialog.values.no_palette_mode = !converts_first && !app.session.is_enabled("image.mode.indexedColor");
     dialog.opening.no_palette_mode = dialog.values.no_palette_mode;
     let id = app.framework.dialogs.open(dialog);
     app.export_open = Some(ExportOpen {

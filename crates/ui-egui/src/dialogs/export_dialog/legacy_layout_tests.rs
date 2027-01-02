@@ -686,6 +686,152 @@ fn smaller_file_follows_what_the_document_can_be_converted_to() {
     assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_none());
 }
 
+/// #30414: Indexed Color is greyed in RGB 16 and 32 bit, Grayscale 32 bit, CMYK and Lab, but Smaller File converts an
+/// exported copy to 8-bit RGB first.
+#[test]
+fn smaller_file_exports_a_16_bit_rgb_cmyk_or_lab_document_as_an_indexed_png() {
+    for (mode, depth) in [("rgb", 16), ("rgb", 32), ("grayscale", 32), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 20, "mode": mode, "depth": depth, "background": "white", "name": "indexed-source"})).unwrap();
+        let source = (*session.active().unwrap().doc).clone();
+        let profile = photocraft_engine::color_cmds::document_profile(&source);
+        let f = json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": false, "metadata": "none"}).as_object().unwrap().clone();
+        let f = settings_of(&f);
+        let out = export_for_encoding(&source, &f, None, &profile).unwrap_or_else(|e| panic!("{mode} {depth}: {e}"));
+        assert_eq!(out.mode, ColorMode::Indexed, "{mode} {depth}");
+        let depth_type = match depth {
+            16 => SampleType::U16,
+            32 => SampleType::F32,
+            _ => SampleType::U8,
+        };
+        assert_eq!((source.mode, source.depth), (out_source_mode(mode), depth_type), "{mode} {depth}: the source keeps its mode and depth");
+        let (mut h, writes) = harness(source);
+        invoke(&mut h, COMMAND);
+        allow_smaller_file(&mut h);
+        click(&mut h, Role::CheckBox, "Smaller File");
+        assert_eq!(fields(&h)["smallerFile"], true, "{mode} {depth}: the dialog still offers it");
+        click(&mut h, Role::Button, "Export");
+        h.run_steps(8);
+        let bytes = writes.borrow();
+        assert_eq!(bytes.len(), 1, "{mode} {depth}: {}", h.state().ui.status);
+        assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_some(), "{mode} {depth}: an indexed PNG");
+    }
+}
+
+/// A CMYK or Lab document with a white layer at 50 % over black: Smaller File with Transparency on shows the layers as
+/// they blend in the document's own mode, the same grey as with Transparency off (which flattens first), not as they
+/// would blend after converting each layer to RGB.
+#[test]
+fn smaller_file_blends_a_cmyk_or_lab_document_in_its_own_mode() {
+    for mode in ["cmyk", "lab"] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 4, "height": 4, "mode": mode, "depth": 8, "background": "black"})).unwrap();
+        session.execute("layer.new.layer", json!({})).unwrap();
+        session.execute("edit.fill", json!({"contents": "color", "color": "#ffffff"})).unwrap();
+        let mut source = (*session.active().unwrap().doc).clone();
+        let top = source.layers.len() - 1;
+        source.layers[top].opacity = 0.5;
+        let profile = photocraft_engine::color_cmds::document_profile(&source);
+        let grey = |transparency: bool| {
+            let f =
+                json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": false, "metadata": "none", "transparency": transparency});
+            let f = settings_of(f.as_object().unwrap());
+            let out = export_for_encoding(&source, &f, None, &profile).unwrap_or_else(|e| panic!("{mode}: {e}"));
+            assert_eq!(out.mode, ColorMode::Indexed, "{mode}");
+            let png = photocraft_io::export(&out, "out.png", &Default::default()).unwrap().bytes;
+            photocraft_codecs::decode(&png).unwrap().data()[0]
+        };
+        let (layered, flat) = (grey(true), grey(false));
+        assert!(layered.abs_diff(flat) <= 1, "{mode}: {layered} with Transparency on, {flat} flattened");
+    }
+}
+
+/// One visible layer with a live effect is composited in the document's own mode too: a Multiply Color Overlay blends
+/// in CMYK or Lab, as the flattened export does, not in RGB after the conversion.
+#[test]
+fn smaller_file_blends_a_single_layers_effects_in_the_documents_own_mode() {
+    use photocraft_doc::{BlendMode, Color, Effect, FxCommon};
+    for mode in ["cmyk", "lab"] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 4, "height": 4, "mode": mode, "depth": 8, "background": "transparent"})).unwrap();
+        session.execute("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+        let mut source = (*session.active().unwrap().doc).clone();
+        assert_eq!(source.layers.iter().filter(|l| l.visible).count(), 1, "{mode}: one visible layer");
+        let layer = &mut source.layers[0];
+        layer.effects.enabled = true;
+        layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 1.0), color: Color::rgb(0.5, 0.5, 0.5) });
+        let profile = photocraft_engine::color_cmds::document_profile(&source);
+        let grey = |transparency: bool| {
+            let f =
+                json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": false, "metadata": "none", "transparency": transparency});
+            let f = settings_of(f.as_object().unwrap());
+            let out = export_for_encoding(&source, &f, None, &profile).unwrap_or_else(|e| panic!("{mode}: {e}"));
+            assert_eq!(out.mode, ColorMode::Indexed, "{mode}");
+            let png = photocraft_io::export(&out, "out.png", &Default::default()).unwrap().bytes;
+            photocraft_codecs::decode(&png).unwrap().data()[0]
+        };
+        let (layered, flat) = (grey(true), grey(false));
+        assert!(layered.abs_diff(flat) <= 1, "{mode}: {layered} with Transparency on, {flat} flattened");
+        // A locked layer exports too.
+        source.layers[0].locks.all = true;
+        let f = json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": false, "metadata": "none", "transparency": true});
+        let out = export_for_encoding(&source, &settings_of(f.as_object().unwrap()), None, &profile).unwrap_or_else(|e| panic!("{mode} locked: {e}"));
+        assert_eq!(out.mode, ColorMode::Indexed, "{mode} locked");
+    }
+}
+
+/// A layer clipped to a hidden base is not drawn, as in the document. Merge Visible would draw it unclipped once its
+/// base is gone, so the Smaller File copy of a CMYK or Lab document hides it first: the file is the same as with the
+/// clipped layer hidden too, with a lone visible layer with effects and with another visible layer.
+#[test]
+fn smaller_file_leaves_out_a_layer_clipped_to_a_hidden_base() {
+    use photocraft_doc::{BlendMode, Color, Effect, FxCommon};
+    for mode in ["cmyk", "lab"] {
+        for (lone, background) in [(true, "transparent"), (false, "white")] {
+            let mut session = photocraft_engine::Session::new();
+            session.execute("file.new", json!({"width": 4, "height": 4, "mode": mode, "depth": 8, "background": background})).unwrap();
+            for color in ["#808080", "#000000"] {
+                if !lone || color == "#000000" {
+                    session.execute("layer.new.layer", json!({})).unwrap();
+                }
+                session.execute("edit.fill", json!({"contents": "color", "color": color})).unwrap();
+            }
+            let mut source = (*session.active().unwrap().doc).clone();
+            let top = source.layers.len() - 1;
+            source.layers[top].clipped = true;
+            source.layers[top - 1].visible = false;
+            if lone {
+                let effects = &mut source.layers[top].effects;
+                effects.enabled = true;
+                effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 1.0), color: Color::rgb(0.5, 0.5, 0.5) });
+            }
+            assert_eq!(source.layers.iter().filter(|l| l.visible).count(), if lone { 1 } else { 2 }, "{mode} lone={lone}");
+            let profile = photocraft_engine::color_cmds::document_profile(&source);
+            let png = |source: &Document| {
+                let f = json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": false, "metadata": "none", "transparency": true});
+                let out = export_for_encoding(source, &settings_of(f.as_object().unwrap()), None, &profile).unwrap_or_else(|e| panic!("{mode}: {e}"));
+                assert_eq!(out.mode, ColorMode::Indexed, "{mode} lone={lone}");
+                let png = photocraft_io::export(&out, "out.png", &Default::default()).unwrap().bytes;
+                photocraft_codecs::decode(&png).unwrap().data().to_vec()
+            };
+            let shown = png(&source);
+            assert!(source.layers[top].visible, "{mode} lone={lone}: the source keeps its layer shown");
+            let mut without = source.clone();
+            without.layers[top].visible = false;
+            assert_eq!(shown, png(&without), "{mode} lone={lone}: nothing of the clipped layer");
+        }
+    }
+}
+
+fn out_source_mode(mode: &str) -> ColorMode {
+    match mode {
+        "cmyk" => ColorMode::Cmyk,
+        "lab" => ColorMode::Lab,
+        "grayscale" => ColorMode::Grayscale,
+        _ => ColorMode::Rgb,
+    }
+}
+
 #[test]
 fn sizes_stay_within_what_the_export_can_write() {
     let (mut h, _) = harness(document());

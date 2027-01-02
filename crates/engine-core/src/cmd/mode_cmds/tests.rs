@@ -197,12 +197,12 @@ fn flattened_mode_pixels_match_the_allocating_conversion_at_every_channel_count(
 
 #[test]
 fn indexed_color_rejects_invalid_counts_without_editing_the_document() {
-    let mut s = session(12, 12, 16, "rgb");
+    let mut s = session(12, 12, 8, "rgb");
     let before = s.active().unwrap().history.past_len();
     for colors in [json!(16.5), json!(0), json!(1), json!(257), json!(512), json!(-2), json!("16"), json!(null), json!(true), json!([]), json!(1e100)] {
         assert!(s.execute("image.mode.indexedColor", json!({"colors": colors})).is_err(), "{colors}");
         assert_eq!(s.active().unwrap().history.past_len(), before);
-        assert_eq!((doc(&s).mode, doc(&s).depth), (ColorMode::Rgb, SampleType::U16));
+        assert_eq!((doc(&s).mode, doc(&s).depth), (ColorMode::Rgb, SampleType::U8));
     }
     s.execute("image.mode.indexedColor", json!({"colors": 17.0})).unwrap();
     assert!(doc(&s).color_table.as_ref().unwrap().colors.len() <= 17);
@@ -212,7 +212,7 @@ fn indexed_color_rejects_invalid_counts_without_editing_the_document() {
 fn indexed_color_palettes_and_dithers() {
     for palette in ["selective", "perceptual", "adaptive", "web", "uniform", "systemMac", "systemWindows"] {
         for dither in ["none", "diffusion", "pattern", "noise"] {
-            let mut s = session(24, 16, 16, "rgb");
+            let mut s = session(24, 16, 8, "rgb");
             let r = s.execute("image.mode.indexedColor", json!({"palette": palette, "colors": 16, "dither": dither, "forced": "none"})).unwrap();
             let d = doc(&s);
             assert_eq!((d.mode, d.depth), (ColorMode::Indexed, SampleType::U8), "{palette} {dither}");
@@ -229,75 +229,69 @@ fn indexed_color_palettes_and_dithers() {
 
 #[test]
 fn indexed_exact_preserves_profile_and_samples_through_default_rgb() {
-    for depth in [8, 16, 32] {
-        for profile in ["adobe-rgb-compat", "display-p3", "prophoto-compat", "none"] {
-            let mut s = crate::session();
-            s.execute("file.new", json!({"width": 1, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
-            s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
-            paint(&mut s, |_, _| [100.0 / 255.0, 150.0 / 255.0, 200.0 / 255.0, 1.0]);
-            let source_profile = doc(&s).icc_profile.clone();
-            s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
-            assert_eq!(doc(&s).icc_profile, source_profile, "{profile} at {depth}-bit: Indexed profile");
-            assert_eq!(doc(&s).color_table.as_ref().unwrap().colors, vec![[100, 150, 200]]);
-            let indexed_pixel = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
-            s.execute("image.mode.rgb", json!({})).unwrap();
-            assert_eq!(doc(&s).mode, ColorMode::Rgb);
-            assert_eq!(doc(&s).icc_profile, source_profile, "{profile} at {depth}-bit: RGB profile");
-            assert_eq!(doc(&s).layers[0].surface().unwrap().rgba(0, 0), indexed_pixel);
-            assert!(doc(&s).color_table.is_none());
-            s.execute("edit.undo", json!({})).unwrap();
-            assert_eq!(doc(&s).mode, ColorMode::Indexed);
-            assert_eq!(doc(&s).icc_profile, source_profile);
-            s.execute("edit.redo", json!({})).unwrap();
-            assert_eq!(doc(&s).mode, ColorMode::Rgb);
-            assert_eq!(doc(&s).icc_profile, source_profile);
-            s.execute("edit.undo", json!({})).unwrap();
-            s.execute("image.mode.rgb", json!({"profile": "srgb"})).unwrap();
-            assert_eq!(doc(&s).icc_profile, Some(craft_cms::Builtin::Srgb.profile().to_bytes()), "an explicit target still converts");
-            if profile != "none" {
-                assert_ne!(doc(&s).layers[0].surface().unwrap().rgba(0, 0), indexed_pixel);
-            }
+    let depth = 8;
+    for profile in ["adobe-rgb-compat", "display-p3", "prophoto-compat", "none"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 1, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
+        s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+        paint(&mut s, |_, _| [100.0 / 255.0, 150.0 / 255.0, 200.0 / 255.0, 1.0]);
+        let source_profile = doc(&s).icc_profile.clone();
+        s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+        assert_eq!(doc(&s).icc_profile, source_profile, "{profile} at {depth}-bit: Indexed profile");
+        assert_eq!(doc(&s).color_table.as_ref().unwrap().colors, vec![[100, 150, 200]]);
+        let indexed_pixel = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
+        s.execute("image.mode.rgb", json!({})).unwrap();
+        assert_eq!(doc(&s).mode, ColorMode::Rgb);
+        assert_eq!(doc(&s).icc_profile, source_profile, "{profile} at {depth}-bit: RGB profile");
+        assert_eq!(doc(&s).layers[0].surface().unwrap().rgba(0, 0), indexed_pixel);
+        assert!(doc(&s).color_table.is_none());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&s).mode, ColorMode::Indexed);
+        assert_eq!(doc(&s).icc_profile, source_profile);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(doc(&s).mode, ColorMode::Rgb);
+        assert_eq!(doc(&s).icc_profile, source_profile);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("image.mode.rgb", json!({"profile": "srgb"})).unwrap();
+        assert_eq!(doc(&s).icc_profile, Some(craft_cms::Builtin::Srgb.profile().to_bytes()), "an explicit target still converts");
+        if profile != "none" {
+            assert_ne!(doc(&s).layers[0].surface().unwrap().rgba(0, 0), indexed_pixel);
         }
     }
 }
 
 #[test]
 fn indexed_matte_blends_edges_without_replacing_clear_pixels() {
-    for depth in [8, 16, 32] {
-        for (matte, color) in [
-            ("black", [0.0, 0.0, 0.0]),
-            ("white", [1.0, 1.0, 1.0]),
-            ("#0000ff", [0.0, 0.0, 1.0]),
-            ("foreground", [0.0, 0.0, 1.0]),
-            ("background", [0.0, 1.0, 0.0]),
-        ] {
-            let mut s = crate::session();
-            s.execute("file.new", json!({"width": 4, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
-            s.execute("tools.setColors", json!({"foreground": "#0000ff", "background": "#00ff00"})).unwrap();
-            paint(&mut s, |x, _| match x {
-                0 => [0.0, 1.0, 0.0, 1.0],
-                1 => [1.0, 0.0, 0.0, 0.75],
-                2 => [1.0, 0.0, 0.0, 0.25],
-                _ => [0.0; 4],
-            });
-            let source = [1, 2].map(|x| doc(&s).layers[0].surface().unwrap().rgba(x, 0));
-            let expected = source.map(|pixel| [0, 1, 2].map(|i| pixel[i] * pixel[3] + color[i] * (1.0 - pixel[3])));
-            s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "matte": matte})).unwrap();
-            let surface = doc(&s).layers[0].surface().unwrap();
-            let edges = [1, 2].map(|x| surface.rgba(x, 0));
-            for (edge, expected) in edges.iter().zip(expected) {
-                for i in 0..3 {
-                    assert!((edge[i] - expected[i]).abs() <= 1.0 / 255.0, "{depth}-bit {matte}: {edge:?} vs {expected:?}");
-                }
-                assert_eq!(edge[3], 1.0);
+    let depth = 8;
+    for (matte, color) in
+        [("black", [0.0, 0.0, 0.0]), ("white", [1.0, 1.0, 1.0]), ("#0000ff", [0.0, 0.0, 1.0]), ("foreground", [0.0, 0.0, 1.0]), ("background", [0.0, 1.0, 0.0])]
+    {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#0000ff", "background": "#00ff00"})).unwrap();
+        paint(&mut s, |x, _| match x {
+            0 => [0.0, 1.0, 0.0, 1.0],
+            1 => [1.0, 0.0, 0.0, 0.75],
+            2 => [1.0, 0.0, 0.0, 0.25],
+            _ => [0.0; 4],
+        });
+        let source = [1, 2].map(|x| doc(&s).layers[0].surface().unwrap().rgba(x, 0));
+        let expected = source.map(|pixel| [0, 1, 2].map(|i| pixel[i] * pixel[3] + color[i] * (1.0 - pixel[3])));
+        s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "matte": matte})).unwrap();
+        let surface = doc(&s).layers[0].surface().unwrap();
+        let edges = [1, 2].map(|x| surface.rgba(x, 0));
+        for (edge, expected) in edges.iter().zip(expected) {
+            for i in 0..3 {
+                assert!((edge[i] - expected[i]).abs() <= 1.0 / 255.0, "{depth}-bit {matte}: {edge:?} vs {expected:?}");
             }
-            assert_eq!(surface.rgba(3, 0)[3], 0.0, "{matte}: fully transparent pixels stay clear");
-            assert_eq!(surface.rgba(0, 0), [0.0, 1.0, 0.0, 1.0]);
-            s.execute("edit.undo", json!({})).unwrap();
-            assert_eq!([1, 2].map(|x| doc(&s).layers[0].surface().unwrap().rgba(x, 0)), source);
-            s.execute("edit.redo", json!({})).unwrap();
-            assert_eq!([1, 2].map(|x| doc(&s).layers[0].surface().unwrap().rgba(x, 0)), edges);
+            assert_eq!(edge[3], 1.0);
         }
+        assert_eq!(surface.rgba(3, 0)[3], 0.0, "{matte}: fully transparent pixels stay clear");
+        assert_eq!(surface.rgba(0, 0), [0.0, 1.0, 0.0, 1.0]);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!([1, 2].map(|x| doc(&s).layers[0].surface().unwrap().rgba(x, 0)), source);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!([1, 2].map(|x| doc(&s).layers[0].surface().unwrap().rgba(x, 0)), edges);
     }
 }
 
@@ -305,56 +299,54 @@ fn indexed_matte_blends_edges_without_replacing_clear_pixels() {
 fn indexed_matte_converts_working_rgb_to_document_profile_at_every_depth() {
     use craft_cms::Transform;
 
-    for depth in [8, 16, 32] {
-        for (matte, color) in [("foreground", [0.0, 1.0, 0.0]), ("background", [1.0, 0.0, 0.0])] {
-            for (intent, bpc) in [("relative", false), ("absolute", true)] {
-                let mut s = crate::session();
-                s.execute("edit.colorSettings", json!({"workingRgb": "display-p3", "intent": intent, "bpc": bpc})).unwrap();
-                s.execute("file.new", json!({"width": 2, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
-                s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
-                s.execute("tools.setColors", json!({"foreground": "#00ff00", "background": "#ff0000"})).unwrap();
-                paint(&mut s, |x, _| if x == 0 { [1.0, 0.0, 0.0, 0.5] } else { [0.0; 4] });
-                let pixel = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
-                let profile = doc(&s).icc_profile.clone();
-                let source = s.color().working(ColorMode::Rgb);
-                let destination = crate::color_cmds::document_profile(doc(&s));
-                let transform = Transform::new(&source, &destination, s.color().settings.intent(), bpc).unwrap();
-                let mut converted = [0.0; 16];
-                transform.eval(&color, &mut converted).unwrap();
-                let expected = [0, 1, 2].map(|i| ((pixel[i] * pixel[3] + converted[i].clamp(0.0, 1.0) * (1.0 - pixel[3])) * 255.0).round() as u8);
-                s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "matte": matte})).unwrap();
-                let edge = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
-                assert_eq!([edge[0], edge[1], edge[2]].map(|v| (v * 255.0).round() as u8), expected, "{depth}-bit {matte} {intent}, bpc={bpc}");
-                assert_eq!(edge[3], 1.0);
-                assert_eq!(doc(&s).icc_profile, profile);
-                assert_eq!(doc(&s).layers[0].surface().unwrap().rgba(1, 0)[3], 0.0);
-            }
+    let depth = 8;
+    for (matte, color) in [("foreground", [0.0, 1.0, 0.0]), ("background", [1.0, 0.0, 0.0])] {
+        for (intent, bpc) in [("relative", false), ("absolute", true)] {
+            let mut s = crate::session();
+            s.execute("edit.colorSettings", json!({"workingRgb": "display-p3", "intent": intent, "bpc": bpc})).unwrap();
+            s.execute("file.new", json!({"width": 2, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
+            s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
+            s.execute("tools.setColors", json!({"foreground": "#00ff00", "background": "#ff0000"})).unwrap();
+            paint(&mut s, |x, _| if x == 0 { [1.0, 0.0, 0.0, 0.5] } else { [0.0; 4] });
+            let pixel = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
+            let profile = doc(&s).icc_profile.clone();
+            let source = s.color().working(ColorMode::Rgb);
+            let destination = crate::color_cmds::document_profile(doc(&s));
+            let transform = Transform::new(&source, &destination, s.color().settings.intent(), bpc).unwrap();
+            let mut converted = [0.0; 16];
+            transform.eval(&color, &mut converted).unwrap();
+            let expected = [0, 1, 2].map(|i| ((pixel[i] * pixel[3] + converted[i].clamp(0.0, 1.0) * (1.0 - pixel[3])) * 255.0).round() as u8);
+            s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "matte": matte})).unwrap();
+            let edge = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
+            assert_eq!([edge[0], edge[1], edge[2]].map(|v| (v * 255.0).round() as u8), expected, "{depth}-bit {matte} {intent}, bpc={bpc}");
+            assert_eq!(edge[3], 1.0);
+            assert_eq!(doc(&s).icc_profile, profile);
+            assert_eq!(doc(&s).layers[0].surface().unwrap().rgba(1, 0)[3], 0.0);
         }
     }
 }
 
 #[test]
 fn indexed_matte_hex_stays_in_document_rgb_coordinates() {
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 1, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
-        s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
-        paint(&mut s, |_, _| [1.0, 0.0, 0.0, 0.5]);
-        s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "matte": "#3366cc"})).unwrap();
-        let edge = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
-        let expected = [0.5 + 0.5 * 0.2, 0.5 * 0.4, 0.5 * 0.8];
-        for (got, want) in edge[..3].iter().zip(expected) {
-            assert!((got - want).abs() <= 2.0 / 255.0, "{depth}-bit: {edge:?} vs {expected:?}");
-        }
-        assert_eq!(edge[3], 1.0);
+    let depth = 8;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
+    paint(&mut s, |_, _| [1.0, 0.0, 0.0, 0.5]);
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "matte": "#3366cc"})).unwrap();
+    let edge = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
+    let expected = [0.5 + 0.5 * 0.2, 0.5 * 0.4, 0.5 * 0.8];
+    for (got, want) in edge[..3].iter().zip(expected) {
+        assert!((got - want).abs() <= 2.0 / 255.0, "{depth}-bit: {edge:?} vs {expected:?}");
     }
+    assert_eq!(edge[3], 1.0);
 }
 
 #[test]
 fn indexed_matte_named_gray_choices_use_their_document_samples() {
     for (matte, channel) in [("gray", 128.0 / 255.0), ("netscapeGray", 192.0 / 255.0)] {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 1, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
+        s.execute("file.new", json!({"width": 1, "height": 1, "depth": 8, "background": "transparent"})).unwrap();
         paint(&mut s, |_, _| [1.0, 0.0, 0.0, 0.5]);
         s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "matte": matte})).unwrap();
         let edge = doc(&s).layers[0].surface().unwrap().rgba(0, 0);
@@ -514,12 +506,10 @@ fn indexed_exact_transparency_and_sources() {
     // Exact fails on a gradient.
     let mut s = session(64, 64, 8, "rgb");
     assert!(s.execute("image.mode.indexedColor", json!({"palette": "exact"})).is_err());
-    // Gray, CMYK and Lab sources flatten through the composite.
-    for (mode, depth) in [("gray", 8), ("cmyk", 16), ("lab", 16)] {
-        let mut s = session(12, 12, depth, mode);
-        s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
-        assert_eq!(doc(&s).mode, ColorMode::Indexed, "{mode}");
-    }
+    // A Gray source flattens through the composite; CMYK and Lab no longer reach Indexed Color directly (#30414).
+    let mut s = session(12, 12, 8, "gray");
+    s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
+    assert_eq!(doc(&s).mode, ColorMode::Indexed, "gray");
     // Back to RGB drops the table.
     s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
     s.execute("image.mode.rgb", json!({})).unwrap();
