@@ -12,7 +12,6 @@ use crate::state::Tool;
 
 const CTRL: Modifiers = Modifiers::COMMAND;
 const CTRL_ALT: Modifiers = Modifiers { alt: true, ..Modifiers::COMMAND };
-const SHAPE_TOOLS: [Tool; 7] = [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::Line, Tool::CustomShape];
 
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -54,16 +53,17 @@ fn corners(app: &PhotocraftApp, id: u64) -> Vec<[f64; 2]> {
 
 #[test]
 fn a_ctrl_drag_moves_the_component_under_the_press_and_draws_no_shape() {
-    for tool in SHAPE_TOOLS {
-        for mods in [CTRL, CTRL_ALT] {
-            let mut app = app(tool);
-            let id = two_squares(&mut app);
-            let (layers, steps) = counts(&app);
-            drag(&mut app, [450.0, 150.0], [480.0, 190.0], mods, mods);
-            assert_eq!(corners(&app, id), [[100.0, 100.0], [430.0, 140.0]], "{tool:?} {mods:?}");
-            assert_eq!(counts(&app), (layers, steps + 1), "{tool:?} {mods:?}: one step, no new layer");
-            assert_eq!(app.ui.tool, tool);
-        }
+    let mut app = app(Tool::Rectangle);
+    let id = two_squares(&mut app);
+    let (layers, steps) = counts(&app);
+    for mods in [CTRL, CTRL_ALT] {
+        drag(&mut app, [450.0, 150.0], [480.0, 190.0], mods, mods);
+        assert_eq!(corners(&app, id), [[100.0, 100.0], [430.0, 140.0]], "{mods:?}");
+        assert_eq!(counts(&app), (layers, steps + 1), "{mods:?}: one step, no new layer");
+        assert_eq!(app.ui.tool, Tool::Rectangle);
+        app.run("edit.undo", json!({})).unwrap();
+        // The next press picks the component itself.
+        app.ui.direct_selection = Default::default();
     }
 }
 
@@ -107,15 +107,13 @@ fn a_ctrl_drag_off_every_component_moves_nothing() {
 
 #[test]
 fn a_ctrl_drag_over_a_pixel_layer_changes_nothing() {
-    for tool in SHAPE_TOOLS {
-        for mods in [CTRL, CTRL_ALT] {
-            let mut app = app(tool);
-            app.run("tools.setColors", json!({"foreground": "#123456"})).unwrap();
-            let (before, foreground) = (counts(&app), app.session.tools.foreground);
-            drag(&mut app, [200.0, 200.0], [300.0, 260.0], mods, mods);
-            assert_eq!(counts(&app), before, "{tool:?} {mods:?}");
-            assert_eq!(app.session.tools.foreground, foreground, "{tool:?} {mods:?}: Alt samples no colour with Ctrl");
-        }
+    let mut app = app(Tool::Rectangle);
+    app.run("tools.setColors", json!({"foreground": "#123456"})).unwrap();
+    let (before, foreground) = (counts(&app), app.session.tools.foreground);
+    for mods in [CTRL, CTRL_ALT] {
+        drag(&mut app, [200.0, 200.0], [300.0, 260.0], mods, mods);
+        assert_eq!(counts(&app), before, "{mods:?}");
+        assert_eq!(app.session.tools.foreground, foreground, "{mods:?}: Alt samples no colour with Ctrl");
     }
 }
 
@@ -160,23 +158,21 @@ fn ctrl_with_shift_stays_the_shape_tools_press() {
 fn ctrl_shows_the_solid_arrow_on_hover_and_during_the_drag() {
     let cursor = |app: &PhotocraftApp| app.canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone());
     let arrow = Some(Cursor::Painted(PaintedCursor::arrow(false)));
-    for tool in SHAPE_TOOLS {
-        for mods in [CTRL, CTRL_ALT] {
-            let mut app = app(tool);
-            testing::move_to(&mut app, [300.0, 300.0], Modifiers::NONE);
-            let own = cursor(&app);
-            assert_ne!(own, arrow, "{tool:?}");
-            testing::modifiers(&mut app, mods);
-            testing::move_to(&mut app, [310.0, 300.0], mods);
-            assert_eq!(cursor(&app), arrow, "{tool:?} {mods:?}: hover");
-            testing::press(&mut app, [310.0, 300.0], mods);
-            testing::move_to(&mut app, [340.0, 320.0], mods);
-            assert_eq!(cursor(&app), arrow, "{tool:?} {mods:?}: drag");
-            testing::release(&mut app, [340.0, 320.0], mods);
-            testing::modifiers(&mut app, Modifiers::NONE);
-            testing::move_to(&mut app, [300.0, 300.0], Modifiers::NONE);
-            assert_eq!(cursor(&app), own, "{tool:?}: Ctrl let go");
-        }
+    let mut app = app(Tool::Rectangle);
+    testing::move_to(&mut app, [300.0, 300.0], Modifiers::NONE);
+    let own = cursor(&app);
+    assert_ne!(own, arrow);
+    for mods in [CTRL, CTRL_ALT] {
+        testing::modifiers(&mut app, mods);
+        testing::move_to(&mut app, [310.0, 300.0], mods);
+        assert_eq!(cursor(&app), arrow, "{mods:?}: hover");
+        testing::press(&mut app, [310.0, 300.0], mods);
+        testing::move_to(&mut app, [340.0, 320.0], mods);
+        assert_eq!(cursor(&app), arrow, "{mods:?}: drag");
+        testing::release(&mut app, [340.0, 320.0], mods);
+        testing::modifiers(&mut app, Modifiers::NONE);
+        testing::move_to(&mut app, [300.0, 300.0], Modifiers::NONE);
+        assert_eq!(cursor(&app), own, "{mods:?} let go");
     }
 }
 

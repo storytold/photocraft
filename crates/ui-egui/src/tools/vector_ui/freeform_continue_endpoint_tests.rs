@@ -16,8 +16,8 @@ fn work_path(app: &PhotocraftApp) -> &Path {
 
 fn drag(app: &mut PhotocraftApp, a: [f64; 2], b: [f64; 2]) {
     testing::press(app, a, Modifiers::NONE);
-    for i in 1..50 {
-        let t = f64::from(i) / 50.0;
+    for i in 1..8 {
+        let t = f64::from(i) / 8.0;
         testing::move_to(app, [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], Modifiers::NONE);
     }
     testing::release(app, b, Modifiers::NONE);

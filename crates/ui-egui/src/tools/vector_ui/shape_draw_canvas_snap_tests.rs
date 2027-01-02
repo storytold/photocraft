@@ -13,10 +13,12 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-const TOOLS: [Tool; 7] = [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::Line, Tool::CustomShape];
+/// Whether a shape drag snaps to guides, the canvas or other layers is set for all shape tools in one place
+/// (`host::SHAPE_SNAP`): a tool that drags a box and the one that drags a line stand for the seven.
+const TOOLS: [Tool; 2] = [Tool::Rectangle, Tool::Line];
 
-/// The test document fitted in the window with `tool` picked and every Snap To kind of the measurement on.
-fn app(tool: Tool) -> Box<PhotocraftApp> {
+/// The test document fitted in the window with every Snap To kind of the measurement on.
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
     crate::canvas::testing::open_fitted(&mut app);
@@ -44,7 +46,6 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app.ui.view.snap_to.layers = true;
     app.ui.view.snap_to.document_bounds = true;
     app.ui.view.show.smart_guides = true;
-    app.ui.tool = tool;
     app
 }
 
@@ -56,75 +57,48 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, m);
 }
 
-/// The outline's bounds `[x0, y0, x1, y1]` of the shape `tool` draws from `from` to `to`, with View › Snap `snap`.
-fn drawn(tool: Tool, from: [f64; 2], to: [f64; 2], snap: bool, guide: Option<f64>) -> [f64; 4] {
-    let mut app = app(tool);
-    if let Some(x) = guide {
-        app.run("view.newGuide", json!({"orientation": "vertical", "position": x})).unwrap();
-    }
+/// The outline's bounds `[x0, y0, x1, y1]` of the shape `tool` draws from `from` to `to`, with View › Snap `snap`. The
+/// shape is undone again, so each drag starts on the same document.
+fn drawn(app: &mut PhotocraftApp, tool: Tool, from: [f64; 2], to: [f64; 2], snap: bool) -> [f64; 4] {
+    app.ui.tool = tool;
     app.ui.extras.snap = snap;
-    drag(&mut app, from, to);
+    drag(app, from, to);
     let st = app.session.active().unwrap();
-    match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
-        LayerContent::Shape(s) => {
-            let (x0, y0, x1, y1) = s.path.control_bounds().unwrap();
-            [x0, y0, x1, y1]
-        }
+    let bounds = match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+        LayerContent::Shape(s) => s.path.control_bounds().unwrap().into(),
         other => panic!("{tool:?}: a shape layer, got {other:?}"),
+    };
+    app.run("edit.undo", json!({})).unwrap();
+    bounds
+}
+
+/// A drag that starts or ends 4 px from the canvas centre, the canvas corner or another layer's edges is pulled neither
+/// onto the centre lines (#32904) nor onto the edges (#19816).
+#[test]
+fn a_drag_near_the_canvas_centre_and_edge_keeps_its_points() {
+    let mut app = app();
+    for tool in TOOLS {
+        for (from, to) in [([504.0, 404.0], [996.0, 796.0]), ([300.0, 250.0], [496.0, 396.0]), ([104.0, 300.0], [298.0, 387.0])] {
+            let off = drawn(&mut app, tool, from, to, false);
+            assert_eq!(drawn(&mut app, tool, from, to, true), off, "{tool:?} from {from:?}: Snap on draws as Snap off");
+        }
     }
 }
 
-/// A drag from 4 px inside A's left edge to 2 px inside its right edge is not pulled onto A's edges.
+/// A vertical guide away from the canvas centre pulls the start from 4 px past it and the end from 3 px before it, and
+/// with View > Snap off it pulls neither.
 #[test]
-fn a_drag_near_another_layer_s_edges_keeps_its_points() {
+fn a_guide_pulls_the_start_and_the_end_only_with_snap_on() {
+    let (mut plain, mut app) = (app(), app());
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 650.0})).unwrap();
     for tool in TOOLS {
-        let (from, to) = ([104.0, 300.0], [298.0, 387.0]);
-        assert_eq!(drawn(tool, from, to, true, None), drawn(tool, from, to, false, None), "{tool:?}: Snap on draws as Snap off");
-    }
-}
-
-/// A drag ending 4 px from the canvas corner is not pulled onto the canvas edges.
-#[test]
-fn a_drag_near_the_canvas_edge_keeps_its_end() {
-    for tool in TOOLS {
-        let (from, to) = ([800.0, 600.0], [996.0, 796.0]);
-        assert_eq!(drawn(tool, from, to, true, None), drawn(tool, from, to, false, None), "{tool:?}: Snap on draws as Snap off");
-    }
-}
-
-/// A vertical guide pulls the end from 3 px before it. The guide is away from the canvas centre.
-#[test]
-fn a_guide_pulls_the_end_of_each_shape_drag() {
-    for tool in TOOLS {
-        let end = drawn(tool, [520.0, 600.0], [647.0, 700.0], true, Some(650.0));
-        assert_eq!(end, drawn(tool, [520.0, 600.0], [650.0, 700.0], false, None), "{tool:?}: the end on the guide");
-    }
-}
-
-/// A vertical guide pulls the start from 4 px past it.
-#[test]
-fn a_guide_pulls_the_start_of_each_shape_drag() {
-    for tool in TOOLS {
-        let start = drawn(tool, [654.0, 600.0], [800.0, 700.0], true, Some(650.0));
-        assert_eq!(start, drawn(tool, [650.0, 600.0], [800.0, 700.0], false, None), "{tool:?}: the start on the guide");
-    }
-}
-
-/// With View > Snap off, the same drag ignores the nearby guide.
-#[test]
-fn snap_off_leaves_each_shape_drag_off_the_guide() {
-    for tool in TOOLS {
-        let off = drawn(tool, [520.0, 600.0], [647.0, 700.0], false, Some(650.0));
-        assert_eq!(off, drawn(tool, [520.0, 600.0], [647.0, 700.0], false, None), "{tool:?}: Snap off ignores the guide");
-    }
-}
-
-/// A drag starting or ending 4 px from the canvas centre is not pulled onto the centre lines (#32904).
-#[test]
-fn a_drag_near_the_canvas_centre_keeps_its_points() {
-    for tool in TOOLS {
-        for (from, to) in [([504.0, 404.0], [700.0, 600.0]), ([300.0, 250.0], [496.0, 396.0])] {
-            assert_eq!(drawn(tool, from, to, true, None), drawn(tool, from, to, false, None), "{tool:?}: Snap on draws as Snap off");
+        for (near, on_guide) in
+            [(([654.0, 600.0], [800.0, 700.0]), ([650.0, 600.0], [800.0, 700.0])), (([520.0, 600.0], [647.0, 700.0]), ([520.0, 600.0], [650.0, 700.0]))]
+        {
+            let pulled = drawn(&mut app, tool, on_guide.0, on_guide.1, false);
+            assert_eq!(drawn(&mut app, tool, near.0, near.1, true), pulled, "{tool:?} from {:?}: onto the guide", near.0);
+            let free = drawn(&mut plain, tool, near.0, near.1, false);
+            assert_eq!(drawn(&mut app, tool, near.0, near.1, false), free, "{tool:?} from {:?}: Snap off ignores the guide", near.0);
         }
     }
 }
