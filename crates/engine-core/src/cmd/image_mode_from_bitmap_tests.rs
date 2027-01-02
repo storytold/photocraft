@@ -78,6 +78,42 @@ fn conditional_mode_change_from_bitmap_is_one_history_state() {
     assert_eq!(s.active().unwrap().history.past_len(), past);
 }
 
+/// The channel views the two steps kept belong to the one state: a later edit that takes the id of a step's state finds no
+/// stale view, so Undo of it leaves the channel the user targeted, and Undo of the conversion brings the Bitmap view back.
+#[test]
+fn a_later_edit_does_not_inherit_the_channel_view_of_a_folded_step() {
+    use crate::channel_cmds::ChannelTarget;
+    let mut s = bitmap();
+    s.execute("file.automate.conditionalModeChange", json!({"from": "bitmap", "to": "rgb"})).unwrap();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Color(0));
+    s.execute("image.canvasSize", json!({"width": 12, "height": 12, "anchor": "topLeft"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.size, Size { width: 12, height: 12 });
+    s.execute("edit.undo", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.size, Size { width: 8, height: 8 });
+    assert_eq!(st.channel_view.target, ChannelTarget::Color(0), "Undo of Canvas Size leaves Red targeted");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Bitmap);
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Composite);
+}
+
+/// The same after a target that was refused once Grayscale ran: the steps it took back leave no view for a later state.
+#[test]
+fn a_refused_target_leaves_no_channel_view_for_a_later_edit() {
+    use crate::channel_cmds::ChannelTarget;
+    let mut s = bitmap();
+    s.authorize = Some(|id, _| if id == "image.mode.rgb" { Err(EngineError::Other("refused".into())) } else { Ok(()) });
+    assert!(s.execute("file.automate.conditionalModeChange", json!({"from": "bitmap", "to": "rgb"})).is_err());
+    s.authorize = None;
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 12, "height": 12, "anchor": "topLeft"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Color(0));
+}
+
 /// A target that is refused after Grayscale ran leaves the Bitmap document and its history as they were.
 #[test]
 fn conditional_mode_change_refused_after_grayscale_leaves_the_bitmap_document() {

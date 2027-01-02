@@ -860,6 +860,11 @@ impl History {
         self.current_id
     }
 
+    /// The id the next recorded state gets: every state recorded after this history was saved has it or a higher one.
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// The run of Step Backward / Step Forward moves ⌘Z treats as one state change, while both
     /// of its states are still rows.
     pub fn step_run(&self) -> Option<StepRun> {

@@ -236,6 +236,9 @@ impl Checkpoint {
     pub fn restore(self, s: &mut Session) -> Result<()> {
         s.journal.truncate(self.journal);
         let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        // The steps' states are gone with their history, and a later edit reuses their ids: their channel views go too.
+        let first_new = self.history.history.next_id();
+        st.undo_channel_views.retain(|(_, made, ..)| *made < first_new);
         self.history.restore(st);
         let failed = std::mem::replace(st.doc_mut(), self.before);
         st.set_active_layer(self.prior.active);
@@ -279,11 +282,15 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     };
     let Checkpoint { before, history, prior, symmetry, samplers, sampler_ids, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // The steps' states are gone, and the one state takes the first id they had: it stands for their channel views too.
+    let first_new = history.history.next_id();
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
     // As in `Session::edit`: undo targets what was selected just before the step (#1356).
     st.history.set_current_layers(prior);
     st.history.record(label, before.clone(), st.layer_target());
+    let made = st.history.row_id(st.history.past_len());
+    crate::channel_cmds::join_views(st, |id| id >= first_new, (from, made));
     let changes = crate::visibility_changes(&before, &st.doc);
     st.history.add_current_visibility(&changes);
     st.trim_history();
