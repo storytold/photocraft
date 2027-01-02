@@ -673,6 +673,8 @@ struct Running {
     filter_mask_layer: Option<LayerId>,
     /// The type layer rasterized for this job, brought back unless the job is applied (#30213).
     unrasterize: Option<Box<crate::filters::one_step::Unrasterize>>,
+    /// The number of the dialog OK it runs, for Last Filter ([`crate::filters::note_confirmed`]).
+    confirmed: Option<u64>,
     /// The document's layer selection when the job started: applying targets it, not whatever
     /// got selected meanwhile (a Type click does that without editing the document, #7366).
     layers: Option<LayerSelection>,
@@ -1064,6 +1066,7 @@ fn new_job<T: Send + 'static>(
         color_restrict: s.color_restrict,
         filter_mask_layer: s.filter_mask_layer,
         unrasterize: None,
+        confirmed: None,
         layers,
         rx: None,
         stepper: None,
@@ -1891,6 +1894,21 @@ impl Session {
         }
     }
 
+    /// Tests: block until the worker of every running job has ended, its result sent, so the next
+    /// [`Session::poll_jobs`] applies them all.
+    #[cfg(test)]
+    pub(crate) fn wait_for_job_workers(&self) {
+        // The web build has no worker threads.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while self.jobs.running.iter().any(|job| job.handle.as_ref().is_some_and(|worker| !worker.is_finished())) {
+                assert!(std::time::Instant::now() < deadline, "the workers end");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+
     /// Cancel job `id`: ordinary jobs stop at their next check, discard their result and leave
     /// the document unchanged; the document is unlocked at once. A batch finishes the current
     /// input and reports outputs already written; a Data Sets as Files export finishes the set it
@@ -2329,6 +2347,7 @@ impl Session {
             }
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
+        let confirmed = crate::filters::take_dialog_run(self, id);
         let run_params = self.admit(id, spec, &params)?;
         // A refusal must not apply a new History budget and prune undo states.
         if crate::commands::layer_style_rejects_background(id) {
@@ -2443,6 +2462,7 @@ impl Session {
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
                 job.pre_selected = pre_selected.clone();
+                job.confirmed = confirmed;
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
                 self.jobs.running.push(job);
@@ -2468,6 +2488,9 @@ impl Session {
                         }
                     }
                 }));
+                if let Some(number) = confirmed {
+                    crate::filters::note_confirmed(self, id, &params, number);
+                }
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
                 }));
@@ -2507,6 +2530,7 @@ impl Session {
     /// leaves the document, the history, Fade, the journal and the filter's remembered values (`last_runs`) as they were. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
     fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
+        crate::filters_ext::share_pattern(id, &mut params);
         let captured_background = self.supply_ink_filter_colours(id, &mut params);
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
@@ -2534,6 +2558,9 @@ impl Session {
             params[crate::filters_ext::DRAWN_SEED] = json!(crate::filters_ext::fresh_seed());
         }
         let mut last = Value::Null;
+        // The OK of a dialog counts once for the whole run, as the caller gave it: not for the first plate alone, which a later
+        // plate's failure rolls back, and without the key and target the plates were given.
+        let confirmed = crate::filters::take_dialog_run(self, id);
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
@@ -2544,6 +2571,9 @@ impl Session {
         self.filtering_all_inks = previous;
         match result {
             Ok(()) => {
+                if let Some(number) = confirmed {
+                    crate::filters::note_confirmed(self, id, &params, number);
+                }
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
@@ -2891,6 +2921,10 @@ impl Session {
             if let Some((doc_id, from)) = applied_from {
                 self.note_pixel_change(doc_id, from);
             }
+            // Before a script of this job or of another one that ended with it can ask for Last Filter.
+            if let Some(number) = job.confirmed {
+                crate::filters::note_confirmed(self, command, params, number);
+            }
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
@@ -3070,12 +3104,19 @@ mod zigzag_multichannel_tests;
 mod trace_contour_multichannel_tests;
 
 #[cfg(test)]
+#[path = "diffuse_multichannel_tests.rs"]
+mod diffuse_multichannel_tests;
+
+#[cfg(test)]
 #[path = "stylize_multichannel_tests.rs"]
 mod stylize_multichannel_tests;
 
 #[cfg(test)]
 #[path = "emboss_multichannel_tests.rs"]
 mod emboss_multichannel_tests;
+#[cfg(test)]
+#[path = "mezzotint_multichannel_tests.rs"]
+mod mezzotint_multichannel_tests;
 
 #[cfg(test)]
 #[path = "unsharp_mask_multichannel_tests.rs"]

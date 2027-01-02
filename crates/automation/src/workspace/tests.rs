@@ -1421,11 +1421,17 @@ fn registry_filesystem_path_params_are_classified() {
         "paths": ["/outside/photocraft-probe.psd"],
     });
     let preference_probe = serde_json::json!({"path": ".scriptEvents", "value": {}});
+    // File Info accepts filesystem paths only inside its template operation.
+    let template_probe = serde_json::json!({"template":{"action":"export","path":"/outside/photocraft-probe.xmp"}});
     let unclassified: Vec<_> = photocraft_engine::command_specs()
         .iter()
         .filter(|spec| documents_filesystem_path_params(spec.id, spec.params))
         .filter(|spec| {
-            let params = if spec.id == "prefs.set" { &preference_probe } else { &probe };
+            let params = match spec.id {
+                "prefs.set" => &preference_probe,
+                "file.fileInfo" => &template_probe,
+                _ => &probe,
+            };
             authorize_engine_command(spec.id, params).is_ok()
         })
         .map(|spec| spec.id)
@@ -1666,10 +1672,14 @@ fn svg_update_keeps_inline_and_builtin_smart_filters_working() {
 /// Distinguish filesystem parameters from descriptions of inline vector paths.
 fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
     // These commands use presetPath for an in-memory row of preset names.
-    // Remove only that field and its description before checking for other paths.
-    let params = if matches!(id, "gradient.presets.select" | "gradient.presets.apply" | "gradient.presets.edit" | "pattern.presets.edit" | "style.presets.edit")
+    // Remove that field and references to its name before checking for other paths.
+    let inline_preset_path = r#""presetPath":[names]? (exact row path)"#;
+    let params = if matches!(
+        id,
+        "gradient.fill.set" | "gradient.presets.select" | "gradient.presets.apply" | "gradient.presets.edit" | "pattern.presets.edit" | "style.presets.edit"
+    ) && params.contains(inline_preset_path)
     {
-        params.replace("\"presetPath\":[names]? (exact row path)", "")
+        params.replace(inline_preset_path, "").replace("`presetPath`", "")
     } else if id == "shape.presets.place" {
         // A History step name (#31961). Remove only that value before checking for other paths.
         params.replace("\"Make Shape from Path\"", "")
@@ -1762,13 +1772,18 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
 
 #[test]
 fn inline_preset_row_paths_do_not_hide_filesystem_parameters() {
-    for id in ["gradient.presets.select", "gradient.presets.apply", "gradient.presets.edit", "pattern.presets.edit", "style.presets.edit"] {
-        let inline = r#""presetPath":[names]? (exact row path)"#;
-        assert!(!documents_filesystem_path_params(id, inline), "{id}");
-        let with_file = format!(r#"{inline},"filePath":string"#);
-        assert!(documents_filesystem_path_params(id, &with_file), "{id}");
+    let inline = r#""presetPath":[names]? (exact row path)"#;
+    let with_reference = format!(r#""preset":name? (qualified by `presetPath`),{inline}"#);
+    for id in ["gradient.fill.set", "gradient.presets.select", "gradient.presets.apply", "gradient.presets.edit", "pattern.presets.edit", "style.presets.edit"]
+    {
+        for params in [inline, &with_reference] {
+            assert!(!documents_filesystem_path_params(id, params), "{id}");
+            let with_file = format!(r#"{params},"filePath":string"#);
+            assert!(documents_filesystem_path_params(id, &with_file), "{id}");
+        }
+        assert!(documents_filesystem_path_params(id, r#""presetPath":string"#), "{id}");
     }
-    assert!(documents_filesystem_path_params("other.command", r#""presetPath":[names]? (exact row path)"#));
+    assert!(documents_filesystem_path_params("other.command", inline));
 }
 
 #[test]

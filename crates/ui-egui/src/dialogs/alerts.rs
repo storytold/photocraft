@@ -32,7 +32,11 @@ pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
 
 /// [`show`] with the alert opened as a child of `parent`: over a dialog in a window of its own it shows in that window.
 pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent: Option<DialogId>) -> DialogId {
-    let dialog = HostedAlert::new(alert);
+    show_hosted_under(app, HostedAlert::new(alert), parent)
+}
+
+/// The same one-per-message rule for an alert the caller has already wrapped to inspect its message.
+pub(super) fn show_hosted_under(app: &mut PhotocraftApp, dialog: HostedAlert, parent: Option<DialogId>) -> DialogId {
     let message = |dialog: &HostedAlert| dialog.json_fields().and_then(|fields| fields.get("message").and_then(Value::as_str).map(str::to_owned));
     let host = &mut app.framework.dialogs;
     if let Some(open) = host.get::<HostedAlert>()
