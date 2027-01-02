@@ -461,6 +461,8 @@ mod hyphenation_limit_values_tests;
 #[cfg(test)]
 mod list_marker_tests;
 #[cfg(test)]
+mod point_text_trailing_spaces_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod type_box_tests;
