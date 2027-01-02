@@ -1565,8 +1565,15 @@ fn without_target(params: &mut Value) {
 }
 
 /// The filters Last Filter repeats with the values last confirmed in their dialog, also after a script or an action ran them
-/// with others (#30820, measured).
-const REPEATS_DIALOG: [&str; 2] = ["filter.noise.median", "filter.stylize.emboss"];
+/// with others (#30820, #31948, measured).
+const REPEATS_DIALOG: [&str; 6] = [
+    "filter.blur.shapeBlur",
+    "filter.noise.median",
+    "filter.other.minimum",
+    "filter.sharpen.unsharpMask",
+    "filter.stylize.emboss",
+    "filter.stylize.traceContour",
+];
 
 /// What a filter last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
 /// by its own entry, and a Batch that goes on after a pause leaves none.
