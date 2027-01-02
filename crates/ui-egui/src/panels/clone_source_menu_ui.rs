@@ -92,40 +92,60 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &facts, || states(&facts))
 }
 
-/// The engine command and params a row of this menu runs, read from the row's `command`; `None` for a command that
-/// is not one of the menu's rows.
-fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<(&'static str, Value)> {
+/// The engine command and params a row of this menu runs, read from the row's id and params; `None` when the params
+/// do not carry this menu's `from` marker or the id is none of its rows, `Err` when a marked row is malformed.
+fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Result<(&'static str, Value), String>> {
     if params.get("from").and_then(Value::as_str) != Some(FROM) {
         return None;
     }
-    Some(match id {
-        SELECT => (SELECT, json!({ "index": params.get("index").cloned().unwrap_or(Value::Null) })),
-        RESET => (RESET, json!({})),
-        OVERLAY => {
-            let overlay = &app.session.presets().clone.overlay;
-            let current = match params.get("toggle").and_then(Value::as_str) {
-                Some("show") => (overlay.show, "show"),
-                Some("clipped") => (overlay.clipped, "clipped"),
-                Some("autoHide") => (overlay.auto_hide, "autoHide"),
-                Some("invert") => (overlay.invert, "invert"),
-                _ => return None,
-            };
-            (OVERLAY, json!({ current.1: !current.0 }))
-        }
+    let (own, run): (&[&str], _) = match id {
+        SELECT => (&["index"], SELECT),
+        RESET => (&[], RESET),
+        OVERLAY => (&["toggle"], OVERLAY),
         _ => return None,
+    };
+    if let Some(extra) = params.as_object().and_then(|o| o.keys().find(|k| *k != "from" && !own.contains(&k.as_str()))) {
+        return Some(Err(format!("unknown parameter `{extra}` for a {run} menu row")));
+    }
+    Some(match id {
+        SELECT => params.get("index").cloned().map(|index| (run, json!({ "index": index }))).ok_or_else(|| "`index` is missing".to_owned()),
+        RESET => Ok((run, json!({}))),
+        _ => {
+            let overlay = &app.session.presets().clone.overlay;
+            match params.get("toggle").and_then(Value::as_str) {
+                Some("show") => Ok((run, json!({ "show": !overlay.show }))),
+                Some("clipped") => Ok((run, json!({ "clipped": !overlay.clipped }))),
+                Some("autoHide") => Ok((run, json!({ "autoHide": !overlay.auto_hide }))),
+                Some("invert") => Ok((run, json!({ "invert": !overlay.invert }))),
+                _ => Err("`toggle` is missing or none of show, clipped, autoHide, invert".to_owned()),
+            }
+        }
     })
 }
 
-/// Runs the entry `command` as the panel's control does, and reports whether it is one of this menu's.
+/// Runs the entry `command` as the panel's control does (a failure goes to the status line), and reports whether it
+/// is one of this menu's.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some((id, params)) = target(app, command.id.as_str(), &command.params) else { return false };
-    super::preset_panels::run(app, id, params);
-    true
+    match target(app, command.id.as_str(), &command.params) {
+        None => false,
+        Some(Ok((id, params))) => {
+            super::preset_panels::run(app, id, params);
+            true
+        }
+        Some(Err(message)) => {
+            app.ui.status = message;
+            app.ui.status_error = true;
+            true
+        }
+    }
 }
 
-/// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it (the `from` marker included): runs the row as
-/// the panel does and returns the engine's answer. `None` for any other call, which goes on as before.
+/// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it (the `from` marker included): runs the row and
+/// returns the engine's answer, or the error of a malformed call, where a click shows a failure in the status line.
+/// `None` for any other call, which goes on as before.
 pub(crate) fn run_marked(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<photocraft_engine::Result<Value>> {
-    let (id, params) = target(app, id, params)?;
-    Some(app.run_typed(id, params))
+    Some(match target(app, id, params)? {
+        Ok((id, params)) => app.run_typed(id, params),
+        Err(message) => Err(photocraft_engine::EngineError::Other(format!("invalid parameters: {message}"))),
+    })
 }

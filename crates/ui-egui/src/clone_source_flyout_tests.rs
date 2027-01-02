@@ -257,7 +257,7 @@ fn the_group_shows_the_menu_button_and_the_menu_lists_the_entries_then_only_the_
             .unwrap_or_else(|| panic!("{label}"))
     };
     assert_eq!(node("Source 1").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "the current source is checked");
-    assert_ne!(node("Source 2").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "another source is not");
+    assert_eq!(node("Source 2").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "another source is not");
     assert!(node("Reset Transform").accesskit_node().is_disabled(), "Reset Transform is greyed at the default transform");
     let close = entry(&h, "Close").expect("Close");
     let group = entry(&h, "Close Tab Group").expect("Close Tab Group");
@@ -284,14 +284,43 @@ fn the_menu_opens_by_keyboard() {
     assert!(entry(&h, "Source 2").is_none(), "Escape closes it");
 }
 
+/// `ui.menu.invoke` through the control channel.
+fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> serde_json::Value {
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": params}));
+    let crate::control::Reply::Done(result) = crate::control::handle(app, &ctx, &request) else { panic!("{id} did not finish") };
+    result
+}
+
 #[test]
 fn a_row_runs_through_ui_menu_invoke_with_the_params_the_inspection_lists_for_it() {
     let mut app = app(false);
-    let ctx = app.ctx().clone();
     for label in ["Source 3", "Show Overlay", "Reset Transform"] {
         let command = command(&app, label);
-        let result = crate::menus::invoke(&mut app, &ctx, command.id.as_str(), command.params.clone());
-        assert!(result.is_ok(), "{label} with {}: {result:?}", command.params);
+        let shown = app.session.presets().clone.overlay.show;
+        app.run("cloneSource.set", json!({"flipH": true})).unwrap();
+        let result = invoke(&mut app, command.id.as_str(), command.params.clone());
+        assert_eq!(result["ok"], true, "{label} with {}: {result}", command.params);
+        match label {
+            "Source 3" => assert_eq!(app.session.presets().clone.active, 2, "Source 3 was selected"),
+            "Show Overlay" => assert_eq!(app.session.presets().clone.overlay.show, !shown, "the overlay switch flipped"),
+            _ => assert!(!app.session.presets().clone.active().flip_h, "Reset Transform cleared the flip"),
+        }
     }
-    assert_eq!(app.session.presets().clone.active, 2, "Source 3 was selected");
+}
+
+#[test]
+fn a_malformed_marked_row_is_refused_with_a_reason() {
+    let mut app = app(false);
+    let overlay = app.session.presets().clone.overlay.clone();
+    for (id, params) in [
+        ("cloneSource.overlay", json!({"from": "cloneSourcePanel", "toggle": "show", "opacity": 50})),
+        ("cloneSource.overlay", json!({"from": "cloneSourcePanel"})),
+        ("cloneSource.select", json!({"from": "cloneSourcePanel"})),
+        ("cloneSource.resetTransform", json!({"from": "cloneSourcePanel", "index": 1})),
+    ] {
+        let result = invoke(&mut app, id, params.clone());
+        assert_ne!(result["ok"], true, "{id} {params} is refused: {result}");
+    }
+    assert_eq!(app.session.presets().clone.overlay, overlay, "nothing ran");
 }
