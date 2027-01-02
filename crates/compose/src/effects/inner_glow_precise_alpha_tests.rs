@@ -157,3 +157,25 @@ fn precise_inner_glow_joins_the_opaque_core_without_a_seam() {
         assert!(jump < shape.v[core] - shape.v[core - 1], "glow amplifies the alpha step: {jump}");
     }
 }
+
+#[test]
+fn precise_inner_glow_keeps_even_fill_below_full_opacity() {
+    let mut g = glow(GlowTechnique::Precise);
+    g.common.opacity = 0.99;
+    let image = squares(SampleType::U8, g.clone());
+    for x in [120, 200] {
+        let first = rgb(&image, x, 40);
+        let row: Vec<_> = (40..46).map(|y| rgb(&image, x, y)).collect();
+        assert!((40..80).all(|y| rgb(&image, x, y) == first), "99% opacity square at x={x} has an inward fade: {row:?}");
+        for y in [40, 60, 79] {
+            for px in x - 20..x + 20 {
+                assert_eq!(rgb(&image, px, y), first, "99% opacity point ({px}, {y})");
+            }
+        }
+    }
+    let full = squares(SampleType::U8, glow(GlowTechnique::Precise));
+    // A 1% opacity drop changes the rendered colour slightly, not the map shape.
+    for (x, y) in [(120, 60), (200, 60)] {
+        assert!(agrees(rgb(&image, x, y), rgb(&full, x, y), 3), "99% vs 100% at ({x}, {y})");
+    }
+}

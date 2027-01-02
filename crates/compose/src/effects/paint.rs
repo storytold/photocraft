@@ -1140,7 +1140,6 @@ pub fn precise_inner_glow_uses_alpha(g: &Glow, inner: bool) -> bool {
         && g.noise == 0.0
         && matches!(g.paint, FxPaint::Color(_))
         && g.common.blend == BlendMode::Normal
-        && g.common.opacity == 1.0
 }
 
 /// Calibrates the alpha-based distance to both RGB/8 rows measured in #14928.
