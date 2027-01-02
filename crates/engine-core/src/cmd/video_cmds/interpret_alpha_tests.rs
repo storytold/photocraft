@@ -483,23 +483,76 @@ fn paint_equal_to_another_interpretation_of_the_footage_is_not_replaced() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Only RGB 8-bit footage is demultiplied; the other modes and depths keep their frames.
+/// RGB 8-bit footage is demultiplied (as it always was); Multichannel, which has no colour to matte, keeps its frames.
+/// Every other depth and mode is demultiplied too, see `footage_is_demultiplied_at_every_depth_and_mode`.
 #[test]
 fn only_rgb_8_bit_footage_is_demultiplied() {
+    let fmt = photocraft_color::PixelFormat::new(ColorMode::Multichannel, photocraft_color::SampleType::U8, true);
+    let mut raw = Surface::new(fmt);
+    let px = photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, 0.5]);
+    raw.fill_rect(Rect::new(0, 0, 2, 1), &px);
+    assert!(interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw), "{fmt:?}");
+    let mut raw = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
+    assert!(!interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw));
+}
+
+/// Premultiplied footage is demultiplied in every depth and mode, and only when asked for.
+#[test]
+fn footage_is_demultiplied_at_every_depth_and_mode() {
     for fmt in [
+        photocraft_color::PixelFormat::RGBA8,
         photocraft_color::PixelFormat::GRAYA8,
         photocraft_color::PixelFormat::RGBA16,
         photocraft_color::PixelFormat::RGBA32F,
         photocraft_color::PixelFormat::CMYKA8,
     ] {
         let mut raw = Surface::new(fmt);
-        let px = photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, 0.5]);
+        let px = photocraft_raster::from_rgba(&fmt, [0.4, 0.4, 0.4, 0.5]);
         raw.fill_rect(Rect::new(0, 0, 2, 1), &px);
-        assert!(interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw), "{fmt:?}");
+        assert!(interpret_frame(&raw, VideoAlpha::Straight, [0; 3]).same_pixels(&raw), "{fmt:?}: straight keeps the footage");
+        let shown = interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]);
+        assert!(!shown.same_pixels(&raw), "{fmt:?}: premultiplied changes the picture");
+        // A black matte doubles the premultiplied level at half alpha: 0.4 / 0.5 = 0.8. A 32-bit document holds
+        // linear light, so that level is the encoded one.
+        let (got, before) = (shown.rgba(0, 0)[0], raw.rgba(0, 0)[0]);
+        if fmt.sample == photocraft_color::SampleType::F32 {
+            let want = photocraft_color::convert::srgb_to_linear((photocraft_color::convert::linear_to_srgb(0.4) / 0.5).min(1.0));
+            assert!((got - want).abs() < 1e-4, "{fmt:?}: got {got}, want {want}");
+        } else if fmt.mode == ColorMode::Cmyk {
+            assert!(got > before, "{fmt:?}: the colour moved towards the opaque one, got {got} from {before}");
+        } else {
+            assert!((got - 0.8).abs() < 0.02, "{fmt:?}: got {got}, want 0.8");
+        }
     }
-    let mut raw = Surface::new(photocraft_color::PixelFormat::RGBA8);
-    raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
-    assert!(!interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw));
+}
+
+/// A depth change keeps the picture of Premultiplied footage, whichever way it goes.
+#[test]
+fn a_depth_change_keeps_the_premultiplied_picture() {
+    let dir = tmpdir("depth-picture");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 0, 0, 128]);
+    write_half_rgba_png(&format!("{dir}/frame_002.png"), 4, 2, [100, 0, 0, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+    let shown = |s: &Session| {
+        let layer = s.active().unwrap().doc.layer(id).unwrap();
+        let p = layer.surface().unwrap().rgba(0, 0);
+        let f32_doc = layer.surface().unwrap().format().sample == photocraft_color::SampleType::F32;
+        // 32-bit samples are linear light; the picture is what they encode to.
+        if f32_doc { photocraft_color::convert::linear_to_srgb(p[0]) } else { p[0] }
+    };
+    let before = shown(&s);
+    assert!(before > 0.7, "the demultiplied red is bright, got {before}");
+    for command in ["image.mode.bits16", "image.mode.bits32", "image.mode.bits16", "image.mode.bits8"] {
+        s.execute(command, json!({})).unwrap();
+        assert!((shown(&s) - before).abs() < 1.0 / 255.0, "{command}: the picture stays, got {} against {before}", shown(&s));
+        assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "{command}: no frame counts as painted");
+        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().alpha, VideoAlpha::Premultiplied);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A wrong value is refused before a floating selection drops: the piece still floats, with no History step.

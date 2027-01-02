@@ -62,20 +62,28 @@ fn hides_everything(v: &VideoData) -> bool {
 
 /// Apply alpha interpretation to a raw footage frame: `Premultiplied` removes `matte` from
 /// semi-transparent pixels (`(c - matte * (1 - a)) / a`, clamped to `0..=1`); `Straight` and
-/// `Ignore` return the raw footage unchanged (COW clone). Only RGB 8-bit footage is demultiplied, the
-/// one format whose values are measured; every other mode and depth keeps its frame as it is.
+/// `Ignore` return the raw footage unchanged (COW clone). Every depth is demultiplied, so a depth change keeps the
+/// picture: the matte is an sRGB colour, so it is compared with the colour channels as they are encoded. A 32-bit
+/// document holds linear light, which is encoded with the document's default transfer for the demultiplication and
+/// decoded again. RGB and gray-like modes use their own channels, with the matte converted to the mode (`from_rgba`);
+/// CMYK and Lab go through RGB. Multichannel has no colour to matte, so it keeps its frame as it is.
 fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matte: [u8; 3]) -> Surface {
+    use photocraft_compose::adjust::Transfer;
     if alpha != photocraft_doc::video::VideoAlpha::Premultiplied {
         return raw.clone();
     }
     let fmt = raw.format();
     let n = fmt.channels();
     let color = fmt.mode.color_channels();
-    if !fmt.alpha || fmt.mode != ColorMode::Rgb || fmt.sample != photocraft_color::SampleType::U8 || color == 0 || n <= color {
+    // CMYK and Lab: the conversion to RGB and back stands in for the mode's own channels.
+    let via_rgb = matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab);
+    let native = matches!(fmt.mode, ColorMode::Rgb | ColorMode::Indexed | ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone);
+    if !fmt.alpha || !(native || via_rgb) || color == 0 || n <= color {
         return raw.clone();
     }
     let matte_rgb = [f32::from(matte[0]) / 255.0, f32::from(matte[1]) / 255.0, f32::from(matte[2]) / 255.0];
     let matte_ch = photocraft_raster::from_rgba(&fmt, [matte_rgb[0], matte_rgb[1], matte_rgb[2], 1.0]);
+    let tone = (fmt.sample == photocraft_color::SampleType::F32).then(|| Transfer::for_document(fmt.mode, photocraft_color::SampleType::U8));
     let mut out = raw.clone();
     let mut buf = Vec::new();
     for (coord, _) in raw.tiles() {
@@ -86,8 +94,19 @@ fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matt
             let a = px[color];
             if a > 0.0 && a < 1.0 {
                 let inv_a = 1.0 - a;
-                for (c, &m) in px[..color].iter_mut().zip(&matte_ch) {
-                    *c = ((*c - m * inv_a) / a).clamp(0.0, 1.0);
+                if via_rgb {
+                    let [r, g, b, _] = photocraft_raster::to_rgba(&fmt, px);
+                    let mut rgb = [r, g, b];
+                    for (c, &m) in rgb.iter_mut().zip(&matte_rgb) {
+                        *c = ((*c - m * inv_a) / a).clamp(0.0, 1.0);
+                    }
+                    photocraft_raster::from_rgba_into(&fmt, [rgb[0], rgb[1], rgb[2], a], px);
+                } else {
+                    for (c, &m) in px[..color].iter_mut().zip(&matte_ch) {
+                        let encoded = tone.map_or(*c, |t| t.encode(*c));
+                        let plain = ((encoded - m * inv_a) / a).clamp(0.0, 1.0);
+                        *c = tone.map_or(plain, |t| t.decode(plain));
+                    }
                 }
                 changed = true;
             }
