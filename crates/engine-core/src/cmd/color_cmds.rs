@@ -1230,6 +1230,13 @@ pub fn embedded_profile(doc: &Document) -> Option<Arc<Profile>> {
     doc.icc_profile.as_ref().and_then(|b| profile_from_bytes(b).ok()).filter(|p| p.color_space == mode_space(doc.mode))
 }
 
+/// The gray a Grayscale document's colours (the foreground and background, fills) are in: the embedded profile, or for a
+/// document widened to 32 bits the gray it had before, as its colours still are in that gray (the linear tag widening
+/// wrote describes its pixels). `None` without a gray profile of its own.
+pub fn colours_gray_profile(doc: &Document) -> Option<Arc<Profile>> {
+    widened_gray_record(doc).map(recorded_gray_profile).or_else(|| embedded_profile(doc))
+}
+
 /// The document's profile: its embedded profile when it parses and matches the mode,
 /// otherwise the mode's working profile.
 pub fn document_profile(doc: &Document) -> Arc<Profile> {

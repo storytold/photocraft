@@ -219,6 +219,12 @@ impl PhotocraftApp {
         self.layer_mask_targeted_with_fallbacks(true, true)
     }
 
+    /// [`Self::layer_mask_targeted`] without the fallbacks: only a layer mask the Layers panel or the channel view names,
+    /// not an adjustment layer's mask or a mask that is the picture because every colour channel is off.
+    pub fn layer_mask_targeted_explicitly(&self) -> bool {
+        self.layer_mask_targeted_with_fallbacks(false, false)
+    }
+
     /// `adjustment_fallback`: an adjustment layer's mask counts as targeted; `colors_off_fallback`: so does the mask
     /// when every colour channel is off.
     fn layer_mask_targeted_with_fallbacks(&self, adjustment_fallback: bool, colors_off_fallback: bool) -> bool {
