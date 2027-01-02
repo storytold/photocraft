@@ -234,10 +234,10 @@ fn quick_mask_cmyk(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<[u8; 4]> {
     (0.0..=1.0).contains(&mask).then(|| [0, 0, 0, ((1.0 - mask) * 100.0).round() as u8])
 }
 
-/// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the index
-/// recorded with the pixels while it holds, so entries of one colour stay apart, else the nearest
-/// entry to the pixel's colour (the transparent entry for a clear pixel). `None` without a Color
-/// Table. Indexed documents have one layer: the recorded one, or the first with pixels.
+/// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the
+/// transparent entry for a clear pixel, else the index recorded with the pixels while it holds, so
+/// entries of one colour stay apart, else the nearest opaque entry to the pixel's colour. `None`
+/// without a Color Table. Indexed documents have one layer: the recorded one, or the first with pixels.
 pub(crate) fn pointer_index(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
     let doc = &app.session.active()?.doc;
     let table = doc.color_table.as_ref()?;
@@ -245,15 +245,16 @@ pub(crate) fn pointer_index(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u
     let has_pixels = |l: &&photocraft_doc::Layer| l.surface().is_some();
     let layer = known.and_then(|k| doc.layers.iter().filter(has_pixels).find(|l| l.id == k.layer)).or_else(|| doc.layers.iter().find(has_pixels))?;
     let surf = layer.surface()?;
-    let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
-    if let Some(&i) = known.and_then(|k| k.known(layer.id, surf, at)).as_deref().and_then(<[u8]>::first) {
-        return Some(i);
-    }
+    // A clear pixel is on the transparent entry, whatever index was recorded for it.
     let c = surf.rgba(x, y);
     if c[3] <= 0.0 {
         return table.transparent;
     }
-    u8::try_from(table.nearest([c[0], c[1], c[2]])).ok()
+    let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+    if let Some(&i) = known.and_then(|k| k.known(layer.id, surf, at)).as_deref().and_then(<[u8]>::first) {
+        return Some(i);
+    }
+    u8::try_from(table.nearest_paint([c[0], c[1], c[2]])).ok()
 }
 
 /// The Info panel's first colour readout under the pointer: RGB out of Quick Mask, one K row in Quick Mask (#17797).
@@ -924,6 +925,8 @@ fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 
     let line = match state {
         TransformHint::Idle if mac => tl!("Return applies the transform; Escape cancels it."),
         TransformHint::Idle => tl!("Enter applies the transform; Escape cancels it."),
+        TransformHint::Move if mac => tl!("Drag to move the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Move => tl!("Drag to move the box. Enter applies the transform; Escape cancels it."),
         TransformHint::Skew if mac => tl!("Drag to skew the box. Return applies the transform; Escape cancels it."),
         TransformHint::Skew => tl!("Drag to skew the box. Enter applies the transform; Escape cancels it."),
         TransformHint::ScaleCorner if mac => tl!("Drag to scale the box from its corner. Return applies the transform; Escape cancels it."),
@@ -1108,6 +1111,10 @@ mod info_perspective_crop_tests;
 #[cfg(test)]
 #[path = "info_free_transform_hint_tests.rs"]
 mod info_free_transform_hint_tests;
+
+#[cfg(test)]
+#[path = "info_cas_hint_tests.rs"]
+mod info_cas_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
