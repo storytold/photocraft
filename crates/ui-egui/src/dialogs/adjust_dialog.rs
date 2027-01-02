@@ -441,7 +441,13 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
         None if retargeted => dialog.seed(shown),
         None => {}
     }
-    taken || (retargeted && open.unresolved)
+    let done = taken || (retargeted && open.unresolved);
+    // Rows replaced by a retarget, or kept for another target, are no result of the options that ran last (#28031). A
+    // call that sets rows on the same target keeps them until the options change.
+    if retargeted {
+        super::auto_color_options::live_reset(app, id);
+    }
+    done
 }
 
 /// The parameter keys that address the command (not settings): they stay when parameters are replaced.
@@ -1600,19 +1606,27 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         dialog.seed(shown);
     }
     (open.mode, open.target, open.picker_base, open.picked) = (smart_mode, target, None, None);
+    // The rows stay, but the options ran over the histograms of the target before (#28031).
+    super::auto_color_options::live_reset(app, id);
 }
 
 /// Replaces what the open dialog `id` shows and edits by `seeded`: its value, its target and what the editor reads.
 fn seed_again(app: &mut PhotocraftApp, id: DialogId, seeded: Seeded) {
     let Some(kind) = app.adjust_open.as_ref().map(|open| open.kind.clone()) else { return };
     let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
+    let options_open = super::auto_color_options::is_open_for(app, id);
     let Some(open) = app.adjust_open.as_mut() else { return };
-    // Rows kept for an open Auto Color Correction Options' Cancel belong to the target before (#28031).
-    open.auto_before = None;
+    // Rows kept for an open Auto Color Correction Options' Cancel belong to the target before (#28031): while it is
+    // open, Cancel puts back the rows this seed gives, not those of the mode before and not nothing.
+    open.auto_before = match &seeded.value {
+        AdjustValue::Levels { levels } if options_open => Some(levels.clone()),
+        _ => None,
+    };
     if let Ok(mut shared) = open.setup.lock() {
         *shared = setup;
     }
     (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
+    super::auto_color_options::live_reset(app, id);
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
         dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx });
     }

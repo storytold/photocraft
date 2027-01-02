@@ -434,6 +434,14 @@ pub(crate) fn live_ran(app: &mut PhotocraftApp, parent: DialogId, options: AutoO
     }
 }
 
+/// Forgets the options [`live_ran`] recorded, when the Levels rows they produced were replaced or belong to another
+/// target: the options then run again, also when they are the same as before.
+pub(crate) fn live_reset(app: &mut PhotocraftApp, parent: DialogId) {
+    if let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>().filter(|dialog| dialog.parent == parent) {
+        dialog.ran = None;
+    }
+}
+
 /// How the dialog over a parent ended.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Answer {
