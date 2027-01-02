@@ -301,6 +301,10 @@ pub(crate) mod params {
         crate::swatches_ui::SWATCH_NAME_FAMILY,
         crate::panels::preset_browser::TOOL_PRESET_NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
+        ParamFamily {
+            check: Some(filter_dialog::filter_presets::check_name),
+            ..ParamFamily::new(filter_dialog::filter_presets::owns_name, filter_dialog::filter_presets::run_name)
+        },
         crate::actions::dialogs::NEW_SET_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
         crate::actions::playback::FAMILY,
@@ -919,6 +923,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::workspace_ui::answer_reset_par,
     crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
+    crate::filter_dialog::filter_presets::answer,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -1010,6 +1015,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_color_settings(app, ctx);
     // Artboard from Layers' Preset fills the size and follows its edits (#14575).
     crate::filter_dialog::reconcile_artboard_preset(app);
+    // Flame's and Picture Frame's Preset menu follows each pick and edit (#30308, #31602).
+    crate::filter_dialog::reconcile_filter_presets(app, ctx);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
     // Emboss's Angle typed past its range (#29756).
