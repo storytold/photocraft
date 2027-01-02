@@ -87,7 +87,10 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         pv.warp_grid.sync(app.ui.transform.as_ref().and_then(|t| t.session.warp()));
     }
     let shown = {
-        let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
+        let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else {
+            super::gpu_mask::clear(app);
+            return SessionShown::default();
+        };
         // A tab can switch after the frame's `end_if_left` check, while the old box still exists: the
         // document the box belongs to is the only one that shows its preview.
         if pv.doc.id != doc {
@@ -391,6 +394,22 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }
     };
+    // Mask-only previews (unlinked layer mask and/or enclosing group masks, no styles or backdrop
+    // blend) composite the moving layer directly against a cached stationary mask texture on the GPU
+    // (#36025), avoiding per-frame CPU resampling and texture re-uploads.
+    if boxed
+        && pv.styled.is_some()
+        && held.is_none()
+        && pv.several.is_none()
+        && pv.content_aware.is_none()
+        && ClipSource::new(app).is_none()
+        && let Some(layer_source) = LayerStyleSource::new(app).filter(LayerStyleSource::is_mask_only)
+        && let Some(shape) = super::gpu_mask::try_show(app, ui, rect, &map, display.as_ref(), &layer_source)
+    {
+        ui.painter().add(shape);
+        show_above(pv, ui, rect);
+        return mark.take_after(ui.ctx());
+    }
     // What stays past a box over several layers is composited too: the textures, drawn there bare, would be misplaced.
     let widened = source.as_ref().filter(|_| pv.several.is_some()).and_then(|_| StackSource::new(app)).and_then(|stack| stack.widened());
     let (map, opacity) = widened.map_or((map, pv.opacity), |area| (PreviewMap::quad(area), 0.0));

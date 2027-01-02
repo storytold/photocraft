@@ -29,6 +29,8 @@ pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ON
 pub(crate) use begin::{refuses_linked, video_canvas_frame, video_layer_to_convert};
 mod commit;
 mod draw;
+mod gpu_mask;
+pub(crate) use gpu_mask::reset as reset_gpu_mask;
 mod in_place;
 mod live_mask;
 pub(crate) use draw::committed_columns;
