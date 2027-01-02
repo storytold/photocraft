@@ -315,6 +315,21 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         LayersEvent::Rename { row: LayerRowKey::Layer(layer), text, .. } => {
             actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
         }
+        // A focused layer row can report Enter as an activation before the canvas handles it.
+        // Give the open box the key, while keeping pointer double-clicks on the row usable.
+        LayersEvent::Activate { .. }
+            if app.ui.transform.is_some()
+                && ctx.input(|i| {
+                    !i.pointer.any_released()
+                        && i.raw.events.iter().any(|event| matches!(event, egui::Event::Key {
+                            key: egui::Key::Enter, pressed: true, modifiers, ..
+                        } if modifiers.is_none()))
+                }) =>
+        {
+            if !app.properties_transform_holds_enter {
+                crate::transform_tool::apply_box(app);
+            }
+        }
         LayersEvent::Activate { row, on, .. } => activate(app, ctx, &doc, row, on, actions),
         // A vector mask has no mask view: Alt and Alt+Shift on its thumbnail click it plainly (#19600). With several
         // rows selected it keeps doing nothing.

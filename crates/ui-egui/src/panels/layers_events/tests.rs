@@ -906,6 +906,29 @@ fn a_same_pass_select_and_row_double_click_from_the_background_opens_layer_style
     assert_eq!(crate::layer_style::open_layer(&app), Some(LayerId(layer)), "Layer Style opened on the clicked layer");
 }
 
+#[test]
+fn enter_on_a_focused_layer_row_applies_the_transform_without_opening_style() {
+    let mut app = app_of(Session::new());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#4477aa"})).unwrap();
+    let id = active(&app).unwrap();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.turned_about_pivot(0.38));
+    let before = app.session.active().unwrap().history.past_len();
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::Key {
+        key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    });
+    ctx.run_ui(input, |ui| {
+        apply_layers_events(&mut app, ui.ctx(), vec![LayersEvent::activate(LayerRowKey::Layer(id), ActivateOn::Row)]);
+    }).textures_delta.clear();
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
+    assert!(crate::layer_style::open_layer(&app).is_none());
+}
+
 // ------------------------------------------------------------------------------------ text edit
 
 /// #5584: a select commits an open text edit first, whether it picks the layer being edited or another.
