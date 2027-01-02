@@ -152,6 +152,27 @@ fn a_refinement_starts_while_the_before_picture_is_shown() {
     assert!(source.detail.lock().unwrap().developing().is_some(), "reading the before picture started the refinement");
 }
 
+/// #6021: zooming out can reuse the same refinement later. An edit at that
+/// zoom makes it obsolete even though the new preview needs only its proxy.
+#[test]
+fn proxy_only_edits_cancel_the_previous_full_resolution_develop() {
+    let app = app();
+    let source = source(&app);
+    let settings = step(0.3);
+    drop(source.preview(&RawPreviewRequest::new(1, settings.clone(), None, RasterRect::new(0, 0, 600, 400), 2.0)));
+    source.detail.lock().unwrap().wait_started();
+    let stop = source.detail.lock().unwrap().developing_stop().unwrap();
+    drop(source.preview(&request(&settings)));
+    assert!(!stop.load(Ordering::Relaxed));
+    assert!(source.detail.lock().unwrap().pending(), "zoom alone retains the same develop");
+    let edited = step(0.6);
+    let proxy = source.preview(&request(&edited));
+    assert!(stop.load(Ordering::Relaxed), "the old worker was not stopped after editing at Fit");
+    assert!(!source.detail.lock().unwrap().pending());
+    proxy(&Cancel::new()).unwrap();
+    assert_eq!(source.developed().unwrap().settings, edited);
+}
+
 /// New settings stop the refinement of the old ones at once: the refinement of the new settings starts without
 /// waiting for the old one to finish, and it is the one that lands.
 #[test]

@@ -251,15 +251,20 @@ impl DetailPreview {
             self.wanted = Some(Wanted { order, params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
             // The develop of older settings is not shown any more: it stops at its next stage, and the develop of these
             // settings starts once they rest.
-            if let Some((_, _, _, stop)) = self.pending.take() {
-                stop.store(true, Ordering::Relaxed);
-            }
+            self.stop_refinement();
         }
         self.visible = visible.intersect(&self.area);
         self.active = true;
         self.refresh();
         if self.pending.is_some() && !self.ready && self.step.is_none() {
             self.start_step();
+        }
+    }
+
+    /// Release the running part and tell its worker to stop at the next stage.
+    pub(crate) fn stop_refinement(&mut self) {
+        if let Some((_, _, _, stop)) = self.pending.take() {
+            stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -503,6 +508,12 @@ impl DetailPreview {
     #[cfg(test)]
     pub(crate) fn developing_order(&self) -> Option<u64> {
         self.pending.as_ref().map(|(order, _, _, _)| *order)
+    }
+
+    /// The cancellation flag observed by the worker, for the tests.
+    #[cfg(test)]
+    pub(crate) fn developing_stop(&self) -> Option<Arc<AtomicBool>> {
+        self.pending.as_ref().map(|(_, _, _, stop)| stop.clone())
     }
 
     /// The refined parts the after picture shows, for the tests.

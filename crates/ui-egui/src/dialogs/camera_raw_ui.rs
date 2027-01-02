@@ -544,6 +544,11 @@ impl PcRawSource {
                 detail.first = self.screen_pass(request, generation, &detail);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
             } else {
+                // An edit at Fit supersedes a refinement started while zoomed in.
+                // A zoom alone can still use that work when zooming back in (#6021).
+                if generation == order {
+                    detail.stop_refinement();
+                }
                 detail.unwant();
             }
             // Counted after: a zoom or a pan with rested settings refines at once, and later refinements wait for this job.
