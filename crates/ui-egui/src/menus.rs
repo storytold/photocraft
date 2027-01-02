@@ -580,6 +580,9 @@ mod view_show_per_document_tests;
 mod new_video_layer_error_tests;
 
 #[cfg(test)]
+mod video_frames_open_dialog_tests;
+
+#[cfg(test)]
 mod file_menu_close_save_block_tests;
 
 #[cfg(test)]
