@@ -16,6 +16,7 @@ use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft::ui::runtime::env::Label;
 
 use super::PhotocraftApp;
+use super::host::SHAPE_SNAP;
 use crate::canvas::tools::ToolScope;
 
 /// The Custom Shape tool for one pass.
@@ -32,10 +33,22 @@ fn chosen_aspect(app: &PhotocraftApp) -> Option<f64> {
     (x1 > x0 && y1 > y0).then(|| (x1 - x0) / (y1 - y0))
 }
 
+/// The largest box of `aspect` (width over height) inside a box of `width` by `height`, as its size.
+fn fitted(width: f64, height: f64, aspect: f64) -> (f64, f64) {
+    if width > height * aspect { (height * aspect, height) } else { (width, width / aspect) }
+}
+
 /// The largest box of `aspect` (width over height) inside the drag's box `drawn`: from the corner opposite the pointer
-/// `at`, which is the press, or centred on the press with `from_centre`.
+/// `at` (the framework's snapped end of the drag), which is the press, or centred on the press with `from_centre`.
+///
+/// The commit puts a Custom Shape's box on whole pixels, each side on its own, and fits the shape into that box. A size
+/// that rounds that way would move the shape off the press corner, so the box is fitted again inside its rounded size
+/// here, and the preview, the commit and this box agree. A box that rounds to under a pixel is left for the commit to
+/// refuse.
 fn proportional_box(drawn: Rect, at: Point, from_centre: bool, aspect: f64) -> Rect {
-    let (w, h) = if drawn.width() > drawn.height() * aspect { (drawn.height() * aspect, drawn.height()) } else { (drawn.width(), drawn.width() / aspect) };
+    let (w, h) = fitted(drawn.width(), drawn.height(), aspect);
+    let (whole_w, whole_h) = (w.round(), h.round());
+    let (w, h) = if whole_w >= 1.0 && whole_h >= 1.0 { fitted(whole_w, whole_h, aspect) } else { (w, h) };
     let centre = drawn.center();
     if from_centre {
         return Rect::from_center_size(centre, (w, h));
@@ -78,7 +91,9 @@ impl CanvasTool for CustomShapePass<'_> {
         let Some(aspect) = self.kept_aspect(pointer.mods) else { return self.tool.drag(pointer, cx) };
         self.tool.drag(&without_shift(pointer), cx);
         let (Some(ShapeGeometry::Custom { rect, .. }), Some(space)) = (self.tool.shape(), cx.space()) else { return };
-        let rect = proportional_box(rect.abs(), space.view.to_doc(pointer.pos), pointer.mods.alt, aspect);
+        // The end the framework drew the box to, snapped as it snaps it, so the press side is the one it drew from.
+        let end = cx.snap_to(space.view.to_doc(pointer.pos), SHAPE_SNAP);
+        let rect = proportional_box(rect.abs(), end, pointer.mods.alt, aspect);
         let (words, units) = (cx.words::<ShapeDragWords>(), cx.units());
         cx.readout(vec![
             (Label::from(words.width.as_str().to_owned()), units.pixels(rect.width())),

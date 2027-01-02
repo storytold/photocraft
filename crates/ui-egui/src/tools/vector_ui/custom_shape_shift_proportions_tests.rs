@@ -8,10 +8,11 @@ use photocraft_doc::LayerContent;
 use serde_json::json;
 
 use super::super::{host, shapes};
-use super::chosen_aspect;
+use super::{chosen_aspect, proportional_box};
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
+use craft::behavior::kurbo::{Point, Rect};
 
 /// A new 800 × 600 document with the Custom Shape tool and its default shape picked.
 fn app() -> Box<PhotocraftApp> {
@@ -132,4 +133,25 @@ fn other_shape_tools_keep_their_shift_rule() {
         drag(&mut app, [400.0, 300.0], [600.0, 400.0], Modifiers::SHIFT, Modifiers::SHIFT);
         assert!(near(bounds(&app), [400.0, 300.0, 100.0, 100.0]), "{tool:?}: {:?}", bounds(&app));
     }
+}
+
+/// A very elongated shape keeps its whole-pixel size and the press corner: the commit's rounding of each side on its own
+/// must not shrink it and centre it away from the press.
+#[test]
+fn an_elongated_shape_is_fitted_on_whole_pixels_from_the_press_corner() {
+    let drawn = Rect::new(400.0, 300.0, 549.0, 500.0);
+    let got = proportional_box(drawn, Point::new(549.0, 500.0), false, 100.0);
+    assert_eq!([got.x0, got.y0], [400.0, 300.0]);
+    assert!(got.width() <= drawn.width() && got.height() <= drawn.height());
+    assert_eq!([got.width().fract(), got.height().round() - got.height()], [0.0, 0.0], "{got:?}");
+    assert!((got.width() / got.height() - 100.0).abs() < 1e-9, "{got:?}");
+}
+
+/// The side the box anchors on is the one opposite the end the drag was drawn to, so a snapped end that crossed the
+/// middle of a short drag keeps the box on the press side.
+#[test]
+fn the_box_anchors_opposite_the_snapped_end() {
+    let drawn = Rect::new(100.0, 100.0, 110.0, 200.0);
+    let got = proportional_box(drawn, Point::new(110.0, 200.0), false, 0.05);
+    assert_eq!([got.x0, got.y0], [100.0, 100.0], "{got:?}");
 }
