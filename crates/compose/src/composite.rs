@@ -37,6 +37,7 @@ pub(crate) fn composite_stack_at_with<A: BufferAlloc>(
         }
         let clipped = &layers[i + 1..j];
         if base.visible {
+            alloc.check()?;
             match (&base.content, &start) {
                 (LayerContent::Filter(_), Some(start)) => {
                     let stack = filter_layer::Stack { below: &layers[..i], start, scope };
