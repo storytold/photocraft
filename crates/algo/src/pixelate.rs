@@ -26,10 +26,33 @@ use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
 
+/// The part of a layer's `extent` that Color Halftone reads and clamps to. On a layer whose
+/// untouched pixels are clear, that is the bounds of the pixels that are not clear: `extent` also
+/// covers pixels that are invisible but differ from the default (the engine builds it from the
+/// layer's content bounds), and those must not move where samples clamp. Any other layer keeps
+/// `extent`.
+pub(crate) fn halftone_extent(surface: &photocraft_raster::Surface, extent: Rect) -> Rect {
+    if surface.default_is_clear() { extent.intersect(&surface.covered_bounds()) } else { extent }
+}
+
+/// [`halftone_extent`] for a Color Halftone run over a layer with an `extent`; `None` for any other
+/// filter, which has no use for it, so they never pay for the scan.
+pub(crate) fn halftone_extent_for(params: &crate::FilterParams, surface: &photocraft_raster::Surface, extent: Option<Rect>) -> Option<Rect> {
+    match params {
+        crate::FilterParams::ColorHalftone { .. } => extent.map(|e| halftone_extent(surface, e)),
+        _ => None,
+    }
+}
+
 /// Colour Halftone: each channel is screened at its own angle into dots
 /// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
 /// b are screened as they are: #27350).
-pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
+/// A dot that can cover a canvas pixel takes its five samples from the canvas (within the layer
+/// `extent`, whose edge pixels stand in for bounds beyond it); one wholly off it takes them where
+/// it is. With alpha, the samples and the fallback read only real source pixels
+/// within `extent`, including off-canvas pixels. The engine passes [`halftone_extent`], so where
+/// samples clamp never depends on the colours of invisible pixels.
+pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
     let rmax = max_radius.max(1.0);
@@ -45,20 +68,71 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     let step = f64::from(cell);
     let shift = (half - (half / step).round() * step) as f32;
     let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].rem_euclid(360.0).to_radians().sin_cos()).collect();
-    let clip = b.intersect(&src.rect);
-    if clip.is_empty() {
+    if b.is_empty() {
         return res;
     }
+    // The source tile can include repeated edge pixels beyond the layer extent.
+    let layer = src.rect.intersect(&extent);
+    // Where clamped samples land: the bounds can reach past the extent (a selection past the
+    // canvas), and clamping to the extent's edge reads the same value as the repeated edge pixel.
+    // A layer with alpha gets an extent that invisible pixels cannot widen (`halftone_extent`).
+    // Empty when the source tile misses the canvas: it can still hold off-canvas layer pixels.
+    let clip = b.intersect(&layer);
     // Channel value at a point averaged over five taps.
-    let value = |x: f32, y: f32, c: usize| -> f32 {
+    // `rel` is the dot centre relative to the screen origin, as the coverage test sees it, from the centre of the bounds.
+    let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
         let d = cell * 0.25;
-        let mut acc = 0.0;
+        let mut taps = [0.0; 5];
+        let mut count = 0;
+        // `rel` is relative to the centre of the bounds; the coverage test wants the corner.
+        let (cx, cy) = (f64::from(rel.0) + 0.5 * f64::from(b.width()), f64::from(rel.1) + 0.5 * f64::from(b.height()));
+        // How far a dot's coverage goes, with a pixel of slack for the antialiased edge.
+        let reach = f64::from(rmax) + 1.0;
+        let gap = |v: f64, len: u32| (-v).max(v - f64::from(len)).max(0.0);
+        // Every tile with a pixel under such a dot also holds the canvas pixels its samples
+        // clamp to. A dot farther off must not clamp: only some tiles reach the canvas.
+        let on_canvas = !clip.is_empty() && gap(cx, b.width()).hypot(gap(cy, b.height())) <= reach;
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
-            // Clamp to the bounds so cells straddling the edge read real pixels.
-            let (ix, iy) = (((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1), ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1));
-            acc += src.get(ix, iy, c);
+            let (mut ix, mut iy) = ((x + dx).floor() as i32, (y + dy).floor() as i32);
+            if on_canvas {
+                // Clamp to the bounds so cells straddling the edge read real pixels.
+                (ix, iy) = (ix.clamp(clip.x0, clip.x1 - 1), iy.clamp(clip.y0, clip.y1 - 1));
+            }
+            if !ctx.alpha || (layer.contains(ix, iy) && src.get(ix, iy, cc) > 0.0) {
+                taps[count] = src.get(ix, iy, c);
+                count += 1;
+            }
         }
-        acc / 5.0
+        if count == 0 {
+            // Even a dot with no visible taps can reach a thin shape. Find the nearest
+            // visible pixel in its footprint, independently of which tile asked first.
+            let mut best = f32::INFINITY;
+            let mut nearest = 0.0;
+            // The footprint is built from the screen-relative centre in f64, so adding a large
+            // origin in f32 cannot drop a covered pixel.
+            let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
+            let footprint =
+                Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)
+                    .intersect(&layer);
+            for iy in footprint.y0..footprint.y1 {
+                for ix in footprint.x0..footprint.x1 {
+                    if src.get(ix, iy, cc) > 0.0 {
+                        let distance = ((f64::from(ix) + 0.5 - bx - cx) as f32).powi(2) + ((f64::from(iy) + 0.5 - by - cy) as f32).powi(2);
+                        if distance < best {
+                            best = distance;
+                            nearest = src.get(ix, iy, c);
+                        }
+                    }
+                }
+            }
+            taps.fill(nearest);
+        } else if count < taps.len() {
+            // Fill the missing taps with the visible mean. Keep the five-term sum below
+            // so a flat colour rounds exactly as it would on a fully opaque layer.
+            let mean = taps[..count].iter().map(|&v| f64::from(v)).sum::<f64>() / count as f64;
+            taps[count..].fill(mean as f32);
+        }
+        taps.iter().sum::<f32>() / 5.0
     };
     let w = out.width() as usize;
     // Keep cache metadata on the stack; only the optional, bounded tables allocate.
@@ -87,11 +161,12 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
                         continue;
                     }
                     // Back to document space to read the cell's value.
-                    let (dx, dy) = (mu * co - mv * s + ox, mu * s + mv * co + oy);
+                    let rel = (mu * co - mv * s, mu * s + mv * co);
+                    let (dx, dy) = (rel.0 + ox, rel.1 + oy);
                     // The five source taps and ink-to-radius mapping depend only on
                     // the screen cell, not on the output pixel inside that cell.
                     let radius = || {
-                        let raw = value(dx, dy, c).clamp(0.0, 1.0);
+                        let raw = value(dx, dy, rel, c).clamp(0.0, 1.0);
                         let ink = if sub { raw } else { 1.0 - raw };
                         let touch = std::f32::consts::FRAC_PI_4;
                         if ink <= touch {

@@ -1,7 +1,9 @@
 //! Window › Timeline: the panel that creates and drives the document timeline. The registry shows `body` in the
-//! dock. All actions run the engine `timeline.*` commands, so the control channel drives it the same way.
+//! dock. Track rows run `layer.select` and the other actions run the engine `timeline.*` commands: all registered
+//! commands, so automation can do the same. Play runs on the panel's clock, which moves the playhead with
+//! `timeline.setFrame`.
 
-use craft::behavior::{IconId, OwnerClass, PointerButton};
+use craft::behavior::{IconId, OwnerClass, PointerButton, SelectionChange};
 use craft::keymap::{Chord, Key};
 use craft::settings::Remembered;
 use craft::theme::variant::Tone;
@@ -408,52 +410,159 @@ const TRACK_HEIGHT: f32 = 22.0;
 /// Width of the track-name column, in points.
 const TRACK_NAME_WIDTH: f32 = 120.0;
 
-/// The tracks under the scrubber, top to bottom: a video track per layer (the Background has none) with its clip
-/// across the timeline, then the audio track, which holds no clips. Read-only: the rows show `timeline.info`'s tracks.
-fn track_rows(app: &PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
-    let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+#[cfg(test)]
+#[path = "timeline_selection_sync_tests.rs"]
+mod timeline_selection_sync_tests;
+
+/// Each video track selects its layer. The audio track has no layer and remains read-only.
+fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
+    let Some(state) = app.session.active() else { return };
     let tokens = crate::theme::Tokens::get(ui.ctx());
-    for track in photocraft_doc::layer_tracks(&doc) {
+    let mut picked = None;
+    for track in photocraft_doc::layer_tracks(&state.doc) {
         let first = track.clip_start + 1;
         let last = track.clip_start + track.clip_len;
         let described = crate::i18n::fmt(
             crate::i18n::t("{name}: clip from frame {first} to {last}"),
             &[("name", &track.name), ("first", &first.to_string()), ("last", &last.to_string())],
         );
-        track_row(ui, &tokens, &track.name, &described, Some((track.clip_start, track.clip_len)), duration, current);
+        let clip = (track.clip_start, track.clip_len, state.is_layer_selected(track.layer));
+        if track_row(ui, &tokens, &track.name, &described, Some(clip), duration, current) {
+            picked = Some(track.layer);
+        }
     }
     let audio = tl!("Audio Track");
     let described = crate::i18n::fmt(crate::i18n::t("{name}: no clips"), &[("name", audio)]);
     track_row(ui, &tokens, audio, &described, None, duration, current);
+    if let Some(layer) = picked {
+        let mods = ui.input(|i| i.modifiers);
+        let mode = if mods.shift {
+            "range"
+        } else if mods.command || mods.ctrl {
+            "toggle"
+        } else {
+            "replace"
+        };
+        // As a Layers row click does: an open text edit commits first (#19595), and a click that leaves a colour or
+        // alpha channel targets the whole layer again (#29031).
+        if app.ui.text_edit.is_some() {
+            // A range is decided by its members, as the Layers panel's `layers` list is, so they are worked out before
+            // `layer.select` moves the selection.
+            let members = match (mode, app.session.active()) {
+                ("range", Some(st)) => range_members(st, layer),
+                _ => vec![layer.0],
+            };
+            crate::type_tool::commit_before_selecting(app, &members, mode == "toggle");
+        }
+        let before = app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default();
+        // A click on one layer takes the mask target as a plain click on its Layers row does.
+        let single = match mode {
+            "replace" => true,
+            "range" => app.session.active().is_some_and(|st| range_members(st, layer) == [layer.0]),
+            _ => false,
+        };
+        let was_active = app.session.active().is_some_and(|st| st.active_layer == Some(layer));
+        let targets = if single { super::layers_events::track_click_actions(app, layer, was_active, mode == "replace") } else { Vec::new() };
+        let revealed = crate::layer_reveal::mark(app);
+        let _ = app.run("layer.select", json!({"layer": layer.0, "mode": mode}));
+        crate::layer_reveal::file(app, revealed);
+        let change = match mode {
+            "toggle" => SelectionChange::Toggle(layer),
+            _ => SelectionChange::Set(app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default()),
+        };
+        if app.session.active().is_some_and(|st| super::layers_events::click_targets_composite_from(st, &before, &change)) {
+            let _ = app.run("channel.target", json!({"channel": "composite"}));
+        }
+        super::layers_events::run_actions(app, ui.ctx(), targets);
+    }
 }
 
-/// One track row: the name, then the lane with the clip (`start`, `len` in frames) and the playhead.
-fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described: &str, clip: Option<(usize, usize)>, duration: usize, current: usize) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), egui::Sense::hover());
+/// The layers a `layer.select` range click on `id` selects, as the engine takes them: from the anchor (else the active
+/// layer, else `id`) to `id` in the Layers panel's order, whose closed groups hide their children, and the whole visual
+/// order when either end is hidden that way.
+fn range_members(st: &photocraft_engine::DocState, id: photocraft_doc::LayerId) -> Vec<u64> {
+    fn order(layers: &[photocraft_doc::Layer], include_collapsed: bool, out: &mut Vec<photocraft_doc::LayerId>) {
+        for layer in layers.iter().rev() {
+            out.push(layer.id);
+            if let photocraft_doc::LayerContent::Group(group) = &layer.content
+                && (group.expanded || include_collapsed)
+            {
+                order(&group.children, include_collapsed, out);
+            }
+        }
+    }
+    let anchor = st.layer_anchor.filter(|a| st.doc.layer(*a).is_some()).or(st.active_layer).unwrap_or(id);
+    let mut rows = Vec::new();
+    order(&st.doc.layers, false, &mut rows);
+    if !rows.contains(&anchor) || !rows.contains(&id) {
+        rows.clear();
+        order(&st.doc.layers, true, &mut rows);
+    }
+    let (a, b) = (rows.iter().position(|x| *x == anchor).unwrap_or(0), rows.iter().position(|x| *x == id).unwrap_or(0));
+    rows.get(a.min(b)..=a.max(b)).map_or_else(|| vec![id.0], |range| range.iter().map(|l| l.0).collect())
+}
+
+/// The colour of a selected track's name: the theme's text or accent text, whichever reads better on the selection
+/// fill over the panel. Classic's fill is navy under black text, and Light's accent text is faint on its grey.
+fn selected_name_color(t: &crate::theme::Tokens) -> egui::Color32 {
+    let fill = craft::theme::Rgba::from(t.card.blend(t.accent_soft));
+    let ratio = |ink: egui::Color32| craft::theme::contrast_ratio(craft::theme::Rgba::from(ink), fill);
+    if ratio(t.accent_text) > ratio(t.text) { t.accent_text } else { t.text }
+}
+
+/// The name and lane share one focus target. A video clip carries its start, length and layer selection.
+fn track_row(
+    ui: &mut egui::Ui,
+    t: &crate::theme::Tokens,
+    name: &str,
+    described: &str,
+    clip: Option<(usize, usize, bool)>,
+    duration: usize,
+    current: usize,
+) -> bool {
+    let sense = if clip.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, described));
+    let selected = clip.is_some_and(|(_, _, selected)| selected);
+    if clip.is_some() {
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
+    }
+    let activated = clip.is_some() && response.clicked();
     if !ui.is_rect_visible(rect) {
-        return;
+        return activated;
     }
     let painter = ui.painter_at(rect);
     let split = (rect.left() + TRACK_NAME_WIDTH).min(rect.right());
     let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom()));
     let lane = egui::Rect::from_min_max(egui::pos2(split, rect.top() + 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0));
-    let galley = painter.layout_no_wrap(name.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.text);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (font, ink) = if selected {
+        painter.rect_filled(name_rect, t.radius_sm, t.accent_soft);
+        (crate::theme::semibold(font.size), selected_name_color(t))
+    } else {
+        (font, t.text)
+    };
+    let galley = painter.layout_no_wrap(name.to_owned(), font, ink);
     painter.with_clip_rect(name_rect.shrink2(egui::vec2(4.0, 0.0))).galley(
         egui::pos2(name_rect.left() + 4.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        t.text,
+        ink,
     );
     painter.rect_filled(lane, t.radius_sm, t.field);
     let frames = duration.max(1) as f32;
     let x_of = |frame: usize| lane.left() + lane.width() * (frame as f32 / frames).min(1.0);
-    if let Some((start, len)) = clip {
+    if let Some((start, len, _)) = clip {
         let clip_rect = egui::Rect::from_min_max(egui::pos2(x_of(start), lane.top() + 2.0), egui::pos2(x_of(start + len), lane.bottom() - 2.0));
         painter.rect_filled(clip_rect, t.radius_sm, t.accent_soft);
-        painter.rect_stroke(clip_rect, t.radius_sm, egui::Stroke::new(1.0, t.accent_border), egui::StrokeKind::Inside);
+        let stroke = if selected { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.accent_border) };
+        painter.rect_stroke(clip_rect, t.radius_sm, stroke, egui::StrokeKind::Inside);
     }
     let x = x_of(current) + lane.width() / frames / 2.0;
     painter.vline(x, lane.y_range(), egui::Stroke::new(1.0, t.accent));
+    if response.has_focus() {
+        painter.rect_stroke(rect, t.radius_sm, egui::Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
+    }
+    activated
 }
 
 #[cfg(test)]

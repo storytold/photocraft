@@ -652,16 +652,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             }
         }
         "file.import.videoFramesToLayers" if params.get("path").and_then(Value::as_str).is_none() => {
-            app.ask_folder(|app, path| {
-                let r = app.run("file.import.videoFramesToLayers", json!({"path": &path}));
-                if let Ok(v) = &r {
-                    // #11113: a truncated GIF or WebP in the folder salvages its early frames;
-                    // the command's warning says the animation arrived shortened.
-                    let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
-                    crate::notices::footage_warnings(app, v, &what);
-                }
-                r.map_err(|e| e.to_string())
-            })
+            // Footage over the frame limit asks before it imports the first frames (#26747).
+            app.ask_folder(|app, path| import_video_frames(app, path, true))
         }
         // The menu opens the form. Parameterized scripts keep the existing picker/direct path.
         "file.import.variableDataSets" if params.is_null() || params.as_object().is_some_and(|params| params.is_empty()) => {
@@ -1457,6 +1449,53 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
         Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, POINT_OVERFLOW_PREF),
         Ok(_) => {}
         Err(error) => crate::dialogs::alerts::report_error(app, error),
+    }
+    true
+}
+
+/// The tag of the Video Frames to Layers frame limit warning (#26747): the footage asked about.
+pub(crate) struct FrameLimitAsk {
+    path: String,
+}
+
+/// Runs Video Frames to Layers on `path` and shows the import's warnings. With `ask`, footage with more frames than
+/// the command imports opens nothing and opens the frame limit warning instead: Continue imports the first frames
+/// as a new document ([`answer_frame_limit`]), Cancel changes nothing (#26747).
+fn import_video_frames(app: &mut PhotocraftApp, path: String, ask: bool) -> Result<Value, String> {
+    let result = app.run("file.import.videoFramesToLayers", json!({"path": &path, "askOverLimit": ask}))?;
+    if result["overLimit"] == true {
+        use craft::behavior::IconId;
+        use craft::ui::dialog::{PromptChoice, StandardPrompt};
+        let limit = result["limit"].as_u64().unwrap_or_default().to_string();
+        let message = crate::i18n::fmt(
+            tl!("This will produce a large document and possibly take a long time. Frames will be limited to {limit}."),
+            &[("limit", limit.as_str())],
+        );
+        let prompt = StandardPrompt::custom(message)
+            .title(tl!("Import Video To Layers").to_owned())
+            .icon(IconId::new("warning"))
+            .button(PromptChoice::Proceed, tl!("Continue").to_owned())
+            .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+            .tag(FrameLimitAsk { path });
+        // Another open question keeps the warning closed, and nothing was imported: the call fails.
+        return crate::dialogs::alerts::open_prompt(app, prompt).map(dialog_reply).map_err(|_| "another question is already open".to_owned());
+    }
+    // #11113: a truncated GIF or WebP in the folder salvages its early frames; the command's warning says the
+    // animation arrived shortened.
+    let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
+    crate::notices::footage_warnings(app, &result, &what);
+    Ok(result)
+}
+
+/// `PROMPTS` row for the Video Frames to Layers frame limit warning (#26747): Continue imports the first frames
+/// as a new document, Cancel changes nothing.
+pub(crate) fn answer_frame_limit(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    let Some(ask) = answer.take_tag::<FrameLimitAsk>() else { return false };
+    if answer.choice == craft::ui::dialog::PromptChoice::Proceed {
+        let history = crate::panels::history::mark(app);
+        let result = import_video_frames(app, ask.path, false);
+        crate::panels::history::file(app, history);
+        crate::dialogs::alerts::report(app, result);
     }
     true
 }

@@ -13,7 +13,7 @@ fn streaks(points: &[[f32; 2]], out: Rect) -> Image {
         src.data[y * 400 + x] = 1.0;
     }
     let blur = BlurPath { points: points.to_vec(), speed: 32.0, taper: 0.0 };
-    Image { rect: out, ch: 1, data: path(&src, out, &ctx, &[blur]) }
+    Image { rect: out, ch: 1, data: path(&src, out, &ctx, &[blur], 0, 4) }
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn a_long_shallow_curve_still_blurs_far_from_it() {
     src.data[48 * 97 + 48] = 1.0;
     let points = [[0.0, 1025.0], [2048.0, 1024.0], [4096.0, 1025.0]].map(|[x, y]| [x / 4096.0, y / 3072.0]);
     let blur = BlurPath { points: points.to_vec(), speed: 32.0, taper: 0.0 };
-    let out = path(&src, Rect::new(2048, 2375, 2049, 2376), &ctx, &[blur]);
+    let out = path(&src, Rect::new(2048, 2375, 2049, 2376), &ctx, &[blur], 0, 4);
     assert!(out[0] < 0.1, "the white pixel stayed sharp: {out:?}");
 }
 
@@ -98,7 +98,7 @@ fn centres<const P: usize>(bounds: Rect, points: &[[f32; 2]], speed: f32, at: [(
     });
     at.map(|(x, y)| {
         let out = Rect::new(x, y, x + 1, y + 1);
-        let read = |src: &Image| path(src, out, &ctx, std::slice::from_ref(&blur))[0];
+        let read = |src: &Image| path(src, out, &ctx, std::slice::from_ref(&blur), 0, 4)[0];
         (read(&across) - x as f32, read(&down) - y as f32)
     })
 }
@@ -137,7 +137,7 @@ fn reach(paths: &[(&[[f32; 2]], f32)], (x, y): (i32, i32)) -> f32 {
         .collect();
     let data = (0..400 * 300).map(|i| ((i % 400) as f32 - x as f32).abs()).collect();
     let src = Image { rect: bounds, ch: 1, data };
-    path(&src, Rect::new(x, y, x + 1, y + 1), &ctx, &blurs)[0]
+    path(&src, Rect::new(x, y, x + 1, y + 1), &ctx, &blurs, 0, 4)[0]
 }
 
 /// A span cut into pieces weighs as the one chord it was: next to a straight path of another speed, a pixel much
@@ -165,7 +165,7 @@ fn a_span_that_acquires_a_tiny_turn_does_not_move_a_streak() {
         let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
         let blur = BlurPath { points: points.iter().map(|[a, b]| [a / 400.0, b / 300.0]).collect(), speed: 100.0, taper: 0.0 };
         let down = Image { rect: bounds, ch: 1, data: (0..400 * 300).map(|i| (i / 400) as f32).collect() };
-        path(&down, Rect::new(200, 115, 201, 116), &ctx, &[blur])[0] - 115.0
+        path(&down, Rect::new(200, 115, 201, 116), &ctx, &[blur], 0, 4)[0] - 115.0
     };
     let (a, b) = (offset(0.0001), offset(0.001));
     assert!(a > 1.0, "the streak bends toward the path: {a}");
