@@ -1306,7 +1306,7 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> String {
                 continue;
             }
             seen.push(path.clone());
-            if saved_at.get(name.as_str()).is_some_and(|written| *written == path) {
+            if saved_at.get(name.as_str()).is_some_and(|written| same_file(written, &path)) {
                 continue;
             }
             if let Err(e) = take_set_file(app, &path) {
@@ -1315,7 +1315,11 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> String {
             }
         }
     }
-    for name in failed {
+    // Unreadable sets come back first: each holds a slot reserved for it (`at_set_cap`), and a
+    // readable set restored before it could take that slot and leave it without one, losing the
+    // only preferences copy of a set whose corrupt file cannot restore it.
+    let (reserved, others): (Vec<&str>, Vec<&str>) = failed.into_iter().partition(|name| menus.unreadable_deletes.contains(*name));
+    for name in reserved.into_iter().chain(others) {
         // A replacement that landed stays saved: only the cleanup of its old file failed, which
         // the delete line says.
         if saved_at.contains_key(name) {
