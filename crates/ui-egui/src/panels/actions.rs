@@ -254,7 +254,13 @@ pub(crate) fn set_and_action_rows(app: &PhotocraftApp, recorded: Option<&Value>)
         })
         .collect();
     let set_row = Param::new("set", tl!("Set"), ParamKind::choice(set_options, Some(open_set)));
-    let set_row = if kept_set.is_some() { set_row.disabled_options([BATCH_KEPT_CHOICE]) } else { set_row };
+    let set_row = if kept_set.is_some() {
+        set_row.disabled_options([BATCH_KEPT_CHOICE]).not_remembered()
+    } else if kept_action.is_some() {
+        set_row.not_remembered()
+    } else {
+        set_row
+    };
     let listing = Arc::new(listing);
     let label = Label::from(tl!("Action"));
     Some(vec![

@@ -1160,8 +1160,9 @@ fn batch_folder_row(app: &PhotocraftApp) -> Param {
     let host = Arc::clone(app.framework.host());
     Param::custom("input", Label::Empty, move |ui, fields, _cx| {
         settle_folder_pick(ui, &host, fields);
-        let folder = fields.text("source") == Some("folder");
-        if !folder {
+        let source = fields.text("source");
+        let folder = source == Some("folder");
+        if !folder && source != Some(BATCH_KEPT_CHOICE) {
             for key in BATCH_SOURCE_KEYS {
                 fields.remove(key);
                 fields.remove(&batch_kept_key(key));
@@ -1383,16 +1384,16 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
             fields.set(batch_kept_key("source"), FieldValue::Json(kept_source.clone()));
         }
     }
-    rows.extend([
-        // The reference application's three sources, in its order: Import greyed while the app has no
-        // import plug-in, Opened Files only while a document is open (#13668). Changing the source
-        // takes the Source options with it where it is written, before OK can read them; the folder
-        // row's own sweep catches the same keys on the way to the screen.
-        choice("source", tl!("Source"), source_options, source_open)
-            .disabled_options(source_disabled_opts)
-            .resets(BATCH_SOURCE_KEYS)
-            .resets(BATCH_SOURCE_KEYS.iter().map(|key| batch_kept_key(key))),
-    ]);
+    // The reference application's three sources, in its order: Import greyed while the app has no
+    // import plug-in, Opened Files only while a document is open (#13668). Changing the source
+    // takes the Source options with it where it is written, before OK can read them; the folder
+    // row's own sweep catches the same keys on the way to the screen.
+    let source_row = choice("source", tl!("Source"), source_options, source_open)
+        .disabled_options(source_disabled_opts)
+        .resets(BATCH_SOURCE_KEYS)
+        .resets(BATCH_SOURCE_KEYS.iter().map(|key| batch_kept_key(key)));
+    let source_row = if source_open == BATCH_KEPT_CHOICE { source_row.not_remembered() } else { source_row };
+    rows.push(source_row);
     // Choose… and the folder it answered, then the four Source check boxes: one row each, so the form
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
     rows.extend(batch_source_rows(app));
@@ -1431,7 +1432,11 @@ pub(crate) fn batch_set_params(map: &mut serde_json::Map<String, Value>) {
         map.remove("set");
     }
     // Defense-in-depth: the internal kept-choice sentinel must never escape into command params.
-    map.retain(|_, value| value.as_str() != Some(BATCH_KEPT_CHOICE));
+    for key in ["source", "set"] {
+        if map.get(key).and_then(Value::as_str) == Some(BATCH_KEPT_CHOICE) {
+            map.remove(key);
+        }
+    }
 }
 
 /// Resolve the Batch form against its final set, action, and source at submission time. The
@@ -1691,10 +1696,10 @@ fn batch_other_kept_summary(fields: &DialogFields) -> Option<String> {
                 Value::String(text) if !text.is_empty() => text.clone(),
                 other => other.to_string(),
             };
-            Some(format!("{name}: {shown}"))
+            Some(crate::i18n::fmt(tl!("{name}: {value}"), &[("name", name), ("value", &shown)]))
         })
         .collect();
-    if parts.is_empty() { None } else { Some(parts.join(", ")) }
+    if parts.is_empty() { None } else { Some(parts.join(tl!(", "))) }
 }
 
 /// `carried` are recorded keys with no row of their own: this row holds them, untouched, beside its own.

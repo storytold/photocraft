@@ -884,3 +884,73 @@ fn recorded_editor_reset_preserves_kept_source_and_set_and_source_switch_drops_k
     assert_eq!(params(&h_with_doc, id)["source"], json!("open"));
     assert!(params(&h_with_doc, id).get("input").is_none(), "switching Source to Opened Files must drop kept input list");
 }
+
+#[test]
+fn remembered_interactive_source_and_set_do_not_replace_kept_recorded_entries() {
+    let (_temp, input, output) = source(false);
+    let mut app = batch_app(crate::Services::default());
+    let mut grouped = Action::new("Grouped Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    grouped.set = Some("Loaded".into());
+    app.session.actions_mut().list.push(grouped).unwrap();
+    let mut h = harness_for_app(app);
+    h.state_mut().background_jobs = false;
+
+    // Run an interactive Batch OK first so form memory records `source: "folder"` and `set: "Loaded"`.
+    let id = open(&mut h);
+    for (key, value) in [("set", json!("Loaded")), ("source", json!("folder")), ("input", json!(input)), ("output", json!(output))] {
+        set(&mut h, id, key, value);
+    }
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+
+    // Close the document so Opened Files is disabled, then open a recorded step with kept source, set, and action.
+    h.state_mut().run("file.close", json!({"save": "discard"})).unwrap();
+    let stored = json!({"source": "open", "set": 42, "action": 99, "output": output, "format": "png"});
+    let id = recorded_editor(&mut h, &stored);
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Opened Files (Recorded)")),
+        "remembered Source must not replace the kept '(Recorded)' entry"
+    );
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("42 (Recorded)")),
+        "remembered Set must not replace the kept '(Recorded)' entry"
+    );
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("99 (Recorded)")),
+        "remembered Set must not hide the kept action '(Recorded)' entry"
+    );
+    let sent = params(&h, id);
+    assert_eq!(sent["source"], json!("open"));
+    assert_eq!(sent["set"], json!(42));
+    assert_eq!(sent["action"], json!(99));
+}
+
+#[test]
+fn recorded_editor_preserves_kept_input_under_kept_source_until_source_changes_and_keeps_matching_naming() {
+    let (_temp, _input, output) = source(false);
+    let mut h = harness(None);
+
+    // `import` is disabled, so Source opens on BATCH_KEPT_CHOICE; the recorded `input` list must survive draw
+    // until the user explicitly switches Source away.
+    let stored = json!({
+        "source": "import",
+        "input": ["a.png"],
+        "output": output,
+        "action": "Invert",
+        "format": "png",
+        "naming": super::BATCH_KEPT_CHOICE,
+    });
+    let id = recorded_editor(&mut h, &stored);
+    let sent = params(&h, id);
+    assert_eq!(sent["source"], json!("import"));
+    assert_eq!(sent["input"], json!(["a.png"]), "kept input must survive while Source stays on its kept entry");
+    assert_eq!(sent["naming"], json!(super::BATCH_KEPT_CHOICE), "free-text File Naming matching the sentinel must not be stripped");
+
+    // Switching Source to another choice drops the kept input.
+    set(&mut h, id, "source", json!("open"));
+    let after_switch = params(&h, id);
+    assert_eq!(after_switch["source"], json!("open"));
+    assert!(after_switch.get("input").is_none(), "switching Source must drop the kept input");
+}
