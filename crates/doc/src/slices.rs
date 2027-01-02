@@ -191,7 +191,6 @@ pub fn auto_slices(canvas: Rect, taken: &[Rect]) -> Vec<Rect> {
 /// rectangles around `slices`, trying the interior user/layer column layout before falling back to
 /// the general grid partition.
 fn layout_slices(canvas: Rect, slices: &[Slice], want_owned: bool) -> (Vec<Vec<Rect>>, Vec<Rect>) {
-    let slices = &slices[..slices.len().min(MAX_RESOLVED_SLICES)];
     if let Some(free) = user_auto_slices(canvas, slices) {
         let owned = if want_owned { slices.iter().map(|s| vec![s.rect]).collect() } else { Vec::new() };
         return (owned, free);
@@ -202,8 +201,7 @@ fn layout_slices(canvas: Rect, slices: &[Slice], want_owned: bool) -> (Vec<Vec<R
 
 /// Auto-slice rectangles that tile `canvas` around `slices`, using the same layout as
 /// [`resolve_named`]: disjoint interior user and layer-based slices keep their side columns
-/// extending below them, and other layouts fall back to the general grid partition. Slices past
-/// [`MAX_RESOLVED_SLICES`] are ignored, matching [`resolve_named`].
+/// extending below them, and other layouts fall back to the general grid partition.
 pub fn auto_slices_for(canvas: Rect, slices: &[Slice]) -> Vec<Rect> {
     layout_slices(canvas, slices, false).1
 }
@@ -401,7 +399,8 @@ pub fn resolve(doc: &Document) -> Vec<ResolvedSlice> {
 /// [`resolve`] with the generated names built on `base` instead of the document name, as Save for
 /// Web names them after the file name chosen in its save dialog. Named slices keep their names.
 pub fn resolve_named(doc: &Document, base: &str) -> Vec<ResolvedSlice> {
-    let (owned, free) = layout_slices(doc.bounds(), &doc.slices.list, true);
+    let slices = &doc.slices.list[..doc.slices.list.len().min(MAX_RESOLVED_SLICES)];
+    let (owned, free) = layout_slices(doc.bounds(), slices, true);
     let mut all = Vec::new();
     all.extend(owned.into_iter().enumerate().flat_map(|(i, pieces)| pieces.into_iter().map(move |p| (Some(i), p))));
     all.extend(free.into_iter().map(|r| (None, r)));

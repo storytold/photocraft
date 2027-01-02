@@ -131,16 +131,13 @@ pub fn export_resource(doc: &Document, layer_ids: &HashMap<LayerId, u32>) -> (Op
     let group_name = if doc.slices.group_name.is_empty() { slices::base_name(doc) } else { doc.slices.group_name.clone() };
     let res = SlicesResource { version: 6, bounds: [0, 0, doc.size.height as i32, doc.size.width as i32], group_name, slices: records };
     let matte = doc.slices.list.iter().any(|s| s.matte);
-    let mut warnings: Vec<String> = Vec::new();
-    if omitted_auto_slices {
-        warnings.push("auto slices omitted because the slice id space is exhausted".into());
-    }
-    if matte {
-        warnings.push("slices with the background Matte saved without a background".into());
-    }
-    if let Some(overflow) = doc.slices.list.len().checked_sub(slices::MAX_RESOLVED_SLICES).filter(|n| *n > 0) {
-        warnings.push(format!("auto slices ignored {overflow} stored slices past the first {}", slices::MAX_RESOLVED_SLICES));
-    }
+    let warnings: Vec<&str> = [
+        (omitted_auto_slices, "auto slices omitted because the slice id space is exhausted"),
+        (matte, "slices with the background Matte saved without a background"),
+    ]
+    .into_iter()
+    .filter_map(|(on, text)| on.then_some(text))
+    .collect();
     (Some(Some(res.to_bytes())), (!warnings.is_empty()).then(|| warnings.join("; ")))
 }
 
@@ -239,5 +236,21 @@ mod tests {
         let edge_exported = auto_rects_from_psd(&d, &HashMap::new());
         assert_eq!(edge_exported, resolved_auto_rects(&d));
         assert_eq!(edge_exported, vec![Rect::new(0, 0, 67, 12), Rect::new(26, 12, 67, 23), Rect::new(0, 23, 67, 49)]);
+    }
+
+    #[test]
+    fn exported_auto_slices_do_not_overlap_stored_slices_past_resolve_cap() {
+        let count = slices::MAX_RESOLVED_SLICES + 1;
+        let mut d = Document::new("many.psd", Size::new((count as u32) + 4, 10), ColorMode::Rgb, SampleType::U8);
+        // 10,001 disjoint interior 1x4 slices side-by-side: none may be overlapped by an auto slice.
+        d.slices.list = (0..count).map(|i| Slice { id: i as u32 + 1, rect: Rect::new(i as i32 + 1, 2, i as i32 + 2, 6), ..Default::default() }).collect();
+        let last = d.slices.list[count - 1].rect;
+        let (resource, warning) = export_resource(&d, &HashMap::new());
+        assert!(warning.is_none());
+        let decoded = SlicesResource::from_bytes(&resource.flatten().expect("writes resource")).expect("valid resource");
+        for auto in decoded.slices.iter().filter(|s| s.origin == 0) {
+            let r = Rect::new(auto.rect[0], auto.rect[1], auto.rect[2], auto.rect[3]);
+            assert!(r.intersect(&last).is_empty(), "auto slice {r:?} overlaps stored slice past cap {last:?}");
+        }
     }
 }
