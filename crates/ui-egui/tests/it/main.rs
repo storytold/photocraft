@@ -41,6 +41,7 @@ mod save_memory_gate;
 mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
+mod variables_cancel_apply;
 mod variables_data_sets;
 mod variables_data_sets_preview;
 mod workspace_presets;

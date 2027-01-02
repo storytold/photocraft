@@ -257,9 +257,12 @@ pub(crate) fn discard_stale_owner(app: &mut PhotocraftApp) {
 /// A preview from another owner must not supply pixels to the next build, even for an empty replacement value.
 pub(crate) fn begin_preview(app: &mut PhotocraftApp, dialog: DialogId) -> Option<PreviewOwner> {
     let owner = crate::automation_preview::render_preview_owner(app, dialog);
-    if app.data_set_preview.shown.as_ref().is_some_and(|p| {
-        owner.is_none() || owner != p.owner || !app.session.active().is_some_and(|st| st.doc.id == p.doc && st.revision == p.revision)
-    }) {
+    if app
+        .data_set_preview
+        .shown
+        .as_ref()
+        .is_some_and(|p| owner.is_none() || owner != p.owner || !app.session.active().is_some_and(|st| st.doc.id == p.doc && st.revision == p.revision))
+    {
         revert(app);
     }
     owner
@@ -383,6 +386,8 @@ pub(crate) fn end_edited(app: &mut PhotocraftApp) {
 fn shown(st: &mut photocraft_engine::DocState, was_clean: bool) {
     let keep_clean = was_clean && st.at_saved_revision();
     st.revision += 1;
+    // A swap of the document for its preview, or back, leaves the document as it is.
+    st.quiet_revision += 1;
     if keep_clean {
         st.saved_revision = st.revision;
     }
