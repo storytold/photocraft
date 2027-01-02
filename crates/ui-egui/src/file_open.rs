@@ -749,8 +749,19 @@ impl PhotocraftApp {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn drain_pending_opens(&mut self) {}
 
-    /// Show "Couldn't place <name>: <error>" as an error (status bar + notice).
+    /// Show "Couldn't place <name>: <error>" as an error (status bar + notice). A file of a type PhotoCraft does not
+    /// recognize gets the alert a failed open shows instead, without the path and internal text in `err` (#30965).
     pub fn place_failed(&mut self, name: &str, err: &str) {
+        // The reason may follow the file's path.
+        if std::iter::once(err).chain(err.match_indices(": ").map(|(i, _)| &err[i + 2..])).any(unrecognized_open_reason) {
+            let msg = self.open_failure_message(name, "codec: unrecognized image format");
+            log::warn!("{msg}");
+            self.ui.status = msg.clone();
+            self.ui.status_error = true;
+            // Each file keeps its own alert when several can't be read.
+            self.show_open_failure_alerts(vec![msg]);
+            return;
+        }
         self.failed(crate::i18n::fmt(tl!("Couldn't place {name}: {error}"), &[("name", name), ("error", err)]));
     }
 

@@ -298,7 +298,7 @@ fn web_drops_onto_the_canvas_are_placed_from_their_bytes() {
     // The undecodable one is reported, not placed.
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), layers + 1);
-    assert!(app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")), "{:?}", app.ui.notices);
+    assert!(open_error_messages(&app).iter().any(|t| t.contains("bad.png")), "{:?}", app.ui.notices);
     assert!(app.drop_places.is_empty());
 }
 
@@ -731,7 +731,8 @@ fn files_dropped_onto_the_canvas_are_placed_in_free_transform_one_by_one() {
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
     // Next frame: the undecodable file is reported, the next one placed and transformed.
     app.place_next_dropped(&ctx);
-    assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
+    assert_eq!(open_error_messages(&app).len(), 1);
+    assert!(!app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")), "the alert alone");
     assert_eq!(layer_count(&app), layers + 2);
     let st = app.session.active().unwrap();
     let top = st.doc.layer(st.active_layer.unwrap()).unwrap();
@@ -905,7 +906,7 @@ fn stepped_places_from_a_path_fail_and_cancel_like_background_ones() {
     assert!(!app.ui.status_error);
     // The queue went on to the damaged file, which fails by name.
     assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("bad.png"));
-    tick_until(&mut app, &ctx, |app| app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")));
+    tick_until(&mut app, &ctx, |app| open_error_messages(app).iter().any(|t| t.contains("bad.png")));
     assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("last.png"));
     tick_until(&mut app, &ctx, |app| app.jobs.place.is_none());
     assert_eq!(layer_count(&app), layers + 1);
@@ -945,13 +946,14 @@ fn a_background_place_that_fails_reports_it_and_the_queue_continues() {
     app.open_dropped(&ctx, vec![dropped("bad.png", Ok(b"bad".to_vec())), dropped("good.png", Ok(png_bytes(2, 2)))], DropTo::Canvas { at: None });
     app.place_next_dropped(&ctx);
     assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("bad.png"));
-    tick_until(&mut app, &ctx, |app| app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")));
+    tick_until(&mut app, &ctx, |app| open_error_messages(app).iter().any(|t| t.contains("bad.png")));
     assert_eq!(layer_count(&app), layers, "nothing was placed");
     assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("good.png"), "the next file started at once");
     tick_until(&mut app, &ctx, |app| app.jobs.place.is_none());
     assert_eq!(layer_count(&app), layers + 1);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
+    assert_eq!(open_error_messages(&app).len(), 1);
+    assert!(!app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")), "the alert alone");
 }
 
 /// #23908: opening more files than the background job limit queues the rest instead of failing
@@ -1050,7 +1052,7 @@ fn skip_transform_when_placing_places_inline_drops_without_free_transform() {
     app.place_next_dropped(&ctx);
     assert!(app.ui.transform.is_none() && app.drop_places.is_empty());
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2));
-    assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")).count(), 1);
+    assert_eq!(open_error_messages(&app).iter().filter(|t| t.contains("bad.png")).count(), 1);
 }
 
 /// #8492: Skip Transform when Placing only concerns the interactive place. `file.placeEmbedded`
@@ -2109,7 +2111,8 @@ fn a_dropped_file_that_is_not_an_image_reports_why() {
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), layers);
     assert!(app.ui.status_error);
-    assert!(error_titles(&app).iter().any(|t| t.starts_with("Couldn't place notes.txt: ")), "{:?}", app.ui.notices);
+    let alerts = open_error_messages(&app);
+    assert!(alerts.iter().any(|t| t.starts_with("Could not open \"notes.txt\" because")), "{alerts:?}");
     assert!(app.ui.transform.is_none(), "a failed place starts no Free Transform");
     let _ = std::fs::remove_dir_all(&dir);
 }
