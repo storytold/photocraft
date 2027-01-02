@@ -644,8 +644,9 @@ mod tests {
 
     /// #6745: a recorded Camera Raw Filter step (`Adobe Camera Raw Filter`, the layout of 62 real
     /// recordings) imports as `filter.cameraRaw` with its sliders, colour mixer, grading wheels,
-    /// vignette style and point curves, and plays. One that uses the Calibration panel (or noise
-    /// settings the command lacks) stays a Photoshop step rather than replaying a different look.
+    /// vignette style and point curves, and plays. Steps with Calibration settings also import as
+    /// `filter.cameraRaw`. A step with settings the command lacks, such as active noise settings,
+    /// stays an unsupported recorded step.
     #[test]
     fn camera_raw_filter_steps_import_as_filter_camera_raw() {
         let int = |v: i32| D::Integer(v);
@@ -758,10 +759,16 @@ mod tests {
                 "vignetteAmount": -20, "vignetteStyle": "colorPriority", "pointCurve": [[0, 0], [64, 50], [255, 255]]
             })
         );
-        for (k, ActionStep { command: id, .. }) in steps.iter().enumerate().skip(1) {
+        // Calibration is now supported by `filter.cameraRaw` and the shared setting table (#28761).
+        let ActionStep { command: cal_id, params: cal_p } = &steps[1];
+        assert_eq!(cal_id, "filter.cameraRaw");
+        let mut cal_p = cal_p.clone();
+        assert!(cal_p.as_object_mut().unwrap().remove("__atnDescriptor").is_some(), "{cal_p}");
+        assert_eq!(cal_p, json!({"exposure": 0.2, "calibrationHue": [8, 0, 0]}));
+        for (k, ActionStep { command: id, .. }) in steps.iter().enumerate().skip(2) {
             assert_eq!(id, PHOTOSHOP_STEP, "step {k}");
         }
-        assert_eq!(imp.unsupported.iter().map(|u| u.step).collect::<Vec<_>>(), (1..=18).collect::<Vec<_>>());
+        assert_eq!(imp.unsupported.iter().map(|u| u.step).collect::<Vec<_>>(), (2..=18).collect::<Vec<_>>());
         // The imported step plays.
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();

@@ -354,6 +354,9 @@ pub(crate) struct LiveStroke {
     pub(super) damage: Vec<DRect>,
     /// Drag points rendered so far.
     fed: usize,
+    /// The commit sends `[x, y, pressure]` points, which read as supplied pressure, so the preview's
+    /// points say so too: a History Brush stroke without times (`retouch_ui::sends_timed_points`).
+    supplied_pressure: bool,
     /// The Smoothing the stroke is drawn with: the session brush's when it began. Smoothing changed during the drag
     /// (⌥+digit) leaves it alone, and its pixels are still the ones the commit takes.
     smoothing: photocraft_paint::Smoothing,
@@ -615,6 +618,7 @@ fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64
     let pressed = d.points.get(..if d.line { 2 } else { 1 }).unwrap_or(&d.points);
     // Drag points the engine stroke already holds; `feed_live_stroke` hands it the rest.
     let mut fed = pressed.len();
+    let mut supplied_pressure = false;
     let stroke = if d.tool == Tool::MixerBrush {
         fed = 1;
         let points = app.stylus.stroke_points(&d.points);
@@ -665,8 +669,10 @@ fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64
         } else {
             crate::retouch_ui::clone_params(app)?
         };
-        p["points"] = json!(pressed);
         p["target"] = paint_target(app);
+        let timed = crate::retouch_ui::sends_timed_points(app, &p, cmd);
+        supplied_pressure = d.tool == Tool::HistoryBrush && !timed;
+        p["points"] = if timed { json!(app.stylus.stroke_points(pressed)) } else { json!(pressed) };
         unsmoothed_line(&mut p, d.line);
         let live = photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p);
         EngineStroke::Retouch(Box::new(previewed(&mut app.ui, live)?))
@@ -693,6 +699,7 @@ fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64
         key: (1 << 44) | (n << 20),
         damage,
         fed,
+        supplied_pressure,
         preview_failed: false,
         smoothing: app.session.tools.brush.smoothing.clone(),
     })
@@ -723,7 +730,7 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
             let p = stroke.points.get(i)?;
             Some(match mouse {
                 Some(mouse) => crate::eraser_ui::background_eraser_sample(&app.stylus, i, p, mouse),
-                None => app.stylus.stroke_point(i, p),
+                None => live_sample(&app.stylus, i, p, l.supplied_pressure),
             })
         })
         .collect();
@@ -733,6 +740,14 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
     let steps = l.paint.catch_up(wait);
     take_steps(app, stroke.tool, steps);
     app.perf.stage.stroke_ms += crate::gpu_canvas::now_ms() - started;
+}
+
+/// Drag sample `i` at `p` as the live stroke gets it; `supplied_pressure` as
+/// [`LiveStroke::supplied_pressure`].
+fn live_sample(stylus: &crate::stylus::Stylus, i: usize, p: &[f64; 3], supplied_pressure: bool) -> photocraft_engine::paint::StrokePoint {
+    let mut sp = stylus.stroke_point(i, p);
+    sp.pressure_present |= supplied_pressure;
+    sp
 }
 
 /// How long a frame waits for the live stroke to paint the points it was just given. A light
@@ -802,7 +817,7 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
     if !dab && !matches!(d.tool, Tool::CloneStamp | Tool::HistoryBrush) {
         return;
     }
-    let Some(LiveStroke { paint, fed, .. }) = app.live_stroke.take() else { return };
+    let Some(LiveStroke { paint, fed, supplied_pressure, .. }) = app.live_stroke.take() else { return };
     let (steps, Some(stroke)) = paint.finish() else { return };
     if steps.iter().any(Result::is_err) {
         return;
@@ -812,7 +827,7 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
     match stroke {
         EngineStroke::Retouch(live) if !dab => {
             // `feed_live_stroke`'s own points: the time and the pressure-presence marker as well.
-            let rest: Vec<_> = rest.iter().enumerate().map(|(i, point)| app.stylus.stroke_point(fed + i, point)).collect();
+            let rest: Vec<_> = rest.iter().enumerate().map(|(i, point)| live_sample(&app.stylus, fed + i, point, supplied_pressure)).collect();
             offer_retouch(app, live, &rest);
         }
         EngineStroke::Dab(live) if dab => {
@@ -965,6 +980,9 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if matches!(tool, Tool::Pencil | Tool::Eraser) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
+    if tool == Tool::Brush && on_layer_added_since_stroke(app) {
+        return None;
+    }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
@@ -981,6 +999,18 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
         Tool::HistoryBrush if in_effect.history_brush != left.history_brush => in_effect.history_brush,
         _ => Some(point),
     }
+}
+
+/// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). A layer that a
+/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object or type layer that was
+/// active at that press, as the line preview before the press judged it. Layer from Background and Background from
+/// Layer can put a layer under another id, so such a layer is judged by the id it was first made under.
+fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(active) = st.active_layer else { return false };
+    let judged = app.brush_added_layer.filter(|(added, _)| *added == active).map_or(active, |(_, painted_for)| painted_for);
+    let judged = st.first_id(judged).unwrap_or(judged);
+    app.layers_since_stroke.is_some_and(|mark| judged > mark)
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -1095,6 +1125,7 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     let (x, y) = snap_aliased_tip(app, d.tool, d.history_params.as_ref(), end.x, end.y);
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
+        app.layers_since_stroke = Some(photocraft_doc::LayerId::fresh());
         app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
         app.stylus.stroke_end_tap_pressure = d.tap_end_pressure;
     }
@@ -1386,6 +1417,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
         app.last_stroke_end = None;
     }
 }
+
+#[cfg(test)]
+#[path = "brush_shift_click_new_layer_tests.rs"]
+mod brush_shift_click_new_layer_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]

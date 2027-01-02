@@ -304,6 +304,21 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     None
 }
 
+/// Whether the active document has a file and no change to it, so that File › Revert has nothing to do (#29981). A
+/// recorded or scripted Revert still runs then.
+pub(crate) fn revert_changes_nothing(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.path.is_some() && !st.is_dirty() && crate::transform_tool::unsaved_transform(app) != Some(st.doc.id)
+}
+
+/// The reason for a Revert greyed only for want of a change while the document's file is gone: it names the file, as the
+/// refusal of an enabled Revert does (#30124). It reads the disk, so never call it while something draws.
+pub(crate) fn missing_file_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    let held = || crate::crop_ui::blocks(app, id) || crate::retouch_ui::wait::blocks(app, id);
+    let greyed = id == "file.revert" && !held() && app.session.is_enabled(id) && revert_changes_nothing(app);
+    greyed.then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten()
+}
+
 /// Undo, Redo and the like while a Free Transform box, a pending crop or a dropped patch's box is open: the open one
 /// answers for `id`, else `None`.
 fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -379,7 +394,10 @@ pub(crate) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
 /// Layers panel's row menu and the Delete key on a targeted mask ask this too, so Layer › Layer Mask greyed as a whole
 /// does not hold them (#30512).
 pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
-    !crate::transform_tool::greys_layer_menu(app, id) && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id) && is_enabled_after_transform(app, id)
+    !crate::enable_rules::pin_warp_blocks_edit(app, id)
+        && !crate::transform_tool::greys_layer_menu(app, id)
+        && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id)
+        && is_enabled_after_transform(app, id)
 }
 
 /// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
@@ -497,6 +515,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
             app.session.active().is_some() && app.services.export.is_some()
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
+        "file.revert" => app.session.is_enabled(id) && !revert_changes_nothing(app),
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.

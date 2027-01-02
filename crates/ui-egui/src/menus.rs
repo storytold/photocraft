@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 mod bar;
+#[cfg(test)]
+mod create_layer_warning_tests;
 pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
@@ -30,6 +32,8 @@ pub mod parity;
 mod plugin_manage_tests;
 pub mod plugin_ui;
 #[cfg(test)]
+mod revert_unchanged_file_tests;
+#[cfg(test)]
 mod show_all_effects_tests;
 mod state;
 #[cfg(test)]
@@ -45,8 +49,8 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{
-    dialog_reply, draft_before_save, drop_unchanged_frame_size, frame_convert_row, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias,
-    paste_clipboard_text_into_type_edit, seed_frame_size,
+    dialog_reply, draft_before_save, drop_unchanged_frame_size, frame_convert_row, held_by_mode, invoke_typed, invoke_unguarded, keep_frame_opened_size,
+    panel_alias, paste_clipboard_text_into_type_edit, seed_frame_size,
 };
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
@@ -54,7 +58,10 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, nothing_to_save, own_file_moved_on};
+pub(crate) use state::{
+    can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, missing_file_refusal, nothing_to_save, own_file_moved_on,
+    revert_changes_nothing,
+};
 pub use state::{fade_label, is_enabled, last_filter_label};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
@@ -228,6 +235,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod file_menu_package_block_tests;
+
+#[cfg(test)]
 mod dynamic_text_menu_tests;
 
 #[cfg(test)]
@@ -245,6 +255,11 @@ mod equalize_label_tests;
 #[cfg(test)]
 mod language_options_text_entries_tests;
 
+#[cfg(test)]
+mod rasterize_all_layers_enabled_tests;
+
+#[cfg(test)]
+mod rasterize_menu_missing_rows_tests;
 #[cfg(test)]
 mod rasterize_menu_rows_tests;
 
@@ -284,6 +299,9 @@ mod view_show_mesh_edit_pins_tests;
 
 #[cfg(test)]
 mod type_point_overflow_prompt_tests;
+
+#[cfg(test)]
+mod video_frames_limit_prompt_tests;
 
 #[cfg(test)]
 mod type_work_path_ends_edit_tests;
@@ -569,3 +587,6 @@ mod file_menu_close_save_block_tests;
 
 #[cfg(test)]
 mod new_video_layer_panel_tests;
+
+#[cfg(test)]
+pub(crate) mod restore_all_frames_confirm_tests;

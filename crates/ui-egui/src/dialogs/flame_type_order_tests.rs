@@ -12,14 +12,8 @@ use crate::PhotocraftApp;
 const CMD: &str = "filter.render.flame";
 
 /// The reference order, as command values.
-const ORDER: [&str; 6] = [
-    "oneFlameAlongPath",
-    "multipleFlamesAlongPath",
-    "multipleFlamesOneDirection",
-    "multipleFlamesPathDirections",
-    "multipleFlamesVariousLength",
-    "candleLight",
-];
+const ORDER: [&str; 6] =
+    ["oneFlameAlongPath", "multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousAngle", "candleLight"];
 
 fn new_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -69,7 +63,12 @@ fn pixel_hash(app: &PhotocraftApp) -> u64 {
 /// Every value keeps drawing its own type: the primitives and the pixels of each, measured before
 /// the reorder, stay the same after it. The pixel hashes were measured again after the flame
 /// strength change (strand coverage build-up), which alters the pixels of every type. Candle Light
-/// was measured again after it became one tapering candle along each subpath (#30297).
+/// was measured again after it became one tapering candle along each subpath (#30297). Along Path
+/// and Path Directions were measured again after #30290 swapped their directions: Path Directions
+/// now rises from the path as Along Path did, and Along Path follows the path, which on this small
+/// canvas is one flame over the whole default path, the same pixels as One Flame Along Path.
+/// Various Angle was renamed from Various Length and measured again after #30294 made it lean its
+/// flames at different angles with uniform length instead of scaling their height.
 #[test]
 fn every_value_still_draws_its_own_type() {
     let mut got = Vec::new();
@@ -84,10 +83,10 @@ fn every_value_still_draws_its_own_type() {
 
 const WANT: [(&str, u64, u64); 6] = [
     ("oneFlameAlongPath", 246, 4057486162109434106),
-    ("multipleFlamesAlongPath", 246, 12477667100909580927),
+    ("multipleFlamesAlongPath", 246, 4057486162109434106),
     ("multipleFlamesOneDirection", 246, 17597321982407985855),
-    ("multipleFlamesPathDirections", 246, 11493619419470263149),
-    ("multipleFlamesVariousLength", 246, 9669151396126221426),
+    ("multipleFlamesPathDirections", 246, 12477667100909580927),
+    ("multipleFlamesVariousAngle", 246, 6401354368370152704),
     ("candleLight", 20, 9081063195701634116),
 ];
 
@@ -106,4 +105,20 @@ fn a_remembered_type_stays_selected_by_name() {
         let again = open(&mut app);
         assert_eq!(flame_type(&app, again), json!(t), "{t} is selected again");
     }
+}
+
+/// A step recorded before #30294 names the fifth type `multipleFlamesVariousLength`: its editor and its smart-filter
+/// edit open on Various Angle, not on the row's first option.
+#[test]
+fn a_step_with_the_old_fifth_type_name_opens_on_various_angle() {
+    let old = json!({"flameType": "multipleFlamesVariousLength"});
+    let mut app = new_app();
+    let id = crate::panels::actions::open_recorded_editor(&mut app, CMD, &old).unwrap();
+    passes(&mut app, 2);
+    assert_eq!(flame_type(&app, id), json!("multipleFlamesVariousAngle"), "step editor");
+
+    let mut app = new_app();
+    let id = crate::dialogs::filter_dialog::open_smart_edit(&mut app, CMD, old.as_object().unwrap(), Value::Null).unwrap();
+    passes(&mut app, 2);
+    assert_eq!(flame_type(&app, id), json!("multipleFlamesVariousAngle"), "smart filter edit");
 }

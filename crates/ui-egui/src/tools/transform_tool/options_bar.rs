@@ -1,7 +1,6 @@
-use craft::behavior::geometry::TransformMode;
 use craft::behavior::kurbo::Point;
 use craft::behavior::{IconId, RulerUnits, Ticks};
-use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformPhase, TransformRequest};
+use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark};
@@ -59,7 +58,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(linked) = session_link {
         settings.aspect_linked = linked;
     }
-    let styles = style_entries();
+    let styles = style_entries(warps_path_type(app));
     let split = app.transform_preview.as_ref().and_then(|pv| pv.split);
     let mut warp_out = WarpFieldsOutput::default();
     // Held outside the bar's block: the warp slot borrows them for as long as the bar lives.
@@ -91,8 +90,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
         }
         if smart_object_bar {
-            // A smart object has no skew fields and no Interpolation menu in Free Transform, Skew, Distort and Perspective;
-            // a greyed Anti-alias box follows the angle instead (#17883, #25394). The handles still skew it.
+            // A smart object has no skew fields and no Interpolation menu in any mode of the box (the preference decides);
+            // a greyed Anti-alias box follows the angle instead (#17883, #25394, #28338). The handles still skew it.
             let mut groups = TransformGroups::ALL;
             groups.skew = false;
             groups.interpolation = false;
@@ -137,7 +136,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(alert) = guide_alert.as_ref() {
         crate::option_cells::range_alert(app, ui, alert);
     }
-    for edit in out.edits {
+    for mut edit in out.edits {
+        if let Some(current) = app.ui.transform.as_ref().filter(|t| t.content_aware.is_some())
+            && !crate::cas_transform::keep_valid_size(current, &mut edit)
+        {
+            continue;
+        }
         if let TransformEdit::ReferencePoint(show) = edit {
             if app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": show})).is_err() {
                 continue;
@@ -394,7 +398,7 @@ fn size_unit_entries() -> Vec<Entry<UnitKind>> {
 // PLAN: the `RulerText` construction below repeats `panels/layer_props_ui.rs` `ruler_text` (private there); panels-w36 owns the file and should expose one helper for both callers.
 /// The rulers' text for X and Y: the Units & Rulers unit at the document's resolution, with
 /// Percent measured against the document's width and height.
-fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+pub(super) fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
     t.layers.is_empty()
         && !t.selection
         && t.target.is_none()
@@ -407,17 +411,10 @@ fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform)
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
 }
 
-/// Whether the bar is a lone smart object's, without the Interpolation menu: Free Transform, Skew, Distort and Perspective.
-/// Scale and Rotate show the menu there too.
-fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+/// Whether the bar is a lone smart object's, without the Interpolation menu: every mode of the box, the Warp phase
+/// included.
+pub(super) fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
     transforms_smart_object(app, t)
-        && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective)
-}
-
-/// Whether a lone smart object's bar has no Interpolation menu: its bar in Free Transform, Skew, Distort and Perspective,
-/// and the Warp phase in any mode, whose bar holds the Warp fields only.
-pub(super) fn hides_interpolation_menu(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
-    shows_smart_object_bar(app, t) || (transforms_smart_object(app, t) && t.session.phase() == TransformPhase::Warp)
 }
 
 /// Where X and Y count from: the active artboard's corner for a path's box (#28379), else the canvas corner. A layer
@@ -440,6 +437,13 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     (text(dw), text(dh))
 }
 
+/// Whether the open box moves type on a path.
+fn warps_path_type(app: &PhotocraftApp) -> bool {
+    let layer = app.ui.transform.as_ref().map(|t| photocraft_doc::LayerId(t.layer));
+    let layer = app.session.active().zip(layer).and_then(|(st, id)| st.doc.layer(id));
+    layer.is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Path { .. })))
+}
+
 /// The most decimals X and Y show: two in pixels, so a reference point on half a pixel reads as it is (#25396, #28332);
 /// the other ruler units keep their own.
 fn position_decimals(kind: UnitKind) -> usize {
@@ -448,10 +452,10 @@ fn position_decimals(kind: UnitKind) -> usize {
 
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
 /// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
-/// [`warp_values`]). Over type, Cylinder is not offered and Custom is listed greyed (#3004: Warp
-/// Text has neither Custom nor Cylinder; #12499: the reference lists Custom greyed and no None),
-/// and a cylinder has no splits or grid (its handles are its own).
-pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
+/// [`warp_values`]). Over type, Custom is listed greyed (#12499) and Cylinder is offered as
+/// everywhere (#28577), greyed for type on a path
+/// (`path_type`), which no cylinder bends. A cylinder has no splits or grid (its handles are its own).
+pub(super) fn style_entries(path_type: bool) -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
     // The icons and groups of the reference's menu, shared with Warp Text (#29007).
     let entry = |s: WarpStyle| entry(s).icon(warp_text_styles::style_icon(s)).starts_group(warp_text_styles::starts_transform_group(s));
@@ -461,7 +465,7 @@ pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
             WarpStyle::Custom => entry(s).greyed_over_type(true),
             _ => entry(s),
         })
-        .chain(std::iter::once(entry(WarpStyle::Cylinder).over_type(false).splits(false)))
+        .chain(std::iter::once(entry(WarpStyle::Cylinder).greyed_over_type(path_type).splits(false)))
         .collect()
 }
 
@@ -485,7 +489,7 @@ fn cylinder_default(b: [f64; 4]) -> Option<Warp> {
 
 /// Applies one edit of the warp group to the session's warp. Each edit reads the warp as the
 /// edits before it left it.
-fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
+pub(super) fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
     let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone()) else { return };
     let b = w.bounds;
     let preset = w.style.is_preset();

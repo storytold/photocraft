@@ -431,12 +431,13 @@ pub enum FlameType {
     /// One flame whose spine is the path (path start = flame base).
     #[default]
     OneFlameAlongPath,
-    /// Flames at `interval` along the path, rising from its left side.
+    /// Flames at `interval` along the path, following its bends.
     MultipleFlamesAlongPath,
-    /// Flames at `interval` along the path, pointing along the path's direction.
+    /// Flames at `interval` along the path, rising from its left side, turned by `angle`.
     MultipleFlamesPathDirections,
-    /// Like `multipleFlamesAlongPath` with strongly varying lengths.
-    MultipleFlamesVariousLength,
+    /// Flames at `interval` along the path, leaning by different angles, turned by `angle`.
+    #[serde(alias = "multipleFlamesVariousLength")]
+    MultipleFlamesVariousAngle,
     /// One smooth, tapering candle flame along each subpath.
     CandleLight,
     /// Flames at `interval` along the path, all pointing at `angle`.
@@ -475,7 +476,7 @@ pub struct FlameSpec {
     pub randomize_length: bool,
     /// Flame width in px (1–1000).
     pub width: f32,
-    /// Direction for `multipleFlamesOneDirection` (degrees, 0 = up, clockwise).
+    /// Clockwise turn in degrees (0 = up for one-direction, 0 = path-relative for path-directed and various-angle).
     pub angle: f32,
     /// Spacing between flames along the path in px (1–1000).
     pub interval: f32,
@@ -653,6 +654,46 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
     }
 }
 
+/// The most vertices a section that wraps round a loop may hold.
+const MAX_SECTION_VERTICES: usize = 4096;
+
+/// The section of `spine` from arc length `s` for a length `l`, keeping the vertices in between.
+/// An open path stops at its end. A `closed` loop wraps past its end back to its start
+/// (by the arc length's remainder after dividing by the loop's length) for at most 64 laps, so
+/// a section keeps its full length. Once the section holds [`MAX_SECTION_VERTICES`] vertices,
+/// the later laps add no more and it ends at the last vertex kept.
+fn path_section(spine: &Spine, s: f32, l: f32, closed: bool) -> Spine {
+    let total = spine.len();
+    let (x, y) = spine.at(s).0;
+    let end = s + l;
+    let mut pts = vec![(x, y)];
+    let mut lap = 0usize;
+    loop {
+        let base = lap as f32 * total;
+        let lap_from = if lap == 0 { s } else { 0.0 };
+        let lap_end = (end - base).min(total);
+        let first = spine.cum.partition_point(|&d| d <= lap_from);
+        let last = spine.cum.partition_point(|&d| d < lap_end);
+        // After the first lap, keep to the vertex budget and stop at the last vertex kept
+        // rather than drawing across the ones left out.
+        let room = if lap == 0 { usize::MAX } else { MAX_SECTION_VERTICES.saturating_sub(pts.len()) };
+        let inner = last.saturating_sub(first);
+        if inner + 1 > room {
+            pts.extend_from_slice(&spine.pts[first..first + room.min(inner)]);
+            break;
+        }
+        if first < last {
+            pts.extend_from_slice(&spine.pts[first..last]);
+        }
+        pts.push(spine.at(lap_end).0);
+        lap += 1;
+        if !closed || end - base <= total || lap >= 64 || pts.len() >= MAX_SECTION_VERTICES {
+            break;
+        }
+    }
+    Spine::new(pts)
+}
+
 /// Builds flame primitives. `paths` are flattened polylines in document pixels.
 pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
     let mut out = Vec::new();
@@ -660,8 +701,6 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
     let length = spec.length.clamp(1.0, 1000.0);
     let width = spec.width.clamp(1.0, 1000.0);
     let interval = spec.interval.clamp(1.0, 1000.0);
-    let pick_len =
-        |rng: &mut Rng, var: f32| if spec.randomize_length || var > 0.0 { length * rng.range(1.0 - var.max(0.4), 1.0 + var.max(0.4) * 0.5) } else { length };
     for path in paths.iter().filter(|p| !p.is_empty()) {
         let spine = Spine::new(path.clone());
         let total = spine.len();
@@ -745,6 +784,9 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                     let (a, b) = (path[0], path[path.len() - 1]);
                     (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0
                 };
+                // A path drawn as a loop repeats its first point exactly, so wrapping needs an
+                // exact match; the 1 px tolerance above only decides how the starts are spaced.
+                let wraps = path.len() > 2 && path[0] == path[path.len() - 1];
                 let count = if spec.adjust_interval_for_loops && closed {
                     let c = (total / interval).round();
                     if c.is_finite() && c > 1.0 { (c as usize).min(2048) } else { 1 }
@@ -758,19 +800,43 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                         break;
                     }
                     let s = k as f32 * step;
+                    // Without interval adjustment a loop gets a start at its end, the same
+                    // place as its first; a wrapping Along Path flame there would repeat it.
+                    if wraps && spec.flame_type == FlameType::MultipleFlamesAlongPath && k > 0 && total - s < 0.5 * step.min(1.0) {
+                        continue;
+                    }
                     let ((x, y), (dx, dy)) = spine.at(s);
-                    let dir = match spec.flame_type {
-                        FlameType::MultipleFlamesPathDirections => (dx, dy),
-                        FlameType::MultipleFlamesOneDirection => {
-                            let a = spec.angle.to_radians();
-                            (a.sin(), -a.cos())
-                        }
-                        // Left of the path direction (up for a left-to-right path).
-                        _ => (dy, -dx),
+                    let l = if spec.randomize_length { length * rng.range(0.6, 1.2) } else { length };
+                    let fl = if spec.flame_type == FlameType::MultipleFlamesAlongPath && total >= 1.0 {
+                        // Keep the vertices between the base and tip so the flame follows
+                        // a bend instead of continuing along the initial tangent.
+                        // A closed loop has no visible end, so the flame carries on past the
+                        // start and keeps its full length; an open path stops at its end.
+                        path_section(&spine, s, l, wraps)
+                    } else {
+                        let dir = match spec.flame_type {
+                            FlameType::MultipleFlamesOneDirection => {
+                                let a = spec.angle.to_radians();
+                                (a.sin(), -a.cos())
+                            }
+                            _ => {
+                                // Left of the path direction (up for a left-to-right path). Path
+                                // Directions and Various Angle turn it clockwise by `angle` and
+                                // Various Angle adds a per-flame lean; the Along Path fallback for a
+                                // path shorter than 1 px keeps the plain direction.
+                                let lean = if spec.flame_type == FlameType::MultipleFlamesVariousAngle { rng.range(-35.0, 35.0) } else { 0.0 };
+                                let turns = matches!(spec.flame_type, FlameType::MultipleFlamesPathDirections | FlameType::MultipleFlamesVariousAngle);
+                                let a = if turns { (spec.angle + lean).to_radians() } else { 0.0 };
+                                if a == 0.0 {
+                                    (dy, -dx)
+                                } else {
+                                    let (s, c) = a.sin_cos();
+                                    (dy * c + dx * s, dy * s - dx * c)
+                                }
+                            }
+                        };
+                        Spine::new(vec![(x, y), (x + dir.0 * l, y + dir.1 * l)])
                     };
-                    let var = if spec.flame_type == FlameType::MultipleFlamesVariousLength { 0.7 } else { 0.0 };
-                    let l = pick_len(&mut rng, var);
-                    let fl = Spine::new(vec![(x, y), (x + dir.0 * l, y + dir.1 * l)]);
                     draw_flame(&mut out, &fl, width, spec, &mut rng);
                 }
             }
@@ -872,7 +938,7 @@ const DARK_GREEN: [f32; 3] = [0.12, 0.36, 0.14];
 
 /// The base tree types (index = `baseTreeType` − 1).
 const TREES: [TreeKind; 34] = [
-    tk("Oak", Habit::Branching, 5, 3, 38.0, 0.72, 0.35, 0.05, 0.35, 0.035, Leaf::Round, GREEN, BROWN, None),
+    tk("Oak", Habit::Branching, 5, 3, 28.0, 0.74, 0.16, 0.05, 0.25, 0.035, Leaf::Round, GREEN, BROWN, None),
     tk("Maple", Habit::Branching, 5, 3, 34.0, 0.74, 0.32, 0.0, 0.25, 0.03, Leaf::Heart, [0.3, 0.55, 0.15], BROWN, None),
     tk("Pine", Habit::Conifer, 3, 2, 70.0, 0.5, 0.15, 0.25, 0.1, 0.025, Leaf::Needle, DARK_GREEN, BROWN, None),
     tk("Palm", Habit::Palm, 1, 9, 0.0, 0.0, 0.85, 0.0, 0.15, 0.022, Leaf::Frond, [0.25, 0.5, 0.18], [0.55, 0.45, 0.32], None),
@@ -937,11 +1003,14 @@ pub struct TreeSpec {
     pub branches_color: [f32; 4],
     /// Flat shading (no light variation).
     pub flat_shading: bool,
+    /// Camera tilt, 0–24 (0 = straight from the side).
+    pub tilt: f32,
     pub seed: u32,
     /// Where the tree stands, the middle of its lower edge, as a fraction of the area.
     pub x: f32,
     pub y: f32,
-    /// Size as a fraction of the area's shorter side. At 0.8 the whole tree takes 0.89 of it.
+    /// Size as a fraction of the area's shorter side. At 0.8 the whole tree takes 0.89 of it. An Oak is measured with its
+    /// full crown at every `leaves_amount`, so with fewer leaves it takes less.
     pub size: f32,
 }
 
@@ -959,6 +1028,7 @@ impl Default for TreeSpec {
             custom_branch_color: false,
             branches_color: [0.36, 0.25, 0.16, 1.0],
             flat_shading: false,
+            tilt: 0.0,
             seed: 0,
             x: 0.5,
             y: 0.95,
@@ -973,11 +1043,15 @@ struct TreeCtx<'a> {
     rng: Rng,
     branches: Vec<Prim>,
     leaves: Vec<(f32, Prim)>,
+    /// Leaves of the Oak's full crown that `leaves_amount` leaves out: not drawn, but the tree is fitted with them.
+    spare: Vec<Prim>,
     bark: [f32; 3],
     leaf: [f32; 3],
     light: (f32, f32),
     centre: (f32, f32),
     leaf_px: f32,
+    /// The y of the foot of the trunk, before the tree is scaled and stood.
+    foot: f32,
 }
 
 fn shade(c: [f32; 3], k: f32) -> [f32; 4] {
@@ -1033,6 +1107,24 @@ impl TreeCtx<'_> {
         }
     }
 
+    /// The Oak has its own dense crown; every other type keeps leaves at the ends of its limbs only.
+    fn is_oak(&self) -> bool {
+        self.kind.name == "Oak"
+    }
+
+    /// One leaf of the Oak's full crown, drawn only if `shown`.
+    fn crown_leaf(&mut self, p: (f32, f32), dir: f32, shown: bool) {
+        // A leaf that would hang below the foot of the trunk is mirrored upwards: no random draw, so it keeps its place at
+        // every amount. The margin is the reach of a round leaf, so the whole leaf stays above the foot.
+        let ceil = self.foot - self.leaf_px * 1.2;
+        let p = if p.1 > ceil { (p.0, 2.0 * ceil - p.1) } else { p };
+        let from = self.leaves.len();
+        self.add_leaf(p, dir);
+        if !shown {
+            self.spare.extend(self.leaves.drain(from..).map(|(_, p)| p));
+        }
+    }
+
     /// A curved branch from `p` heading `ang` (radians, 0 = right, y down).
     /// Returns its end point and end heading.
     fn limb(&mut self, p: (f32, f32), ang: f32, len: f32, r0: f32, r1: f32, depth01: f32) -> ((f32, f32), f32) {
@@ -1040,6 +1132,9 @@ impl TreeCtx<'_> {
         let (mut q, mut a) = (p, ang);
         let droop = self.kind.droop * depth01;
         let col0 = shade(self.bark, 0.9 + 0.2 * depth01);
+        let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
+        // The Oak's segment leaves have their own stream: it never moves a branch.
+        let mut picks = Rng(self.rng.0 ^ ((depth01.to_bits() as u64) << 16) ^ 0x4C45_4146);
         for k in 0..segs {
             let t0 = k as f32 / segs as f32;
             let t1 = (k + 1) as f32 / segs as f32;
@@ -1052,7 +1147,18 @@ impl TreeCtx<'_> {
             let nq = (q.0 + a.cos() * step, q.1 + a.sin() * step);
             let (ra, rb) = (r0 + (r1 - r0) * t0, r0 + (r1 - r0) * t1);
             self.branches.push(Prim::capsule(q, nq, ra, rb, col0, col0));
-            if depth01 > 0.99 && self.kind.leaf != Leaf::None && k > 0 && self.rng.f() < self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0 * 0.9 {
+            if self.is_oak() {
+                if depth01 > 0.0 && k > 0 {
+                    // Both draws happen for every segment, so a leaf keeps its place and look at every amount.
+                    let (roll, look) = (picks.f(), picks.next_u64());
+                    let prob = if depth01 > 0.99 { 0.10 } else { 0.06 };
+                    if roll < prob {
+                        let branch_rng = std::mem::replace(&mut self.rng.0, look);
+                        self.crown_leaf(nq, a, roll < amount * prob);
+                        self.rng.0 = branch_rng;
+                    }
+                }
+            } else if depth01 > 0.99 && self.kind.leaf != Leaf::None && k > 0 && self.rng.f() < amount * 0.9 {
                 self.add_leaf(nq, a);
             }
             q = nq;
@@ -1065,16 +1171,35 @@ impl TreeCtx<'_> {
         let depth01 = level as f32 / levels.max(1) as f32;
         let r_end = r * 0.62;
         let (end, a) = self.limb(p, ang, len, r, r_end, depth01);
-        if level >= levels {
-            let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
-            if self.kind.leaf != Leaf::None {
-                let n = (amount * 9.0).round() as usize;
-                for _ in 0..n {
-                    let d = len * 0.5 * self.rng.f();
-                    let th = self.rng.f() * std::f32::consts::TAU;
-                    self.add_leaf((end.0 + th.cos() * d, end.1 + th.sin() * d), a);
-                }
+        let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
+        if self.is_oak() {
+            // Leaves around the tip of a last branch, or scattered along an inner one.
+            let branch_rng = self.rng.0;
+            self.rng.0 ^= (level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4252_414E;
+            let inner = levels.saturating_sub(level) as f32;
+            let full = if level >= levels { 8.0 } else { 6.0 + inner * 16.0 };
+            let shown = (amount * full).round() as usize;
+            for i in 0..full as usize {
+                let (mid, reach) = if level >= levels {
+                    (end, 0.50)
+                } else {
+                    let t = 0.20 + 0.80 * self.rng.f();
+                    ((p.0 + (end.0 - p.0) * t, p.1 + (end.1 - p.1) * t), 0.45 + 0.08 * inner.min(3.0))
+                };
+                let d = len * reach * self.rng.f().sqrt();
+                let th = self.rng.f() * std::f32::consts::TAU;
+                self.crown_leaf((mid.0 + th.cos() * d, mid.1 + th.sin() * d), a, i < shown);
             }
+            self.rng.0 = branch_rng;
+        } else if level >= levels && self.kind.leaf != Leaf::None {
+            let n = (amount * 9.0).round() as usize;
+            for _ in 0..n {
+                let d = len * 0.5 * self.rng.f();
+                let th = self.rng.f() * std::f32::consts::TAU;
+                self.add_leaf((end.0 + th.cos() * d, end.1 + th.sin() * d), a);
+            }
+        }
+        if level >= levels {
             return;
         }
         let spread = self.kind.spread.to_radians();
@@ -1090,12 +1215,64 @@ impl TreeCtx<'_> {
 }
 
 /// Scales `tree` so that its larger side is `side` px and stands it on `foot`: the crowns of some types are wider than the
-/// tree is high, and some hang below the foot of the trunk.
-fn stand(tree: &mut [Prim], foot: (f32, f32), side: f32) {
-    let Some(b) = tree.iter().map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return };
+/// tree is high, and some hang below the foot of the trunk. Uses `spare` for the bounds and returns where `foot` landed.
+fn stand(tree: &mut [Prim], spare: &[Prim], foot: (f32, f32), side: f32) -> (f32, f32) {
+    let Some(b) = tree.iter().chain(spare).map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else {
+        return foot;
+    };
     let k = side / (b.2 - b.0).max(b.3 - b.1);
     if k.is_finite() {
-        tree.iter_mut().for_each(|p| p.place(k, ((b.0 + b.2) / 2.0, b.3), foot));
+        let from = ((b.0 + b.2) / 2.0, b.3);
+        tree.iter_mut().for_each(|p| p.place(k, from, foot));
+        (foot.0 + (foot.0 - from.0) * k, foot.1 + (foot.1 - from.1) * k)
+    } else {
+        foot
+    }
+}
+
+/// Projects the stood tree from an elevated camera tilted by `tilt` (0–24) around `anchor`,
+/// keeping the foot of the trunk in place while foreshortening height and gently flaring higher
+/// branches closer to the camera.
+fn tilt_view(tree: &mut [Prim], anchor: (f32, f32), ref_height: f32, tilt: f32) {
+    if tilt <= 0.0 || !ref_height.is_finite() || ref_height <= 1e-3 {
+        return;
+    }
+    let (sin_t, cos_t) = (tilt * 2.0).to_radians().sin_cos();
+    let dist = ref_height * 8.0;
+    let proj = |p: (f32, f32)| -> ((f32, f32), f32) {
+        let dx = p.0 - anchor.0;
+        let dy = p.1 - anchor.1;
+        // Above anchor dy < 0, so higher parts sit closer to an elevated camera (scale > 1).
+        let s = 1.0 / (1.0 + (dy / dist) * sin_t).clamp(0.4, 2.5);
+        ((anchor.0 + dx * s, anchor.1 + dy * cos_t * s), s)
+    };
+    for prim in tree.iter_mut() {
+        match &mut prim.shape {
+            Shape::Capsule { a, b, ra, rb } => {
+                let (pa, sa) = proj(*a);
+                let (pb, sb) = proj(*b);
+                *a = pa;
+                *b = pb;
+                *ra *= sa;
+                *rb *= sb;
+            }
+            Shape::Ellipse { c, rx, ry, angle } => {
+                let (pc, sc) = proj(*c);
+                *c = pc;
+                let (sx, sy) = (sc, sc * cos_t);
+                let (sn, cs) = angle.sin_cos();
+                let (a, b) = (sx * *rx * cs, -sx * *ry * sn);
+                let (e, f) = (sy * *rx * sn, sy * *ry * cs);
+                let s00 = a * a + b * b;
+                let s11 = e * e + f * f;
+                let s01 = a * e + b * f;
+                let avg = 0.5 * (s00 + s11);
+                let rad = (0.5 * (s00 - s11)).hypot(s01);
+                *rx = (avg + rad).max(0.0).sqrt();
+                *ry = (avg - rad).max(0.0).sqrt();
+                *angle = 0.5 * (2.0 * s01).atan2(s00 - s11);
+            }
+        }
     }
 }
 
@@ -1122,11 +1299,13 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
         rng: Rng::new(spec.seed, 0x7EE + spec.base_tree_type as u64),
         branches: Vec::new(),
         leaves: Vec::new(),
+        spare: Vec::new(),
         bark,
         leaf,
         light: (la.cos(), la.sin()),
         centre: (base.0, base.1 - h * 0.65),
         leaf_px: (h * 0.012 * spec.leaves_size.clamp(0.0, 200.0) / 100.0).max(0.6),
+        foot: base.1,
     };
     let up = -std::f32::consts::FRAC_PI_2;
     let r0 = (h * kind.thick * thick).max(0.8);
@@ -1247,7 +1426,11 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = t.branches;
     out.extend(t.leaves.into_iter().map(|(_, p)| p));
-    stand(&mut out, base, h / 0.9);
+    let anchor = stand(&mut out, &t.spare, base, h / 0.9);
+    let tilt = if spec.tilt.is_finite() { spec.tilt.clamp(0.0, 24.0) } else { 0.0 };
+    if tilt > 0.0 {
+        tilt_view(&mut out, anchor, h / 0.9, tilt);
+    }
     out
 }
 
@@ -1281,15 +1464,15 @@ pub const FRAME_STYLES: [&str; 16] = [
 pub struct FrameSpec {
     /// 1-based design (see [`FRAME_STYLES`]).
     pub frame: u32,
-    /// Distance of the frame from the canvas edge, % of the shorter side (0–30).
+    /// Distance of the frame from the canvas edge (1–100).
     pub margin: f32,
     /// Ornament size 1–100.
     pub size: f32,
-    /// Ornament spacing / density 1–100 (higher = denser).
+    /// Ornament spacing / density 1–200 (higher = denser).
     pub arrangement: f32,
-    /// Number of parallel lines for line designs (1–5).
+    /// Number of parallel lines for line designs (1–30).
     pub lines: u32,
-    /// Line / vine thickness 1–100.
+    /// Line / vine thickness 1–200.
     pub thickness: f32,
     /// 0–100 %: fade the ornaments towards the inside.
     pub fade: f32,
@@ -1303,11 +1486,11 @@ impl Default for FrameSpec {
     fn default() -> Self {
         FrameSpec {
             frame: 1,
-            margin: 4.0,
-            size: 50.0,
-            arrangement: 50.0,
-            lines: 1,
-            thickness: 30.0,
+            margin: 14.0,
+            size: 20.0,
+            arrangement: 1.0,
+            lines: 15,
+            thickness: 5.0,
             fade: 0.0,
             vine_color: [64.0 / 255.0, 84.0 / 255.0, 35.0 / 255.0, 1.0],
             flower_color: [0.0, 88.0 / 255.0, 220.0 / 255.0, 1.0],
@@ -1376,6 +1559,8 @@ struct FrameLayout {
     count: usize,
     step: f32,
     lines: usize,
+    /// Distance between parallel lines; shrunk so the whole stack stays inside the frame area.
+    pitch: f32,
     vine: [f32; 4],
     fl: [f32; 4],
     lf: [f32; 4],
@@ -1392,10 +1577,12 @@ fn wave_off(s: f32, amp: f32, wl: f32) -> f32 {
 impl FrameLayout {
     fn new(spec: &FrameSpec, canvas: Rect) -> Self {
         let short = (canvas.width().min(canvas.height()) as f32).max(8.0);
-        let margin = short * spec.margin.clamp(0.0, 30.0) / 100.0;
+        let margin = short * (0.04 + 0.0022 * spec.margin.clamp(1.0, 100.0));
         let unit = short * (0.008 + spec.size.clamp(1.0, 100.0) / 100.0 * 0.05);
-        let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 100.0)).max(0.6);
-        let spacing = unit * (4.0 - 3.2 * spec.arrangement.clamp(1.0, 100.0) / 100.0);
+        let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 200.0)).max(0.6);
+        // 1–100 keeps its original spacing; 101–200 continues towards denser ornaments.
+        let arrangement = spec.arrangement.clamp(1.0, 200.0);
+        let spacing = if arrangement <= 100.0 { unit * (4.0 - 3.2 * arrangement / 100.0) } else { unit * (0.8 - 0.4 * (arrangement - 100.0) / 100.0) };
         let inset = margin + unit;
         let b = Border {
             x0: canvas.x0 as f32 + inset,
@@ -1403,6 +1590,21 @@ impl FrameLayout {
             w: (canvas.width() as f32 - 2.0 * inset).max(1.0),
             h: (canvas.height() as f32 - 2.0 * inset).max(1.0),
         };
+        let style = FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize];
+        let lines = spec.lines.clamp(1, 30) as usize;
+        // Half the room for the line stack around the border. Each side keeps the stroke's own
+        // half-width and the wave or zigzag displacement clear. Outward it stops short of the canvas
+        // edge by a part of the margin, so a larger margin still moves the outer line away from the
+        // edge. Inward it stops short of the centre, where opposite sides must not meet; a double
+        // line also keeps its inner rule (offset by 0.6 units, drawn 0.6 as thick) open.
+        let stroke = if style == "rope" { thick.max(unit * 0.45) } else { thick };
+        let sway = if matches!(style, "waves" | "zigzag") { unit * 0.4 } else { 0.0 };
+        let half = b.w.min(b.h) / 2.0;
+        let inward_stroke = if style == "doubleLine" { thick.max(unit * 0.6 + thick * 0.6) } else { stroke + sway };
+        let inward = half - inward_stroke - unit * 0.2;
+        let outward = inset - stroke - sway - margin * 0.2;
+        let reach = outward.min(inward).max(0.0);
+        let pitch = if lines > 1 { (thick * 4.0).min(reach / ((lines - 1) as f32 / 2.0)) } else { thick * 4.0 };
         let total = b.len();
         let count = (total / spacing).round().max(4.0) as usize;
         Self {
@@ -1413,11 +1615,12 @@ impl FrameLayout {
             total,
             count,
             step: total / count as f32,
-            lines: spec.lines.clamp(1, 5) as usize,
+            lines,
+            pitch,
             vine: spec.vine_color,
             fl: spec.flower_color,
             lf: spec.leaf_color,
-            style: FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize],
+            style,
         }
     }
 
@@ -1531,7 +1734,7 @@ impl FrameLayout {
     fn rule_styles(&self, out: &mut Vec<Prim>) {
         let (b, unit, thick, step, vine) = (&self.b, self.unit, self.thick, self.step, self.vine);
         for li in 0..self.lines {
-            let off = (li as f32 - (self.lines - 1) as f32 / 2.0) * thick * 4.0;
+            let off = (li as f32 - (self.lines - 1) as f32 / 2.0) * self.pitch;
             let n = (self.total / 2.0).ceil().max(8.0) as usize;
             let mut prev: Option<(f32, f32)> = None;
             for k in 0..=n {
@@ -1580,6 +1783,10 @@ impl FrameLayout {
     fn inner_rule(&self, out: &mut Vec<Prim>, off: f32) {
         let (b, unit) = (&self.b, self.unit);
         let inner = Border { x0: b.x0 + unit * 0.6 + off, y0: b.y0 + unit * 0.6 + off, w: b.w - 2.0 * (unit * 0.6 + off), h: b.h - 2.0 * (unit * 0.6 + off) };
+        // A line whose inner rectangle has collapsed has no inner rule.
+        if inner.w <= 0.0 || inner.h <= 0.0 {
+            return;
+        }
         for e in 0..4 {
             let (p, _, _) = inner.at([0.0, inner.w, inner.w + inner.h, 2.0 * inner.w + inner.h][e]);
             let (q, _, _) = inner.at([inner.w, inner.w + inner.h, 2.0 * inner.w + inner.h, inner.len() - 0.001][e]);
@@ -1718,6 +1925,65 @@ mod tests {
     }
 
     #[test]
+    fn a_flame_section_wraps_past_the_start_of_a_closed_loop_only() {
+        let square = Spine::new(vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), (100.0, 50.0)]);
+        let closed = path_section(&square, 540.0, 150.0, true);
+        assert!((closed.len() - 150.0).abs() < 0.01, "{}", closed.len());
+        let tip = closed.pts[closed.pts.len() - 1];
+        assert!((tip.0 - 190.0).abs() < 0.01 && (tip.1 - 50.0).abs() < 0.01, "{tip:?}");
+        let open = path_section(&square, 540.0, 150.0, false);
+        assert!((open.len() - 60.0).abs() < 0.01, "{}", open.len());
+        // A section longer than a lap still ends after the length asked for.
+        let long = path_section(&square, 540.0, 700.0, true);
+        assert!((long.len() - 700.0).abs() < 0.1, "{}", long.len());
+    }
+
+    #[test]
+    fn a_wrapping_flame_section_keeps_to_the_vertex_budget() {
+        let n = 3000;
+        let mut ring: Vec<(f32, f32)> = (0..n)
+            .map(|k| {
+                let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                (200.0 + 50.0 * a.cos(), 200.0 + 50.0 * a.sin())
+            })
+            .collect();
+        ring.push(ring[0]);
+        let section = path_section(&Spine::new(ring), 0.0, 700.0, true);
+        assert!(section.pts.len() <= MAX_SECTION_VERTICES, "{}", section.pts.len());
+        assert!(section.pts.len() > n, "{}", section.pts.len());
+    }
+
+    #[test]
+    fn a_loop_without_interval_adjustment_has_no_repeat_flame_at_its_end() {
+        let square = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), (100.0, 50.0)];
+        let spec = |interval| FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval, adjust_interval_for_loops: false, ..Default::default() };
+        // A start at 600 (the loop's end) is the first start again, so it draws nothing more.
+        assert_eq!(flame(&spec(600.0), std::slice::from_ref(&square)), flame(&spec(1000.0), std::slice::from_ref(&square)));
+        // A start before the end is kept: 650 round, a start at 600.
+        let long = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 250.0), (100.0, 250.0), (100.0, 50.0)];
+        assert_ne!(flame(&spec(600.0), std::slice::from_ref(&long)), flame(&spec(1000.0), std::slice::from_ref(&long)));
+    }
+
+    #[test]
+    fn an_open_path_with_ends_under_a_pixel_apart_does_not_wrap() {
+        // The flame based at 540 reaches 60 px on before the end of the path, then 90 px more
+        // if it wraps: along the top edge, past x = 150, where the first flame is not drawn.
+        let spec =
+            FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval: 540.0, width: 10.0, adjust_interval_for_loops: false, ..Default::default() };
+        let reach = |last: (f32, f32)| {
+            let path = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), last];
+            let first = flame(&FlameSpec { interval: 1000.0, ..spec.clone() }, std::slice::from_ref(&path));
+            let both = flame(&spec, std::slice::from_ref(&path));
+            assert!(both.len() > first.len());
+            let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+            composite(&mut surface, &both[first.len()..], Rect::new(0, 0, 400, 300), None);
+            surface.content_bounds()
+        };
+        assert!(reach((100.0, 50.0)).x1 > 150, "closed");
+        assert!(reach((100.0, 49.6)).x1 < 150, "open");
+    }
+
+    #[test]
     fn renderers_are_deterministic_and_seeded() {
         let canvas = Rect::new(0, 0, 400, 300);
         let a = tree(&TreeSpec::default(), canvas);
@@ -1734,7 +2000,7 @@ mod tests {
             FlameType::OneFlameAlongPath,
             FlameType::MultipleFlamesAlongPath,
             FlameType::MultipleFlamesPathDirections,
-            FlameType::MultipleFlamesVariousLength,
+            FlameType::MultipleFlamesVariousAngle,
             FlameType::CandleLight,
             FlameType::MultipleFlamesOneDirection,
         ] {

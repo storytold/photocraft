@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use craft::behavior::PressPhase;
 use craft::behavior::dock::Arrangement;
 use craft::ui::canvas::{PanePress, SplitAt, SplitViews, ToolHost};
-use craft::ui::contract::{Bind, ShowContainer as _};
+use craft::ui::contract::{Bind, MemoProps, ShowContainer as _};
 use craft::ui::docking::Arranged;
+use craft::ui::runtime::env::{EnvValue, with_values};
 use craft::ui::shell::CanvasPanel;
 use craft::ui::style::StyleCx;
 use egui::Rect;
@@ -21,12 +22,17 @@ use super::{PhotocraftApp, canvas_view};
 use super::{sampling, tools};
 use crate::state::ViewKey;
 
+/// The room the status bar leaves on its row for the scroll bars of the one canvas above it
+/// (`status_bar::document_area_status`); `None` where a canvas keeps its bars to itself. The canvas's memo keys on it.
+#[derive(Clone, Copy, Default, PartialEq, EnvValue, MemoProps)]
+pub(super) struct ScrollRow(pub Option<Rect>);
+
 /// The canvas panel with the tab strip and the document, or the Home screen; then drops layers dragged onto another
 /// document (`layer_transfer`). The tabs and documents are a memoized view keyed by `region_versions::canvas`, and the
 /// dock's column around the area replays with that version too: the app work every pass needs ([`each_pass`]) runs
 /// outside both, before the window's body.
 pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    crate::panels::status_bar::document_area_status(app, ui);
+    let shared = crate::panels::status_bar::document_area_status(app, ui);
     crate::transform_tool::poll_preview(app, ui.ctx());
     // Files the OS drops on the main window outside the tab strip: the Home screen has no other target (#16588).
     let dropped = super::window_drop::take(ui, ui.max_rect());
@@ -45,7 +51,16 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.task_bar_shown = None;
             start_screen(app, ui);
         } else {
-            crate::panels::region_versions::show_canvas(app, ui, documents);
+            with_values(
+                ui,
+                |values| {
+                    values.set(ScrollRow(shared.as_ref().map(|row| row.scroll)));
+                },
+                |ui| crate::panels::region_versions::show_canvas(app, ui, documents),
+            );
+            if let Some(row) = shared {
+                row.paint_status(ui);
+            }
         }
         // The Shift+Alt+right-click HUD Color Picker (#6098), while its gesture is held.
         crate::color_hud::show(app, ui);
@@ -74,6 +89,8 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
+    // A Move drag's finished snapshot render, taken once for every view of the document (before any is prepared).
+    crate::move_ui::collect_snapshot(app, ctx);
     publish_shown(app);
     crate::transform_tool::poll_preview(app, ctx);
     crate::cas_transform::tick(app, ctx);
@@ -537,6 +554,10 @@ mod status_bar_split_panes_tests;
 #[cfg(test)]
 #[path = "arrange_new_window_tab_tests.rs"]
 mod arrange_new_window_tab_tests;
+
+#[cfg(test)]
+#[path = "flip_active_view_tests.rs"]
+mod flip_active_view_tests;
 
 #[cfg(test)]
 #[path = "close_command_one_view_tests.rs"]
