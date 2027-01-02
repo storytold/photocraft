@@ -17,7 +17,9 @@ fn listed<'a>(r: &'a Value, id: &str) -> &'a Value {
 fn shell_commands_and_tools_are_bindable_without_the_ui() {
     let mut s = Session::new();
     let r = ks(&mut s, json!({"list": true}));
-    assert_eq!(listed(&r, "view.zoomIn")["alternates"], json!(["Cmd++"]), "the shell's View › Zoom In");
+    let zoom = listed(&r, "view.zoomIn");
+    assert_eq!(zoom["shortcut"], "Cmd++");
+    assert_eq!(zoom["alternates"], json!(["Cmd+="]), "the shell's View › Zoom In");
     let mv = listed(&r, "tools.select.move");
     assert_eq!((mv["tool"].clone(), mv["shortcut"].clone(), mv["menu"].clone()), (json!(true), json!("V"), json!(["Tools"])));
     assert!(
