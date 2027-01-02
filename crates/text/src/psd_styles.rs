@@ -120,6 +120,7 @@ fn attrs_of(key: &str) -> &'static [&'static str] {
         "Ligatures" => &["ligatures"],
         "DLigatures" => &["discretionary_ligatures"],
         "FillColor" => &["color"],
+        k if k == crate::psd::VARIATION_OVERRIDES => &["variations"],
         k if crate::psd::OPENTYPE_KEYS.iter().any(|(key, _)| *key == k) => &["features"],
         _ => &[],
     }
@@ -684,6 +685,56 @@ mod tests {
         // A set of its own is its own, not Basic Paragraph's.
         assert_eq!(read.para_sheets[1].2.kinsoku, Kinsoku::JisMaximum);
         assert!(named(1).contains_key("kinsoku"));
+    }
+
+    #[test]
+    fn named_char_style_variations_round_trip_with_and_without_font() {
+        use photocraft_doc::text::FontVariation;
+
+        let mut styles = TextStyles::default();
+        // Named style with both `Font` and `variations`.
+        let with_font_style = CharStyle {
+            font_family: "VarStyleTest".into(),
+            postscript_name: Some("VarStyleTest-Roman".into()),
+            weight: 620,
+            variations: vec![FontVariation { axis: "wght".into(), value: 620.0 }, FontVariation { axis: "wdth".into(), value: 81.0 }],
+            ..Default::default()
+        };
+        styles.character.push(CharacterStyleDef { id: 10, name: "WithFont".into(), attrs: diff_attrs(&with_font_style, &CharStyle::default()) });
+
+        // Named style setting ONLY `variations` (no `Font` attribute).
+        let axes_only_style = CharStyle { variations: vec![FontVariation { axis: "wdth".into(), value: 81.0 }], ..Default::default() };
+        let axes_only_attrs = diff_attrs(&axes_only_style, &CharStyle::default());
+        assert!(!axes_only_attrs.contains_key("font_family") && !axes_only_attrs.contains_key("postscript_name"));
+        styles.character.push(CharacterStyleDef { id: 11, name: "AxesOnly".into(), attrs: axes_only_attrs });
+
+        let base = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        let run_with_font = styles.resolve_char(None, Some(10), crate::fonts::DEFAULT_FAMILY);
+        let run_axes_only = styles.resolve_char(None, Some(11), crate::fonts::DEFAULT_FAMILY);
+        let mut layer = TextLayer {
+            text: "aaabbbccc".into(),
+            runs: vec![TextRun { len: 3, style: base }, TextRun { len: 3, style: run_with_font }, TextRun { len: 3, style: run_axes_only }],
+            paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 9, style: ParagraphStyle::default() }],
+            ..Default::default()
+        };
+        layer.sync_summary();
+        let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        let out = write_style_sheets(&tysh, &layer, &styles, 72.0).unwrap();
+        let r = read_style_sheets(&out, 72.0).unwrap();
+        assert_eq!(r.char_sheets.len(), 2);
+
+        let (wf_idx, wf) = r.char_sheets.iter().enumerate().find(|(_, s)| s.1 == "WithFont").expect("WithFont sheet");
+        assert_eq!(wf.2.variations, vec![FontVariation { axis: "wght".into(), value: 620.0 }, FontVariation { axis: "wdth".into(), value: 81.0 }]);
+        assert!(r.char_attrs[wf_idx].as_ref().is_some_and(|attrs| attrs.contains_key("variations")), "{:?}", r.char_attrs[wf_idx]);
+
+        let (ao_idx, ao) = r.char_sheets.iter().enumerate().find(|(_, s)| s.1 == "AxesOnly").expect("AxesOnly sheet");
+        assert_eq!(ao.2.variations, vec![FontVariation { axis: "wdth".into(), value: 81.0 }]);
+        assert!(r.char_attrs[ao_idx].as_ref().is_some_and(|attrs| attrs.contains_key("variations")), "{:?}", r.char_attrs[ao_idx]);
+        let reopened_ao = CharacterStyleDef { id: 11, name: ao.1.clone(), attrs: r.char_attrs[ao_idx].clone().unwrap() };
+        let mut reopened_styles = TextStyles::default();
+        reopened_styles.character.push(reopened_ao);
+        let resolved = reopened_styles.resolve_char(None, Some(11), crate::fonts::DEFAULT_FAMILY);
+        assert_eq!(resolved.variations, vec![FontVariation { axis: "wdth".into(), value: 81.0 }]);
     }
 
     #[test]

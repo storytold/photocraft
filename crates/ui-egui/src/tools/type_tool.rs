@@ -67,10 +67,11 @@ pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left
 pub(crate) use editing::{record_text_edit_open, text_edit_open};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
-pub(crate) use fonts::families_key;
 #[cfg(test)]
 use fonts::preview_text;
-pub(crate) use fonts::{FontSourceState, families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
+pub(crate) use fonts::{
+    FontSourceState, families_key, families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning, with_fonts_unless_busy,
+};
 pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;

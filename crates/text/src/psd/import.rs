@@ -791,7 +791,13 @@ fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
             (*len, auto, kern)
         })
         .collect();
-    layer.runs = sdata.iter().zip(&bases).zip(slens).map(|((d, base), len)| TextRun { len, style: char_style(base, d, &fonts, k) }).collect();
+    let mut variation_budget = VariationBudget::new();
+    layer.runs = sdata
+        .iter()
+        .zip(&bases)
+        .zip(slens)
+        .map(|((d, base), len)| TextRun { len, style: char_style_with_budget(base, d, &fonts, k, &mut variation_budget) })
+        .collect();
     layer.runs = kerning_from_pairs(&layer.text, layer.char_runs(), &incoming);
 
     // Shape.
@@ -806,11 +812,81 @@ fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
     }
 }
 
+/// Layer-wide cap on stored font variation overrides across all runs of a single PSD text layer,
+/// preventing a compact shared sheet across 65,536 runs from multiplying into hundreds of millions
+/// of entries.
+pub(super) const MAX_LAYER_VARIATIONS: usize = 16_384;
+/// Layer-wide cap on raw override array entries scanned across distinct sheets in one text layer.
+const MAX_LAYER_VARIATION_WORK: usize = 65_536;
+
+/// Tracks layer-wide variation storage and parsing work across all runs of one PSD text layer,
+/// caching parsed `PhotoCraftVariations` arrays per sheet address so a shared sheet is parsed once.
+struct VariationBudget {
+    stored_remaining: usize,
+    work_remaining: usize,
+    parsed_sheets: std::collections::HashMap<usize, Vec<photocraft_doc::text::FontVariation>>,
+}
+
+impl VariationBudget {
+    fn new() -> Self {
+        Self { stored_remaining: MAX_LAYER_VARIATIONS, work_remaining: MAX_LAYER_VARIATION_WORK, parsed_sheets: std::collections::HashMap::new() }
+    }
+
+    fn parse_sheet(&mut self, sheet: &E) -> &[photocraft_doc::text::FontVariation] {
+        let key = std::ptr::from_ref(sheet) as usize;
+        self.parsed_sheets.entry(key).or_insert_with(|| {
+            let Some(axes) = sheet.get(super::VARIATION_OVERRIDES).and_then(E::as_array) else {
+                return Vec::new();
+            };
+            let take = axes.len().min(crate::fonts::MAX_COLLECTION_AXES).min(self.work_remaining);
+            self.work_remaining -= take;
+            let mut out: Vec<photocraft_doc::text::FontVariation> = Vec::new();
+            let mut by_axis: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+            for v in &axes[..take] {
+                let Some([tag, value]) = v.as_array() else { continue };
+                let Some(axis) = tag.as_str().filter(|tag| tag.len() == 4 && tag.is_ascii()) else { continue };
+                let Some(value) = value.as_f64().map(|x| x as f32).filter(|x| x.is_finite()) else { continue };
+                if let Some(&idx) = by_axis.get(axis) {
+                    out[idx].value = value;
+                } else {
+                    by_axis.insert(axis, out.len());
+                    out.push(photocraft_doc::text::FontVariation { axis: axis.into(), value });
+                }
+            }
+            out
+        })
+    }
+}
+
+fn lookup_with_depth<'a>(run: &'a E, base: &[Option<&'a E>], key: &str, max_depth: Option<usize>) -> Option<(usize, &'a E, &'a E)> {
+    if let Some(v) = run.get(key) {
+        return Some((0, run, v));
+    }
+    let limit = max_depth.unwrap_or(base.len());
+    for (idx, sheet) in base.iter().enumerate() {
+        let depth = idx + 1;
+        if depth > limit {
+            break;
+        }
+        if let Some(b) = sheet
+            && let Some(v) = b.get(key)
+        {
+            return Some((depth, *b, v));
+        }
+    }
+    None
+}
+
 fn lookup<'a>(run: &'a E, base: &[Option<&'a E>], key: &str) -> Option<&'a E> {
-    run.get(key).or_else(|| base.iter().flatten().find_map(|b| b.get(key)))
+    lookup_with_depth(run, base, key, None).map(|(_, _, v)| v)
 }
 
 pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -> CharStyle {
+    let mut budget = VariationBudget::new();
+    char_style_with_budget(base, d, fonts, k, &mut budget)
+}
+
+fn char_style_with_budget(base: &[Option<&E>], d: &E, fonts: &[String], k: f32, budget: &mut VariationBudget) -> CharStyle {
     let g = |key: &str| lookup(d, base, key);
     let num = |key: &str| g(key).and_then(E::as_f64);
     // An f32 that a huge finite f64 overflowed to infinity is dropped too.
@@ -820,8 +896,49 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
     let numk = |key: &str, k: f32| num(key).map(|v| stored_value(v, k)).filter(|v| v.is_finite());
     let flag = |key: &str| g(key).and_then(E::as_bool);
     let mut s = CharStyle::default();
-    if let Some(ps) = g("Font").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).filter(|ps| !ps.is_empty()) {
-        let r = guess_from_postscript(ps);
+    let font = lookup_with_depth(d, base, "Font", None).and_then(|(depth, _, v)| {
+        v.as_i64().and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).filter(|ps| !ps.is_empty()).map(|ps| (depth, ps))
+    });
+    let font_depth = font.map(|(depth, _)| depth);
+    // Only take `PhotoCraftVariations` from sheets at or above the sheet that supplied `Font`:
+    // a named style or run without `Font` still contributes its variations, while a run that
+    // overrides `Font` never inherits stale overrides from an older base font.
+    let var_sheet = lookup_with_depth(d, base, super::VARIATION_OVERRIDES, font_depth).map(|(_, sheet, _)| sheet);
+    let stored_limit = budget.stored_remaining;
+    if stored_limit > 0 {
+        let mut by_axis: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        if let Some((_, ps)) = font
+            && let Some(instance) = crate::fonts::VariationName::parse(ps)
+        {
+            for var in instance.axes {
+                if s.variations.len() >= stored_limit {
+                    break;
+                }
+                if let Some(&idx) = by_axis.get(&var.axis) {
+                    s.variations[idx].value = var.value;
+                } else {
+                    by_axis.insert(var.axis.clone(), s.variations.len());
+                    s.variations.push(var);
+                }
+            }
+        }
+        if let Some(sheet) = var_sheet {
+            let parsed = budget.parse_sheet(sheet);
+            for var in parsed {
+                if let Some(&idx) = by_axis.get(&var.axis) {
+                    s.variations[idx].value = var.value;
+                } else if s.variations.len() < stored_limit {
+                    by_axis.insert(var.axis.clone(), s.variations.len());
+                    s.variations.push(var.clone());
+                } else {
+                    break;
+                }
+            }
+        }
+        budget.stored_remaining = stored_limit.saturating_sub(s.variations.len());
+    }
+    if let Some((_, ps)) = font {
+        let r = guess_from_postscript(ps).with_variations(&s.variations);
         s.font_family = r.family;
         s.weight = r.weight;
         s.italic = r.italic;
@@ -1068,6 +1185,12 @@ fn same_but_kerning(a: &CharStyle, b: &CharStyle) -> bool {
 pub(crate) fn postscript_for(s: &CharStyle) -> String {
     if let Some(ps) = &s.postscript_name {
         return ps.clone();
+    }
+    if !s.font_family.is_empty()
+        && let Some(engine) = crate::try_shared()
+        && let Some(ps) = engine.lock().unwrap_or_else(|e| e.into_inner()).fonts.export_postscript(s)
+    {
+        return ps;
     }
     let fam = if s.font_family.is_empty() { crate::fonts::DEFAULT_FAMILY } else { &s.font_family };
     let w = match s.weight {

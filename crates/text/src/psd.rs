@@ -21,6 +21,10 @@ use photocraft_geom::{Affine, Point};
 use crate::engine_data::{self as ed, Value as E};
 use crate::fonts::guess_from_postscript;
 
+// A real face name can also carry explicit overrides, e.g. when a TN 5902 name
+// would exceed 127 bytes. Keep those coordinates per run, independent of the FontSet index.
+pub(crate) const VARIATION_OVERRIDES: &str = "PhotoCraftVariations";
+
 mod build;
 mod edit;
 mod import;
@@ -239,6 +243,120 @@ mod nonfinite_tests {
         let s = char_style(&[], &d, &[], 1.0);
         assert_eq!(s.size_pt, 512.0004_f32);
         assert_eq!(s.horizontal_scale, 512.0004_f32);
+    }
+
+    #[test]
+    fn real_face_names_keep_per_run_axes_when_a_custom_name_cannot_be_used() {
+        use photocraft_doc::text::FontVariation;
+        let name = "SplitVariable-Roman".to_string();
+        for width in [72.5, 81.0] {
+            let s = CharStyle {
+                postscript_name: Some(name.clone()),
+                variations: vec![FontVariation { axis: "wdth".into(), value: width }, FontVariation { axis: "wght".into(), value: 512.0 }],
+                weight: 512,
+                ..Default::default()
+            };
+            let encoded = style_sheet_data(&s, 0, 1.0);
+            let back = char_style(&[], &encoded, std::slice::from_ref(&name), 1.0);
+            assert_eq!(back.variations, s.variations);
+            assert_eq!(back.weight, 512);
+            assert_eq!(back.postscript_name, s.postscript_name);
+        }
+    }
+
+    #[test]
+    fn variation_overrides_win_over_stale_custom_postscript_and_follow_font_sheet() {
+        use photocraft_doc::text::FontVariation;
+        let stale_ps = "SplitVariable_512wght_72.5wdth".to_string();
+        let s = CharStyle {
+            postscript_name: Some(stale_ps.clone()),
+            variations: vec![FontVariation { axis: "wdth".into(), value: 81.0 }],
+            weight: 512,
+            ..Default::default()
+        };
+        let encoded = style_sheet_data(&s, 0, 1.0);
+        assert!(encoded.get(VARIATION_OVERRIDES).is_some(), "non-empty variations serialize even when postscript_name parses");
+        let back = char_style(&[], &encoded, std::slice::from_ref(&stale_ps), 1.0);
+        assert_eq!(back.variations, vec![FontVariation { axis: "wght".into(), value: 512.0 }, FontVariation { axis: "wdth".into(), value: 81.0 }]);
+
+        // Inherited `Font` reads `PhotoCraftVariations` from the base sheet that supplied `Font`,
+        // while a run naming a different `Font` does not inherit the base font's overrides.
+        let fonts = vec!["SplitVariable-Roman".to_string(), "OtherFont-Regular".to_string()];
+        let base_sheet = style_sheet_data(
+            &CharStyle {
+                postscript_name: Some(fonts[0].clone()),
+                variations: vec![FontVariation { axis: "wdth".into(), value: 84.0 }, FontVariation { axis: "wght".into(), value: 620.0 }],
+                weight: 620,
+                ..Default::default()
+            },
+            0,
+            1.0,
+        );
+        let inherited_run = parse(b"<< /FontSize 18.0 >>").unwrap();
+        let inherited = char_style(&[Some(&base_sheet)], &inherited_run, &fonts, 1.0);
+        assert_eq!(inherited.postscript_name.as_deref(), Some("SplitVariable-Roman"));
+        assert_eq!(inherited.weight, 620);
+        assert_eq!(inherited.variations, vec![FontVariation { axis: "wdth".into(), value: 84.0 }, FontVariation { axis: "wght".into(), value: 620.0 }]);
+
+        let other_font_run = parse(b"<< /Font 1 /FontSize 18.0 >>").unwrap();
+        let other = char_style(&[Some(&base_sheet)], &other_font_run, &fonts, 1.0);
+        assert_eq!(other.postscript_name.as_deref(), Some("OtherFont-Regular"));
+        assert!(other.variations.is_empty(), "base font overrides must not leak onto a run naming a different font: {:?}", other.variations);
+
+        // A run or named sheet without `Font` still applies its own `PhotoCraftVariations`
+        // on top of the inherited `Font`.
+        let axes_only_run = parse(b"<< /PhotoCraftVariations [ [ (wdth) 79.0 ] ] >>").unwrap();
+        let overridden = char_style(&[Some(&base_sheet)], &axes_only_run, &fonts, 1.0);
+        assert_eq!(overridden.postscript_name.as_deref(), Some("SplitVariable-Roman"));
+        assert_eq!(overridden.variations, vec![FontVariation { axis: "wdth".into(), value: 79.0 }]);
+    }
+
+    /// Major 3 Security: sharing a large `PhotoCraftVariations` sheet across many runs must stay
+    /// bounded by `MAX_LAYER_VARIATIONS` across the whole layer rather than multiplying per run.
+    #[test]
+    fn shared_variation_sheet_across_many_runs_obeys_layer_wide_budget() {
+        let mut axes_entries = Vec::new();
+        for i in 0..256usize {
+            let tag = format!("a{i:03}");
+            axes_entries.push(E::Array(vec![E::String(tag), E::Real(100.0 + i as f64)]));
+        }
+        let normal_sheet = E::Dict(vec![
+            ("Name".into(), E::String("Normal".into())),
+            (
+                "StyleSheetData".into(),
+                E::Dict(vec![("Font".into(), E::Int(0)), ("FontSize".into(), E::Real(24.0)), (VARIATION_OVERRIDES.into(), E::Array(axes_entries))]),
+            ),
+        ]);
+        let run_count = 200usize;
+        let text: String = "x".repeat(run_count);
+        let run_array: Vec<E> = (0..run_count)
+            .map(|i| E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), E::Dict(vec![("Tracking".into(), E::Int(i as i64))]))]))]))
+            .collect();
+        let run_lengths: Vec<E> = vec![E::Int(1); run_count];
+        let ed = E::Dict(vec![
+            (
+                "EngineDict".into(),
+                E::Dict(vec![
+                    ("Editor".into(), E::Dict(vec![("Text".into(), E::String(format!("{text}\r")))])),
+                    ("StyleRun".into(), E::Dict(vec![("RunArray".into(), E::Array(run_array)), ("RunLengthArray".into(), E::Array(run_lengths))])),
+                ]),
+            ),
+            (
+                "ResourceDict".into(),
+                E::Dict(vec![
+                    ("FontSet".into(), E::Array(vec![E::Dict(vec![("Name".into(), E::String("SharedVar-Regular".into()))])])),
+                    ("StyleSheetSet".into(), E::Array(vec![normal_sheet])),
+                    ("TheNormalStyleSheet".into(), E::Int(0)),
+                ]),
+            ),
+        ]);
+        let raw = crate::engine_data::write(&ed);
+        let tx = Descriptor::new("TxLr").with("EngineData", D::RawData(raw));
+        let tysh = write_tysh(&TySh { transform: Affine::IDENTITY, text: tx, warp: None, bounds: [0.0; 4] }).unwrap();
+        let layer = text_layer_from_tysh(&tysh, 72.0).expect("layer parses");
+        let total_stored: usize = layer.char_runs().iter().map(|r| r.style.variations.len()).sum();
+        assert!(total_stored <= import::MAX_LAYER_VARIATIONS, "total stored variations {total_stored} exceeded cap {}", import::MAX_LAYER_VARIATIONS);
+        assert!(total_stored > 0, "early runs still receive overrides up to the cap");
     }
 
     /// #9470: `BaselineDirection` sets vertical type's roman text upright (1, what Photoshop's
