@@ -64,7 +64,7 @@ fn hovering_a_family_in_the_task_bar_previews_it_on_the_text() {
     h.run_steps(2);
     bar_font(&h).type_text(other);
     h.run_steps(2);
-    h.get_by_role_and_label(Role::TreeItem, other).hover();
+    h.get_by_role_and_label(Role::ListBoxOption, &format!("{other} Regular")).hover();
     h.run_steps(2);
     assert_eq!(shown_font(&mut h), other, "the hovered family shows on the canvas");
     assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
@@ -92,7 +92,7 @@ fn a_family_clicked_in_the_task_bar_list_applies_to_the_text() {
     h.run_steps(2);
     bar_font(&h).type_text(other);
     h.run_steps(2);
-    h.get_by_role_and_label(Role::TreeItem, other).click();
+    h.get_by_role_and_label(Role::ListBoxOption, &format!("{other} Regular")).click();
     h.run_steps(3);
     assert_eq!(layer_font(&h), other, "the picked family is the layer's");
     assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
@@ -109,11 +109,32 @@ fn a_style_row_clicked_in_an_expanded_family_applies_its_style() {
 
     bar_font(&h).click();
     h.run_steps(2);
-    bar_font(&h).type_text(&family);
-    h.run_steps(2);
     h.get_by_label(&format!("Expand {family}")).click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::TreeItem, &style).click();
+    h.run_steps(3);
+
+    let app = h.state();
+    let layer = app.ui.text_edit.as_ref().expect("a text edit is live").layer;
+    let doc = &app.session.active().expect("a document").doc;
+    let run = super::super::text_layer(doc, super::super::LayerId(layer)).expect("a text layer").char_runs()[0].style.clone();
+    assert_eq!((run.font_family, run.font_style), (family, style), "the style row's family and style are the layer's");
+}
+
+#[test]
+fn searching_a_specific_face_in_the_task_bar_applies_its_style() {
+    // Bundled fonts only (test runs scan no installed fonts): text in JetBrains Mono Regular, then an Inter style other
+    // than Regular, which a family-only pick would keep.
+    let mut h = editing_in(Some("JetBrains Mono"));
+    assert_eq!(layer_font(&h), "JetBrains Mono", "the text starts in JetBrains Mono");
+    let family = "Inter".to_string();
+    let style = super::super::fonts::styles(&family).into_iter().find(|s| s != "Regular").expect("Inter has a bundled style besides Regular");
+
+    bar_font(&h).click();
+    h.run_steps(2);
+    bar_font(&h).type_text(&format!("{family} {style}"));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, &format!("{family} {style}")).click();
     h.run_steps(3);
 
     let app = h.state();
