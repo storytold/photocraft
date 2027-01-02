@@ -1348,6 +1348,48 @@ fn metadata_modes_control_flat_exports() {
     }
 }
 
+/// #7435: `--remove-location` works in convert, run and batch, for flat and layered files, and
+/// keeps the camera.
+#[test]
+fn remove_location_keeps_the_rest_of_the_metadata() {
+    // Little-endian TIFF: IFD0 has Make and points at a GPS directory (altitude 12.5 m) and an Exif one (the date).
+    let mut exif = b"II*\0\x08\0\0\0\x03\0\x0f\x01\x02\0\x09\0\0\0\x32\0\0\0".to_vec();
+    exif.extend_from_slice(b"\x69\x87\x04\0\x01\0\0\0\x62\0\0\0\x25\x88\x04\0\x01\0\0\0\x3c\0\0\0\0\0\0\0TestMake\0\0");
+    exif.extend_from_slice(b"\x02\0\x05\0\x01\0\x01\0\0\0\0\0\0\0\x06\0\x05\0\x01\0\0\0\x5a\0\0\0\0\0\0\0\x19\0\0\0\x02\0\0\0");
+    exif.extend_from_slice(b"\x01\0\x03\x90\x02\0\x14\0\0\0\x74\0\0\0\0\0\0\x002024:05:01 10:30:00\0");
+    let d = tmp("remove-location");
+    let input = d.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    let photo = input.join("a.jpg");
+    let mut img = photocraft_codecs::Image::from_u8(8, 6, photocraft_codecs::ChannelLayout::Rgb, vec![90; 8 * 6 * 3]).unwrap();
+    img.meta.exif = Some(exif);
+    std::fs::write(&photo, photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap()).unwrap();
+    let info = |p: &Path| {
+        let printed = ok(bin().arg("run").arg(p).args(["--cmd", "file.fileInfo"])).stdout;
+        serde_json::from_str::<serde_json::Value>(printed.lines().next().unwrap()).unwrap()["result"].clone()
+    };
+    assert_eq!(info(&photo)["gps"]["altitude"], "12.5 m");
+    for ext in ["jpg", "png", "webp", "tif", "psd", "pcraft"] {
+        for flag in [&[][..], &["--remove-location"]] {
+            let name = format!("{ext}-{}", flag.len());
+            let (converted, ran) = (d.join(format!("convert-{name}.{ext}")), d.join(format!("run-{name}.{ext}")));
+            ok(bin().arg("convert").arg(&photo).arg(&converted).args(flag));
+            ok(bin().arg("run").arg(&photo).arg("--out").arg(&ran).args(flag));
+            let invert = r#"[{"command":"image.adjustments.invert"}]"#;
+            let o = batch_with(&d, &input, &format!("batch-{name}"), invert, &[&["--format", ext][..], flag].concat());
+            assert!(o.status.success(), "batch {name}: {}", String::from_utf8_lossy(&o.stderr));
+            for out in [&converted, &ran, &d.join(format!("batch-{name}")).join(format!("a.{ext}"))] {
+                let info = info(out);
+                assert_eq!(info["gps"].as_object().unwrap().is_empty(), !flag.is_empty(), "{}: {info}", out.display());
+                assert_eq!([&info["camera"]["make"], &info["camera"]["dateTaken"]], ["TestMake", "2024-05-01 10:30:00"], "{}", out.display());
+            }
+        }
+    }
+    // `--in-place` writes the copy over the photo itself.
+    ok(bin().arg("run").arg(&photo).args(["--in-place", "--remove-location", "--out"]).arg(&photo));
+    assert!(info(&photo)["gps"].as_object().unwrap().is_empty());
+}
+
 fn assert_flat_export_image(ext: &str, default: &photocraft_codecs::Image, none: &photocraft_codecs::Image, scrub: &photocraft_codecs::Image, p3: &[u8]) {
     assert_eq!(default.icc.as_deref(), Some(p3), "{ext}: the default export keeps the input's Display P3 profile");
     for img in [none, scrub] {

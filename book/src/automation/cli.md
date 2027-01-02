@@ -67,6 +67,15 @@ supported ICC profiles follow the usual export rules. WebP and CMYK JPEG also
 lose their stored resolution because their encoders write it in EXIF. Technical
 format metadata may remain. This mode rejects layered outputs and PDF.
 
+`--remove-location` leaves out only where the photo was taken: the GPS position
+in EXIF and XMP, and the city, region, country and place fields. The date, the
+camera and the rest stay. It works with every output format and with either
+`--metadata` value. A block whose location can't be removed safely is left out
+whole, with a warning. Files embedded in smart objects are not changed, so a
+layered output warns when it has any. The camera maker's own notes in EXIF are
+kept as they are and may still hold a location. The same option is `"removeLocation": true` in `file.saveACopy`
+and in `app.save` with a `path`.
+
 ```sh
 photocraft-cli batch --actions resize.json --in masters/ --out web/ \
   --format webp --metadata none

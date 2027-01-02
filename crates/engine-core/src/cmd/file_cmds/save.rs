@@ -78,6 +78,8 @@ pub struct SaveOpts {
     /// A profile that didn't resolve is kept as its error, raised only when the target is a PDF:
     /// another format never reads these options.
     pub pdf: Option<std::result::Result<PdfRequest, String>>,
+    /// Leave out where the photo was taken (Save a Copy's `"removeLocation"`).
+    pub remove_location: bool,
 }
 
 impl Default for SaveOpts {
@@ -105,6 +107,7 @@ impl Default for SaveOpts {
             keep_merged_image: false,
             pcraft_full_composite: false,
             pdf: None,
+            remove_location: false,
         }
     }
 }
@@ -145,6 +148,7 @@ impl SaveOpts {
                 Some(pdf) => PdfRequest::resolve(s.color(), &pdf).map_err(|e| e.to_string()).transpose(),
                 None => None,
             },
+            remove_location: remove_location_param(p, cmd)?,
         })
     }
 
@@ -181,6 +185,21 @@ pub fn tga_bits_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::TgaB
             .map(Some)
             .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`tgaBits` must be 24 or 32, got {v}") }),
     }
+}
+
+/// Whether `p` asks a copy to leave its location out (`"removeLocation": bool`; absent or null:
+/// no). Anything else is a bad parameter of command `cmd`, and so is asking a command that doesn't
+/// save a copy: the document's own file would then differ from the open document (#7435).
+pub fn remove_location_param(p: &Value, cmd: &str) -> Result<bool> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+    let asked = match p.get("removeLocation") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(format!("`removeLocation` must be true or false, got {v}")))?,
+    };
+    if asked && !matches!(cmd, "file.saveACopy" | "app.save") {
+        return Err(bad("`removeLocation` is for a copy: use file.saveACopy".into()));
+    }
+    Ok(asked)
 }
 
 /// Whether `p` asks a `.pcraft` save for the full-size composite (`"pcraftFullComposite": bool`;
@@ -604,6 +623,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         psd_maximize_compatibility: doc.file_encoding.psd_merged_image.filter(|_| save.keep_merged_image).unwrap_or(save.psd_maximize_compatibility),
         psd_disable_compression: save.psd_disable_compression,
         pcraft_full_composite: save.pcraft_full_composite,
+        remove_location: save.remove_location,
         // Linked files a PSD embeds are resolved against the document being worked on.
         document_path: crate::doc_path::current(),
         // An untrusted session's stored paths are document data: embed none of them.
