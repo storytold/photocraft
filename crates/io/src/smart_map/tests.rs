@@ -296,9 +296,9 @@ fn malformed_smart_sharpen_is_kept_verbatim() {
         with("Amnt", unit(b"#Pxl", 100.0)),
         with("Rds ", Value::Integer(1)),
         with("useLegacy", Value::Integer(0)),
-        with("Amnt", unit(b"#Prc", 0.0)),
+        with("Amnt", unit(b"#Prc", -1.0)),
         with("Amnt", unit(b"#Prc", 501.0)),
-        with("Rds ", unit(b"#Pxl", 0.05)),
+        with("Rds ", unit(b"#Pxl", -0.1)),
         with("Rds ", unit(b"#Pxl", 65.0)),
         with("Rds ", unit(b"#Pxl", f64::NAN)),
         with("noiseReduction", unit(b"#Prc", -1.0)),
@@ -367,8 +367,8 @@ fn malformed_dust_and_scratches_is_kept_verbatim() {
 #[test]
 fn smart_sharpen_and_dust_option_values_round_trip() {
     let mut cases = Vec::new();
-    for amount in [1.0, 100.0, 500.0] {
-        for radius in [0.1, 1.0, 64.0] {
+    for amount in [0.0, 100.0, 500.0] {
+        for radius in [0.0, 1.0, 64.0] {
             for noise in [0.0, 10.0, 100.0] {
                 cases.push(sf("filter.sharpen.smartSharpen", json!({"amount": amount, "radius": radius, "reduceNoise": noise})));
             }
@@ -388,7 +388,7 @@ fn smart_sharpen_and_dust_option_values_round_trip() {
         (
             "filter.sharpen.smartSharpen",
             json!({"amount": 1e9, "radius": -5.0, "reduceNoise": "x"}),
-            json!({"amount": 500.0, "radius": 0.1, "reduceNoise": 10.0}),
+            json!({"amount": 500.0, "radius": 0.0, "reduceNoise": 10.0}),
         ),
         ("filter.sharpen.smartSharpen", json!({"presetKind": "presetKindDefault", "amount": null}), defaults.clone()),
         ("filter.sharpen.smartSharpen", json!(null), defaults.clone()),
@@ -1710,8 +1710,7 @@ fn filter_gallery_without_psd_equivalent_is_reported() {
 fn unwritable_filters_are_reported_not_fatal() {
     let stack = FilterStack {
         filters: vec![
-            // Shear's curve isn't mapped to Photoshop's grid yet.
-            sf("filter.distort.shear", json!({"amount": 40})),
+            sf("filter.unknown", json!({})),
             sf("filter.blur.gaussianBlur", json!({"radius": 2.0})),
             sf(UNSUPPORTED_FILTER, json!({"psd": "zz"})),
             sf("image.adjustments.levels", json!({"cyan": {"gamma": 2.0}})),

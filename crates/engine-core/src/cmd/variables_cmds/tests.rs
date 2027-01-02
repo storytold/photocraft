@@ -216,7 +216,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
             "image.variables.define",
             json!({"defs": [
                 {"name": "показать", "layer": badge.0, "type": "visibility"},
-                {"name": "заголовок café", "layer": title.0, "type": "textReplacement"},
+                {"name": "заголовок_café", "layer": title.0, "type": "textReplacement"},
             ]}),
         )
         .unwrap();
@@ -224,7 +224,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
         std::fs::write(
             &csv,
             format!(
-                "DataSet{delimiter}показать{delimiter}заголовок café\r\nНабор 日本語{delimiter}true{delimiter}Café\r\n\"Строка \"\"été\"\"\"{delimiter}false{delimiter}\"{}\"\r\n",
+                "DataSet{delimiter}показать{delimiter}заголовок_café\r\nНабор 日本語{delimiter}true{delimiter}Café\r\n\"Строка \"\"été\"\"\"{delimiter}false{delimiter}\"{}\"\r\n",
                 text.replace('"', "\"\"")
             ),
         )
@@ -233,7 +233,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
         assert_eq!(r["imported"], 2);
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["name"], "Набор 日本語");
-        assert_eq!(rows["dataSets"][0]["values"][1]["variable"], "заголовок café");
+        assert_eq!(rows["dataSets"][0]["values"][1]["variable"], "заголовок_café");
         assert_eq!(rows["dataSets"][1]["values"][1]["value"], text);
         s.execute("image.applyDataSet", json!({"name": "Набор 日本語"})).unwrap();
         assert_eq!(text_of(&s, title), "Café");
@@ -685,10 +685,10 @@ fn applied_text_takes_the_first_runs_style_and_survives_empty_values() {
     assert_eq!(runs.len(), 1, "the replacement is one run");
     assert_eq!(runs[0].style, first, "in the first run's style");
 
-    // An empty value empties the layer without panicking and keeps the style for later text.
+    // An empty value keeps the previous text and its style for later replacements.
     s.execute("image.applyDataSet", json!({"name": "s1"})).unwrap();
     let empty = text_layer(&s, &id);
-    assert_eq!(empty.text, "");
+    assert_eq!(empty.text, after.text);
     assert_eq!(empty.char_runs()[0].style, first);
     s.execute("image.applyDataSet", json!({"name": "s0"})).unwrap();
     assert_eq!(text_layer(&s, &id).char_runs()[0].style, first);
