@@ -563,6 +563,8 @@ mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod last_filter_dialog_values_tests;
 #[cfg(test)]
+mod last_filter_more_filters_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
 mod minimum_empty_layer_tests;
