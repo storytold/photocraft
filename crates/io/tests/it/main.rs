@@ -67,6 +67,7 @@ mod psd_block_layout;
 mod psd_damaged_merged;
 mod psd_disable_compression;
 mod psd_empty_channels;
+mod psd_exif_1059;
 mod psd_flat_spot_channels;
 mod psd_font_identity;
 mod psd_fractional_widths;
