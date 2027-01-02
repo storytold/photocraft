@@ -630,8 +630,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::PaletteKnife => {
             let (r_blur, r_shape) = palette_knife_params(g("strokeSize"), g("strokeDetail"));
             let soft_reach = if g("softness") > 0.0 { 1 } else { 0 };
-            // `r_blur` is read twice when estimating the low-frequency gradient of `blurred`.
-            (2 * r_blur as i32).max(r_shape as i32) + soft_reach + 1
+            // `r_blur` is read three times: box blur, gradient estimate of `blurred`, and `±r_blur` max dilation.
+            (3 * r_blur as i32).max(r_shape as i32) + soft_reach + 1
         }
         F::PlasticWrap if g("highlightStrength") == 0.0 => 0,
         F::PlasticWrap => gs(plastic_spread(e)).max(gs(plastic_sigma(e))) + 1,
@@ -706,52 +706,129 @@ fn palette_knife_params(size: f32, detail: f32) -> (usize, isize) {
     (r_blur, r_shape)
 }
 
-/// Palette Knife: keeps smooth ramps band-free, melts contrasting flat color borders softly (neutral areas and high-frequency colored textures keep the median), rounds corners into diamonds, and preserves binary checker contrast (#28483).
-fn palette_knife(win: &mut Win, size: f32, detail: f32, softness: f32) {
+/// Visibility-weighted box blur that excludes `hidden` (zero-alpha) samples so invisible RGB
+/// never bleeds into opaque pixels. Returns the blurred colors and optional visibility weights
+/// (empty when all pixels in the window are visible).
+fn palette_knife_blur(c: &[Px], hidden: &[bool], w: usize, h: usize, r: usize) -> (Vec<Px>, Vec<f32>) {
+    let mut num = c.to_vec();
+    if !hidden.contains(&true) {
+        box_blur_n(num.as_flattened_mut(), w, h, 3, r);
+        return (num, Vec::new());
+    }
+    let mut den = vec![1.0f32; c.len()];
+    for ((p, d), &hid) in num.iter_mut().zip(&mut den).zip(hidden) {
+        if hid {
+            *p = [0.0; 3];
+            *d = 0.0;
+        }
+    }
+    box_blur_n(num.as_flattened_mut(), w, h, 3, r);
+    box_blur_n(&mut den, w, h, 1, r);
+    for ((o, &orig), &d) in num.iter_mut().zip(c).zip(&den) {
+        *o = if d > 1e-6 { map(*o, |v| v / d) } else { orig };
+    }
+    (num, den)
+}
+
+/// Palette Knife: keeps smooth ramps band-free, melts contrasting flat color borders softly (neutral areas and high-frequency colored textures keep the median), rounds corners into diamonds, excludes hidden RGB, and preserves binary checker contrast (#28483).
+fn palette_knife(win: &mut Win, hidden: &[bool], size: f32, detail: f32, softness: f32) {
     let (w, h) = (win.w, win.h);
+    let has_hidden = hidden.contains(&true);
+    let is_hid = |x: isize, y: isize| has_hidden && hidden[(y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize];
     if size > 1.0 {
         let (r_blur, r_shape) = palette_knife_params(size, detail);
-        let mut blurred = win.c.clone();
-        box_blur_n(blurred.as_flattened_mut(), w, h, 3, r_blur);
+        let (blurred, blur_vis) = palette_knife_blur(&win.c, hidden, w, h, r_blur);
+        let has_blur_vis = !blur_vis.is_empty();
         let stride = if r_shape > 6 { 2 } else { 1 };
         // Symmetric about the centre, which is always sampled, so the count is odd and the median is a real sample.
+        // Weight each sample smoothly from 1 at the centre to 0 at the stencil edge so `mx` enters gradually.
         let steps = r_shape / stride;
-        let offs: Vec<(isize, isize)> = (-steps..=steps)
+        let offs: Vec<(isize, isize, f32)> = (-steps..=steps)
             .flat_map(|ky| (-steps..=steps).map(move |kx| (kx * stride, ky * stride)))
             .filter(|&(dx, dy)| dx.abs() + dy.abs() <= r_shape)
+            .map(|(dx, dy)| {
+                let d = (dx.abs() + dy.abs()) as f32;
+                let u = if r_shape <= 0 { 1.0 } else { (1.0 - d / r_shape as f32).clamp(0.0, 1.0) };
+                (dx, dy, u * u * (3.0 - 2.0 * u))
+            })
             .collect();
-        let mid_idx = offs.len() / 2;
         let at = |x: isize, y: isize| win.c[(y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize];
-        let bl = |x: isize, y: isize| blurred[(y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize];
+        let bl_idx = |x: isize, y: isize| (y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize;
+        let bl_valid = |idx: usize| !has_blur_vis || blur_vis[idx] > 1e-6;
         let grad_step = r_blur as isize;
         let max_diff = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs());
 
-        let mut out = vec![[0.0; 3]; w * h];
-        let mut rs = vec![0.0f32; offs.len()];
-        let mut gs_v = vec![0.0f32; offs.len()];
-        let mut bs_v = vec![0.0f32; offs.len()];
+        // Compute low-frequency color gradient first, then take its maximum within `±r_blur` so thin
+        // colored lines blend smoothly across their center instead of splitting into two bands.
+        let mut raw_edge = vec![0.0f32; w * h];
         for y in 0..h as isize {
             for x in 0..w as isize {
-                let mut mx = [0.0f32; 3];
-                for (k, &(dx, dy)) in offs.iter().enumerate() {
-                    let p = at(x + dx, y + dy);
-                    rs[k] = p[0];
-                    gs_v[k] = p[1];
-                    bs_v[k] = p[2];
-                    for c in 0..3 {
-                        mx[c] = mx[c].max(p[c]);
-                    }
+                let (xl, xr) = (bl_idx(x - grad_step, y), bl_idx(x + grad_step, y));
+                let (yu, yd) = (bl_idx(x, y - grad_step), bl_idx(x, y + grad_step));
+                let hx = if bl_valid(xl) && bl_valid(xr) { max_diff(blurred[xl], blurred[xr]) } else { 0.0 };
+                let vy = if bl_valid(yu) && bl_valid(yd) { max_diff(blurred[yu], blurred[yd]) } else { 0.0 };
+                raw_edge[y as usize * w + x as usize] = hx.max(vy);
+            }
+        }
+        let mut tmp_edge = vec![0.0f32; w * h];
+        for y in 0..h as isize {
+            let row = y as usize * w;
+            for x in 0..w as isize {
+                let x0 = (x - grad_step).max(0) as usize;
+                let x1 = (x + grad_step).min(w as isize - 1) as usize;
+                tmp_edge[row + x as usize] = raw_edge[row + x0..=row + x1].iter().copied().fold(0.0f32, f32::max);
+            }
+        }
+        let mut edges = vec![0.0f32; w * h];
+        for y in 0..h as isize {
+            let y0 = (y - grad_step).max(0) as usize;
+            let y1 = (y + grad_step).min(h as isize - 1) as usize;
+            for x in 0..w {
+                let mut m = 0.0f32;
+                for yy in y0..=y1 {
+                    m = m.max(tmp_edge[yy * w + x]);
                 }
+                edges[y as usize * w + x] = m;
+            }
+        }
+
+        let mut out = vec![[0.0; 3]; w * h];
+        let mut rs = Vec::with_capacity(offs.len());
+        let mut gs_v = Vec::with_capacity(offs.len());
+        let mut bs_v = Vec::with_capacity(offs.len());
+        for y in 0..h as isize {
+            for x in 0..w as isize {
                 let i = y as usize * w + x as usize;
                 let b = blurred[i];
+                let mut mx = b;
+                rs.clear();
+                gs_v.clear();
+                bs_v.clear();
+                for &(dx, dy, sw) in &offs {
+                    let (sx, sy) = (x + dx, y + dy);
+                    if is_hid(sx, sy) {
+                        continue;
+                    }
+                    let p = at(sx, sy);
+                    rs.push(p[0]);
+                    gs_v.push(p[1]);
+                    bs_v.push(p[2]);
+                    for c in 0..3 {
+                        mx[c] = mx[c].max(b[c] + (p[c] - b[c]) * sw);
+                    }
+                }
+                if rs.is_empty() {
+                    out[i] = win.c[i];
+                    continue;
+                }
+                let mid_idx = rs.len() / 2;
                 // Selecting the middle sample is enough; a full sort per channel and pixel is far slower.
                 let med = [&mut rs, &mut gs_v, &mut bs_v].map(|v| *v.select_nth_unstable_by(mid_idx, f32::total_cmp).1);
                 let spread = |p: [f32; 3]| (p[0] - p[1]).abs().max((p[1] - p[2]).abs());
                 // Neutral colours keep the median exactly; tinted patch borders fade smoothly into the colour blend
                 // while high-frequency colored textures (whose low-frequency gradient vanishes) retain the median.
                 let tint = clamp01((spread(med).max(spread(b)) - 0.02) / 0.06);
-                let patch_edge = max_diff(bl(x - grad_step, y), bl(x + grad_step, y)).max(max_diff(bl(x, y - grad_step), bl(x, y + grad_step)));
-                let blend = tint * smoothstep(0.08, 0.25, patch_edge);
+                let blend = tint * smoothstep(0.08, 0.25, edges[i]);
                 out[i] = if blend == 0.0 {
                     med
                 } else {
@@ -767,8 +844,7 @@ fn palette_knife(win: &mut Win, size: f32, detail: f32, softness: f32) {
         win.c = out;
     }
     if softness > 0.0 {
-        let mut soft = win.c.clone();
-        box_blur_n(soft.as_flattened_mut(), w, h, 3, 1);
+        let (soft, _) = palette_knife_blur(&win.c, hidden, w, h, 1);
         let t = (softness / 10.0).clamp(0.0, 1.0);
         for (p, s) in win.c.iter_mut().zip(&soft) {
             *p = [0, 1, 2].map(|c| p[c] + (s[c] - p[c]) * t);
@@ -1325,7 +1401,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
                 }
             }
         }
-        F::PaletteKnife => palette_knife(win, g("strokeSize"), g("strokeDetail"), g("softness")),
+        F::PaletteKnife => palette_knife(win, hidden, g("strokeSize"), g("strokeDetail"), g("softness")),
         F::PlasticWrap => {
             let strength = g("highlightStrength") / 20.0;
             if strength == 0.0 {

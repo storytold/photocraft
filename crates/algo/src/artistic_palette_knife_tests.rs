@@ -87,6 +87,12 @@ fn palette_knife_size_1_smooth_ramps_soft_patch_blends_and_corners() {
     let w_ss50 = blend_width(&ss50);
     assert!(w_def >= 10, "Defaults must softly blend patch border ({w_def}px)");
     assert!(w_ss50 > w_def + 6, "SS 50 blend ({w_ss50}px) must be wider than defaults ({w_def}px)");
+    // Adjacent-pixel step across the Red/Green border must stay smooth (no stencil-boundary jump in `mx`).
+    let def_ref = &def;
+    let max_border_step = (100..156usize)
+        .flat_map(|x| (0..3usize).map(move |c| (def_ref[(96 * SIDE as usize + x + 1) * 4 + c] - def_ref[(96 * SIDE as usize + x) * 4 + c]).abs() * 255.0))
+        .fold(0.0f32, f32::max);
+    assert!(max_border_step < 20.0, "patch border must transition smoothly without hard steps (max step={max_border_step})");
     let p_red = &def[(96 * SIDE as usize + 32) * 4..];
     assert!((p_red[0] * 255.0 - 200.0).abs() < 1.0 && (p_red[1] * 255.0 - 50.0).abs() < 1.0, "patch interior changed: {:?}", &p_red[..3]);
 
@@ -189,4 +195,38 @@ fn palette_knife_checker_softness_detail_tiling_and_grayscale() {
     let sd_5 = chk_sd(&soft5);
     assert!(sd_1 < sd_0 - 0.005, "Softness 1 must soften beyond Softness 0 (sd0={sd_0}, sd1={sd_1})");
     assert!(sd_5 < sd_1 - 0.02 && sd_5 > sd_10 + 0.02, "Softness 5 must lie between 1 and 10 (sd1={sd_1}, sd5={sd_5}, sd10={sd_10})");
+
+    // Thin 3px colored line on a colored ground stays a single soft band (center is at least as tinted as 2..=4px away).
+    let line_img = rgb_surface(128, 128, |x, _| if (63..=65).contains(&x) { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] });
+    let line_out = render_with(&line_img, Rect::new(0, 0, 128, 128), 25.0, 3.0, 0.0, 128);
+    let red_at = |x: usize| line_out[(64 * 128 + x) * 4];
+    let center_r = red_at(64);
+    assert!(center_r > 0.15, "3px red line center must keep red tint (r={center_r})");
+    for dx in 2..=4 {
+        assert!(center_r + 1e-4 >= red_at(64 - dx) && center_r + 1e-4 >= red_at(64 + dx), "line split at dx={dx}: center={center_r}, side={}", red_at(64 + dx));
+    }
+
+    // Fully transparent RGB must not contaminate adjacent opaque pixels.
+    for (name, hidden_rgb) in [("black", [0.0, 0.0, 0.0]), ("white", [1.0, 1.0, 1.0]), ("red", [1.0, 0.0, 0.0])] {
+        let img = rgb_surface(128, 128, |x, _| if x < 64 { [1.0, 0.0, 0.0, 1.0] } else { [hidden_rgb[0], hidden_rgb[1], hidden_rgb[2], 0.0] });
+        let out = render_with(&img, Rect::new(0, 0, 128, 128), 25.0, 3.0, 0.0, 128);
+        let p = &out[(64 * 128 + 63) * 4..];
+        assert!((p[0] - 1.0).abs() < 1e-4 && p[1].abs() < 1e-4 && p[2].abs() < 1e-4, "hidden {name} leaked into opaque edge pixel: {:?}", &p[..3]);
+    }
+
+    // Colored-gradient tiling check (exercises `3 * r_blur` halo and softness reach).
+    let color_grad_tile = rgb_surface(96, 96, |x, y| {
+        if y < 48 {
+            if x < 48 { [200.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0, 1.0] } else { [50.0 / 255.0, 200.0 / 255.0, 50.0 / 255.0, 1.0] }
+        } else if ((x / 8) + (y / 8)) % 2 == 0 {
+            [1.0, 0.0, 0.0, 1.0]
+        } else {
+            [0.0, 1.0, 0.0, 1.0]
+        }
+    });
+    let cg_bounds = Rect::new(0, 0, 96, 96);
+    let cg_full = render_with(&color_grad_tile, cg_bounds, 25.0, 3.0, 5.0, 96);
+    let cg_t16 = render_with(&color_grad_tile, cg_bounds, 25.0, 3.0, 5.0, 16);
+    let cg_diff = cg_full.iter().zip(&cg_t16).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(cg_diff < 1e-3, "colored scene must be tile-independent with softness (max diff={cg_diff})");
 }
