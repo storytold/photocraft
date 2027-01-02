@@ -38,7 +38,7 @@ struct MaskSection {
     refine: Refine,
     /// Whether Density and Feather carry a tooltip; a shape layer's path keeps none (#31398).
     tooltips: bool,
-    /// Whether a live shape's Lock All greys Density and Feather: on the shape's own page, not while Path Selection
+    /// Whether a live shape's Lock All greys Density and Feather and shows them empty: on the shape's own page, not while Path Selection
     /// shows selected path components instead (#31449).
     shape_lock_greys: bool,
 }
@@ -120,7 +120,7 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
-    // A live shape under Lock All greys its path's Density and Feather, as the reference does (#31449).
+    // A live shape under Lock All greys its path's Density and Feather and shows them empty, as the reference does (#31449).
     // The section's header stays usable, as Transform's does: only the rows are greyed.
     let shape_locked = section.shape_lock_greys && layer.locks.all && crate::layer_props_ui::live_shape(layer);
     let mut alerts: Vec<(RangeAlert, bool)> = Vec::new();
@@ -166,6 +166,11 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                             let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
                             if section.tooltips {
                                 slider = slider.controls_tooltip(tip);
+                            }
+                            // Greyed and empty under a live shape's Lock All: the field and the thumb show no value, and the
+                            // stored value shows again once the layer is unlocked.
+                            if shape_locked {
+                                slider = slider.blank_when_disabled();
                             }
                             let out = slider.show(ui);
                             // A typed value past the range was clamped to its closest end and still lands below; text that is no

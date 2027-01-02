@@ -1,6 +1,6 @@
 //! #31449: a locked or hidden live shape's Properties show what the reference application shows. Lock All and Lock
 //! Position leave out Transform and the shape's Appearance and own fields; Lock All also greys the path's Density and
-//! Feather; a hidden layer greys the Transform fields; unlocking or showing brings everything back.
+//! Feather and shows them empty; a hidden layer greys the Transform fields; unlocking or showing brings everything back.
 
 use egui::vec2;
 use egui_kittest::Harness;
@@ -36,6 +36,11 @@ fn greyed(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
     field(h, label).unwrap_or_else(|| panic!("{label} is not shown")).accesskit_node().is_disabled()
 }
 
+/// The value the field named `label` shows, `None` when it is empty.
+fn shown(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> Option<f64> {
+    field(h, label).unwrap_or_else(|| panic!("{label} is not shown")).accesskit_node().numeric_value()
+}
+
 const TRANSFORM: [&str; 4] = ["Width", "Height", "X position", "Y position"];
 const MASK: [&str; 2] = ["Density", "Feather"];
 
@@ -58,7 +63,12 @@ fn lock_all_leaves_out_transform_and_shape_sections_and_greys_density_and_feathe
     assert!(h.query_by_label("Shape properties").is_none(), "Appearance and the shape's fields are left out");
     for label in MASK {
         assert!(greyed(&h, label), "{label}");
+        assert_eq!(shown(&h, label), None, "{label} shows no value");
     }
+    // The stored values come back with the unlock.
+    run(&mut h, "layer.lockLayers", json!({"all": false}));
+    assert_eq!(shown(&h, "Density"), Some(100.0));
+    assert_eq!(shown(&h, "Feather"), Some(0.0));
 }
 
 #[test]
@@ -212,5 +222,6 @@ fn lock_all_keeps_density_and_feather_usable_with_saved_path_components_selected
     assert!(crate::layer_props_ui::component_box(h.state()).is_some(), "the saved path's square is selected");
     for label in MASK {
         assert!(!greyed(&h, label), "{label} stays usable on the path-component page");
+        assert!(shown(&h, label).is_some(), "{label} keeps its value on the path-component page");
     }
 }
