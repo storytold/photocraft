@@ -88,6 +88,12 @@ fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Documen
     crate::file_cmds::import_placed(file_name, bytes).map(|document| (document, Vec::new())).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
+/// How the error for smart-object contents that can't be read starts: it goes on with the quoted file name, `: ` and why.
+const UNREADABLE_CONTENTS: &str = "can't read smart object contents";
+
+/// How the error for an SVG that can't be rendered starts: it goes on with why, and does not name the file.
+const UNREADABLE_SVG: &str = "can't render the SVG smart object: ";
+
 /// Reuse the central format decision made by this render operation.
 fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
     if svg {
@@ -95,12 +101,36 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
         // turn a partial SVG import into silently complete smart-object contents.
         return photocraft_io::svg::import_svg_bounded_images_strict(file_name, bytes, 24_000_000)
             .map(|imported| imported.document)
-            .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
+            .map_err(|e| unreadable_contents(file_name, &e.to_string()));
     }
     crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
-        None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
+        None => {
+            // The importer's errors lead with the file's name (`io_open_error`): name it once.
+            let reason = e.to_string();
+            let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(&reason);
+            // The typed memory refusals name it again inside their sentence: keep their reason, not the name.
+            unreadable_contents(file_name, &reason.replace(&format!("“{file_name}”"), "the file"))
+        }
     })
+}
+
+/// Why the contents in the file at `path` can't be read, when that is what `error` says.
+pub fn unreadable_contents_reason<'a>(path: &str, error: &'a str) -> Option<&'a str> {
+    error.split_once(&format!("{UNREADABLE_CONTENTS} \"{}\": ", base_name(path))).map(|(_, reason)| reason)
+}
+
+/// Whether [`unreadable_contents_reason`] says that the file is artwork PhotoCraft has no importer for.
+pub fn is_vector_artwork_reason(reason: &str) -> bool {
+    reason.starts_with(VECTOR_ARTWORK)
+}
+
+/// How the refusal of AI, PDF and EPS artwork begins ([`vector_refusal`]).
+const VECTOR_ARTWORK: &str = "PhotoCraft doesn't open AI, PDF or EPS artwork";
+
+/// The error for contents that can't be read. `reason` must not start with the file's name: callers that know it does strip it first.
+fn unreadable_contents(file_name: &str, reason: &str) -> EngineError {
+    other(format!("{UNREADABLE_CONTENTS} \"{file_name}\": {reason}"))
 }
 
 /// The refusal for AI, PDF and EPS artwork that can't be read as smart-object contents. These have no
@@ -114,7 +144,7 @@ fn vector_refusal(file_name: &str, bytes: &[u8]) -> Option<EngineError> {
         || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "pdf" | "eps");
     vector.then(|| {
         other(format!(
-            "can't read smart object contents \"{file_name}\": PhotoCraft doesn't open AI, PDF or EPS artwork; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
+            "{UNREADABLE_CONTENTS} \"{file_name}\": {VECTOR_ARTWORK}; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
         ))
     })
 }
@@ -226,6 +256,84 @@ fn selected_layers(s: &Session) -> std::result::Result<Option<Vec<&Layer>>, Stri
 fn is_linked_outside(meta: &Metadata, l: &Layer) -> bool {
     matches!(&l.content, LayerContent::Smart(sm)
         if matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_file_name(meta, path).is_none()))
+}
+/// Whether `l` is an embedded smart object (including a PSD placed layer whose file is embedded in
+/// the PSD).
+fn is_embedded_smart(meta: &Metadata, l: &Layer) -> bool {
+    is_smart(l) && !is_linked_outside(meta, l)
+}
+/// Why `layer.smartObjects.convertToLinked` refused the current target (#26924).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvertToLinkedRefusal {
+    /// A single non-group layer (linked smart object, pixel layer, Background, etc.) is not an embedded smart object.
+    NotEmbedded,
+    /// A group or multi-layer selection contains no embedded smart objects.
+    NoneEmbedded,
+}
+impl ConvertToLinkedRefusal {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotEmbedded => "Cannot convert to linked: the selected layer is not an embedded smart object.",
+            Self::NoneEmbedded => "Cannot convert to linked: none of the selected layers are embedded smart objects.",
+        }
+    }
+}
+/// Resolves the embedded smart object `layer.smartObjects.convertToLinked` acts on from the active
+/// document's selection (#26924): the active layer if it is an embedded smart object, else the
+/// top-most selected embedded smart object. Returns `None` when no document is open.
+pub fn convert_to_linked_selection(s: &Session) -> Option<std::result::Result<LayerId, ConvertToLinkedRefusal>> {
+    let d = s.active()?;
+    if let Some(id) = d.active_layer
+        && d.doc.layer(id).is_some_and(|l| is_embedded_smart(&d.doc.metadata, l))
+    {
+        return Some(Ok(id));
+    }
+    if let Ok(Some(layers)) = selected_layers(s)
+        && let Some(target) = layers.iter().rev().find(|l| is_embedded_smart(&d.doc.metadata, l))
+    {
+        return Some(Ok(target.id));
+    }
+    let active_is_group = d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(Layer::is_group);
+    let refusal = if d.selected_layers().len() != 1 || active_is_group { ConvertToLinkedRefusal::NoneEmbedded } else { ConvertToLinkedRefusal::NotEmbedded };
+    Some(Err(refusal))
+}
+/// Convert to Linked… is enabled in a document with a smart object for the cases measured in the
+/// reference application (#26924): an embedded smart object among the selection, and a single
+/// selected linked smart object, pixel layer (Background included) or group without a smart object,
+/// which the command refuses with a reason. A type or other layer, a group holding a smart object and
+/// several layers none of them an embedded smart object were not measured and keep today's rule: the
+/// active layer must be a smart object.
+fn can_convert_to_linked(s: &Session) -> std::result::Result<(), String> {
+    has_any_smart(s)?;
+    if mixed_selection(s) || matches!(convert_to_linked_selection(s), Some(Ok(_))) {
+        return Ok(());
+    }
+    if let Some([l]) = selected_layers(s)?.as_deref()
+        && (is_smart(l) || l.is_group() || matches!(l.content, LayerContent::Raster(_)))
+    {
+        return Ok(());
+    }
+    has_smart(s)
+}
+/// Resolves the embedded smart object `layer.smartObjects.convertToLinked` acts on for `p`: the
+/// layer a non-null `layer` param names (refused with a reason when it is not an embedded smart
+/// object), else the one the selection gives (`convert_to_linked_selection`). The outer `Err` is an
+/// unknown layer or no open document.
+pub fn convert_to_linked_resolve(s: &Session, p: &Value) -> Result<std::result::Result<LayerId, ConvertToLinkedRefusal>> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        let id = layer_param(s, p)?;
+        let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if is_embedded_smart(&d.doc.metadata, layer) {
+            return Ok(Ok(id));
+        }
+        let refusal = if layer.is_group() { ConvertToLinkedRefusal::NoneEmbedded } else { ConvertToLinkedRefusal::NotEmbedded };
+        return Ok(Err(refusal));
+    }
+    convert_to_linked_selection(s).ok_or(EngineError::NoDocument)
+}
+fn convert_to_linked_target(s: &Session, p: &Value) -> Result<LayerId> {
+    convert_to_linked_resolve(s, p)?.map_err(|r| other(r.message()))
 }
 /// New Smart Object via Copy: exactly one embedded smart object selected (a PSD placed layer whose
 /// file is embedded in the PSD counts as embedded).
@@ -713,6 +821,7 @@ pub use filters::takes_smart_filters;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, admit_transfer, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
+pub(crate) use placing::document_of_layers;
 pub(crate) use placing::{
     affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, redraw_moved, set_placement, shift_smart, transform_placement,
 };
@@ -833,7 +942,15 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
+            let file_name = base_name(&path);
+            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path })).map_err(|e| match e {
+                // The SVG renderer only sees the file's bytes: name the file here (#31767).
+                EngineError::Other(message) => match message.strip_prefix(UNREADABLE_SVG) {
+                    Some(reason) => unreadable_contents(&file_name, reason),
+                    None => EngineError::Other(message),
+                },
+                e => e,
+            })
         }),
         spec!(
             "layer.smartObjects.updateModifiedContent",
@@ -902,13 +1019,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is a smart object, else the top-most selected one)"##,
-            |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
+            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is an embedded smart object, else the top-most selected embedded smart object)"##,
+            can_convert_to_linked,
             |s, p| {
+                let target = convert_to_linked_target(s, p)?;
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
-                let p = &selected_target(s, p, is_smart);
+                let p = json!({"layer": target.0});
                 // The reference names the History state "Convert Smart Object to Linked" (#26923).
-                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
+                set_source(s, &p, "Convert Smart Object to Linked", false, true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -1037,6 +1155,8 @@ mod convert_opacity_tests;
 #[cfg(test)]
 mod convert_to_linked_copies_tests;
 #[cfg(test)]
+mod default_filter_mask_tests;
+#[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
 mod edit_history_name_tests;
@@ -1083,3 +1203,5 @@ mod add_filter_mask_tests;
 
 #[cfg(test)]
 mod convert_to_linked_history_tests;
+#[cfg(test)]
+mod convert_to_linked_refused_tests;
