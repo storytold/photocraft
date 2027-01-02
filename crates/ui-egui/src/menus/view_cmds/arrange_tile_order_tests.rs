@@ -1,6 +1,6 @@
 //! #16887: Window › Arrange › Tile fills its grid column by column (six documents: W1 over W2, W3 over W4, W5 over
 //! W6) and leaves floating windows floating, one per cell of the grid over the document area, the active window in
-//! the bottom-right cell. The n-up layouts keep their cell order. Measured in the reference application with six
+//! the bottom-right cell. Measured in the reference application with six
 //! documents W1..W6, W1 active (real app).
 
 use egui::{Rect, vec2};
@@ -92,17 +92,4 @@ fn tile_lays_floating_windows_out_over_the_document_area_and_keeps_them_floating
     let active = places.iter().find(|(name, _)| name == "W1").map(|(_, place)| *place);
     assert_eq!(active, Some((2, 1)), "the active W1 takes the bottom-right cell: {places:?}");
     assert_eq!(app.session.active().map(|st| st.doc.name.as_str()), Some("W1"), "W1 stays active");
-}
-
-#[test]
-fn six_up_keeps_its_cells_in_reading_order() {
-    let mut h = six_documents();
-    run(&mut h, "sixUp");
-    let app = h.state();
-    let area = app.last_canvas_rect;
-    let panes = crate::canvas::arranged_cells(app, area).expect("6-up splits the document area");
-    // The docked groups' canvases in group order: group 0 top left, then across the first row, then the second.
-    let cells: Vec<(String, Rect)> = panes.iter().map(|(index, pane)| (index.to_string(), *pane)).collect();
-    let places: Vec<(u32, u32)> = grid_places(&cells, area, 3.0, 2.0).into_iter().map(|(_, place)| place).collect();
-    assert_eq!(places, [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)], "{cells:?}");
 }

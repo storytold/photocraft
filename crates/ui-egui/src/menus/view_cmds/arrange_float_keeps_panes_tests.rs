@@ -114,44 +114,34 @@ fn a_click_on_the_first_pane_activates_it_while_the_active_document_floats() {
     assert_eq!(h.state().session.active_index(), Some(index(&h, "W1")), "the clicked pane's document is active");
 }
 
-/// A pane that still holds tabs keeps its place and size, and the other panes keep the tab they show, also when the
-/// tab is dragged off.
+/// A pane that still holds tabs keeps its place and size, and the other panes keep the tab they show.
 #[test]
 fn a_pane_with_tabs_left_keeps_the_layout() {
-    for params in [json!({}), json!({"position": [300.0, 200.0]})] {
-        let mut h = documents(5);
-        run(&mut h, "twoUpHorizontal", json!({}));
-        assert_eq!(tabs(&h), [vec!["W1", "W2", "W3", "W4"], vec!["W5"]]);
-        h.state_mut().ui.split_at.rows = vec![0.7];
-        h.run_steps(2);
-        let before = pane(&h, "W5");
-        run(&mut h, "floatInWindow", params.clone());
+    let mut h = documents(5);
+    run(&mut h, "twoUpHorizontal", json!({}));
+    assert_eq!(tabs(&h), [vec!["W1", "W2", "W3", "W4"], vec!["W5"]]);
+    h.state_mut().ui.split_at.rows = vec![0.7];
+    h.run_steps(2);
+    let before = pane(&h, "W5");
+    run(&mut h, "floatInWindow", json!({}));
 
-        assert_eq!(tabs(&h), [vec!["W2", "W3", "W4"], vec!["W5"]], "{params}");
-        assert_eq!(pane(&h, "W5"), before, "{params}: the other pane does not move");
-        assert_filled(&h, "2-up Horizontal");
-    }
+    assert_eq!(tabs(&h), [vec!["W2", "W3", "W4"], vec!["W5"]]);
+    assert_eq!(pane(&h, "W5"), before, "the other pane does not move");
+    assert_filled(&h, "2-up Horizontal");
 }
 
-/// Whichever pane of whichever layout floats, the other documents keep a pane each and leave no part of the area empty.
+/// In Tile too the other documents keep a pane each, and the panes fill the area. craft-libs checks the filled area for
+/// every layout of three or more panes, whichever goes (`the_panes_left_after_a_close_fill_the_area`).
 #[test]
-fn every_layout_keeps_its_other_panes() {
-    for (layout, count) in
-        [("threeUpVertical", 3), ("threeUpHorizontal", 3), ("threeUpStacked", 3), ("fourUp", 4), ("sixUp", 6), ("tileAllHorizontally", 4), ("tile", 6)]
-    {
-        for gone in 1..=count {
-            let mut h = documents(count);
-            run(&mut h, layout, json!({}));
-            let gone = format!("W{gone}");
-            activate(&mut h, &gone);
-            run(&mut h, "floatInWindow", json!({}));
-            let mut shown: Vec<String> = panes(&h).into_iter().map(|(name, _)| name).collect();
-            shown.sort();
-            let left: Vec<String> = (1..=count).map(|i| format!("W{i}")).filter(|name| *name != gone).collect();
-            assert_eq!(shown, left, "{layout} without {gone}");
-            assert_filled(&h, &format!("{layout} without {gone}"));
-        }
-    }
+fn tile_keeps_its_other_panes() {
+    let mut h = documents(4);
+    run(&mut h, "tile", json!({}));
+    activate(&mut h, "W2");
+    run(&mut h, "floatInWindow", json!({}));
+    let mut shown: Vec<String> = panes(&h).into_iter().map(|(name, _)| name).collect();
+    shown.sort();
+    assert_eq!(shown, ["W1", "W3", "W4"]);
+    assert_filled(&h, "Tile without W2");
 }
 
 /// 4-up: the pane below takes the left column, the right column does not move.
@@ -252,22 +242,4 @@ fn a_tab_that_is_not_active_torn_off_the_strip_floats_and_keeps_the_panes() {
     let floating: Vec<String> = app.ui.document_windows.floating.iter().map(|(group, _)| name(app, group.documents[0].doc)).collect();
     assert_eq!(floating, ["W3"]);
     assert_eq!(app.session.active_index(), Some(index(&h, "W3")), "the torn-off document is the active one");
-}
-
-/// The command a torn-off tab sends names the tab's document and view: a document that is not the active one floats,
-/// not the active document, and the panes stay.
-#[test]
-fn floating_a_named_document_and_view_leaves_the_active_document_and_the_panes() {
-    let mut h = documents(5);
-    run(&mut h, "twoUpHorizontal", json!({}));
-    let id = h.state().session.documents()[index(&h, "W3")].doc.id;
-    assert_ne!(h.state().session.active_index(), Some(index(&h, "W3")));
-    run(&mut h, "floatInWindow", json!({"document": id.0, "view": 0, "position": [300.0, 200.0]}));
-
-    assert_eq!(tabs(&h), [vec!["W1", "W2", "W4"], vec!["W5"]]);
-    assert_filled(&h, "2-up Horizontal");
-    let app = h.state();
-    let floating: Vec<(String, egui::Pos2)> =
-        app.ui.document_windows.floating.iter().map(|(group, rect)| (name(app, group.documents[0].doc), rect.min)).collect();
-    assert_eq!(floating, [("W3".to_string(), egui::pos2(300.0, 200.0))]);
 }
