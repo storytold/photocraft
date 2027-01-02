@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui::{Key, Modifiers};
-use photocraft_doc::vector::Subpath;
+use photocraft_doc::vector::{Knot, Subpath};
 use serde_json::json;
 
 use crate::canvas::testing;
@@ -132,15 +132,19 @@ fn undo_goes_past_a_save_made_under_another_name() {
     }
 }
 
-/// Cancelling the save dialog leaves the document alone, and removing every anchor removes what a save wrote.
+/// Cancelling the save dialog leaves the document alone, and removing every anchor removes what was drawn and saved.
 #[test]
 fn a_save_that_does_not_happen_and_a_removed_path_leave_nothing_behind() {
     let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
     three_anchors(&mut app);
     let ctx = app.ctx().clone();
+    // The anchors are in the document as they are placed (#12752): the cancelled save must leave it as it was.
+    let state = |app: &PhotocraftApp| (counts(&work(app)), app.session.active().unwrap().history.past_len());
+    let before = state(&app);
     // No file picker here: the save ends before it has a path.
     let _ = crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({}));
-    assert_eq!(counts(&work(&app)), Vec::<usize>::new());
+    assert_eq!(state(&app), before);
+    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3), "drawing goes on");
     app.save_automation(Some("x.psd".into())).unwrap();
     assert_eq!(counts(&work(&app)), [3]);
     for _ in 0..3 {
@@ -255,5 +259,91 @@ fn saving_smart_object_contents_keeps_the_path_being_drawn() {
         click(&mut app, 55.0, 15.0);
         testing::key(&mut app, Key::Escape, Modifiers::NONE);
         assert_eq!(counts(&work(&app)), [4], "{id}");
+    }
+}
+
+/// A Save a Copy over the document's own PSD can change the choice of a merged image, which leaves the document another
+/// allocation: the path being drawn follows it there, and the next click joins it. Also when the engine runs the copy as
+/// a step of a script file, started by itself or by an action.
+#[test]
+fn a_scripted_copy_over_the_documents_own_psd_keeps_the_path_being_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("own.psd").to_string_lossy().into_owned();
+    std::fs::write(&own, b"").unwrap();
+    let copy = json!({"path": own, "overwrite": true, "maximizeCompatibility": false});
+    let script = dir.path().join("copy.json").to_string_lossy().into_owned();
+    std::fs::write(&script, json!([["file.saveACopy", copy]]).to_string()).unwrap();
+    let routes = [("file.saveACopy", copy.clone()), ("file.scripts.browse", json!({"path": script})), ("actions.play", json!({"action": "Copy"}))];
+    for (id, params) in routes {
+        let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+        app.session.active_mut().unwrap().path = Some(own.clone());
+        if id == "actions.play" {
+            app.run("actions.record", json!({"name": "Copy"})).unwrap();
+            app.run("file.scripts.browse", json!({"path": script})).unwrap();
+            app.run("actions.stop", json!({})).unwrap();
+        }
+        app.session.active_mut().unwrap().note_merged_image(&own, true);
+        app.sync_views();
+        three_anchors(&mut app);
+        app.run(id, params).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.file_encoding.psd_merged_image, Some(false), "{id}: the copy changed the choice");
+        app.sync_views();
+        assert!(!app.ui.status_error, "{id}: {}", app.ui.status);
+        assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3), "{id}: the path is still the Pen's");
+        click(&mut app, 55.0, 15.0);
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        assert_eq!(counts(&work(&app)), [4], "{id}");
+        assert!(!app.ui.status_error, "{id}: {}", app.ui.status);
+    }
+}
+
+/// A save over the document's own PSD that changes the choice of a merged image leaves the document another allocation
+/// at the same revision: it is still the same open document, so the Paths panel keeps the selected saved path and
+/// Direct Selection keeps its anchors.
+#[test]
+fn a_save_over_the_documents_own_psd_keeps_the_selected_saved_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("own.psd").to_string_lossy().into_owned();
+    std::fs::write(&own, b"").unwrap();
+    let routes = [
+        ("file.save", json!({"path": own, "maximizeCompatibility": false})),
+        ("file.saveACopy", json!({"path": own, "overwrite": true, "maximizeCompatibility": false})),
+    ];
+    for (id, params) in routes {
+        let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+        app.session.active_mut().unwrap().path = Some(own.clone());
+        let path = photocraft_doc::vector::Path {
+            subpaths: vec![Subpath {
+                closed: true,
+                knots: vec![Knot::corner(10.0, 10.0), Knot::corner(60.0, 10.0), Knot::corner(60.0, 40.0)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.session
+            .edit("paths", |doc, _| {
+                doc.paths.push(photocraft_doc::vector::NamedPath { name: "Kept".into(), path, psd_raw: None, symmetry: None });
+                Ok(())
+            })
+            .unwrap();
+        app.session.active_mut().unwrap().note_merged_image(&own, true);
+        app.sync_views();
+        app.ui.tool = Tool::DirectSelection;
+        app.ui.selected_path = Some("Kept".into());
+        app.ui.selected_path_saved = true;
+        click(&mut app, 10.0, 10.0);
+        assert!(!app.ui.direct_selection.anchors.is_empty(), "{id}: an anchor is selected");
+        let (before, document) = (app.ui.direct_selection.anchors.clone(), app.session.active().unwrap().doc.clone());
+        if id == "file.save" {
+            menu(&mut app, id, params);
+        } else {
+            app.run(id, params).unwrap();
+        }
+        app.sync_views();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.file_encoding.psd_merged_image, Some(false), "{id}: the save changed the choice");
+        assert!(!std::sync::Arc::ptr_eq(&document, &st.doc), "{id}: the document has a new allocation");
+        assert_eq!((app.ui.selected_path.as_deref(), app.ui.selected_path_saved), (Some("Kept"), true), "{id}: the path stays selected");
+        assert_eq!(app.ui.direct_selection.anchors, before, "{id}: the anchors stay selected");
     }
 }

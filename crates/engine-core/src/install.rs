@@ -82,6 +82,7 @@ const TABLES: &[Table] = &[
     ("adjust_cmds", crate::adjust_cmds::specs),
     ("layer_menu_cmds", crate::layer_menu_cmds::specs),
     ("layer_label_cmds", crate::layer_label_cmds::specs),
+    ("layer_cleanup", crate::layer_cleanup::specs),
     ("mode_cmds", crate::mode_cmds::specs),
     ("multichannel_cmds", crate::multichannel_cmds::specs),
     ("pattern_cmds", crate::pattern_cmds::specs),
@@ -238,6 +239,13 @@ pub fn register(install: &mut Install) {
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.presets_mut().clone.forget_doc(id);
+        }
+    });
+    // A native file keeps its document id, so a proof left behind would be found again on reopening (#30841).
+    hooks.document_closing.push(|s, index| {
+        use crate::color_cmds::ColorExt;
+        if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
+            s.color_mut().forget_proof(id);
         }
     });
     hooks.doc_id_reserved.push(|s, id| s.presets().clone.slots.iter().any(|slot| slot.document == Some(id)));

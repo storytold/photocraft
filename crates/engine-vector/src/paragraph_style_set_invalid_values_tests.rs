@@ -32,7 +32,12 @@ fn bad_values_are_refused_and_change_nothing() {
     ];
     let range = "must be between -1296 and 1296 pt";
     let mut bad_values: Vec<(&str, Value, &str)> = spacing.iter().flat_map(|&k| [(k, json!(1297), range), (k, json!(-1297), range)]).collect();
-    bad_values.extend([("caps", json!("nonsense"), "smallCaps"), ("kerning", json!("nonsense"), "optical")]);
+    bad_values.extend([
+        ("caps", json!("nonsense"), "smallCaps"),
+        ("kerning", json!("nonsense"), "optical"),
+        ("tsume", json!(60), "share"),
+        ("tsume", json!(-0.1), "share"),
+    ]);
     for cmd in COMMANDS {
         let id = if cmd.starts_with("type.paragraphStyle") { p } else { c };
         for (key, value, hint) in &bad_values {

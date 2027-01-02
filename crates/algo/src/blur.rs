@@ -85,9 +85,22 @@ const MEASURED_KERNELS: [(f32, &[f32]); 9] = [
 /// The kernel for `radius` as measured. Between two measured radii the weights change evenly, so a larger radius always
 /// blurs more. It meets [`gaussian_kernel`] at 3 and is the same from there on.
 pub(crate) fn measured_kernel(radius: f32) -> Vec<f32> {
-    let wide = gaussian_kernel(3.0);
+    measured_kernel_to_gaussian(radius, 3.0)
+}
+
+/// Unsharp Mask uses the measured weights through radius 1.5 and blends into the sampled
+/// Gaussian at radius 2, where it must match the original Gaussian sharpening (#32356).
+pub(crate) fn unsharp_kernel(radius: f32) -> Vec<f32> {
+    measured_kernel_to_gaussian(radius, 2.0)
+}
+
+fn measured_kernel_to_gaussian(radius: f32, gaussian_from: f32) -> Vec<f32> {
+    if radius >= gaussian_from {
+        return gaussian_kernel(radius);
+    }
+    let wide = gaussian_kernel(gaussian_from);
     let wide: Vec<f32> = wide[wide.len() / 2..].iter().map(|weight| weight * 256.0).collect();
-    let kernels: Vec<(f32, &[f32])> = MEASURED_KERNELS.into_iter().chain([(3.0, &wide[..])]).collect();
+    let kernels: Vec<(f32, &[f32])> = MEASURED_KERNELS.into_iter().take_while(|(at, _)| *at < gaussian_from).chain([(gaussian_from, &wide[..])]).collect();
     let pair = kernels.windows(2).find(|pair| radius < pair[1].0);
     let Some(&[(from, near), (to, far)]) = pair else { return gaussian_kernel(radius) };
     let share = ((radius - from) / (to - from)).max(0.0);
@@ -183,8 +196,22 @@ pub(crate) fn gaussian(src: &Image, out: Rect, ctx: &Ctx, radius: f32) -> Vec<f3
     // cost independent of the radius (Kovesi, "Fast almost-Gaussian filtering", 2010). Built
     // from the description other devices run (`separable`), so they blur the same (#5772).
     match crate::separable::Separable::of(&FilterParams::GaussianBlur { radius }) {
-        Some(crate::separable::Separable::Boxes(boxes)) => box_passes(src, out, ctx.alpha, &boxes),
-        Some(crate::separable::Separable::Kernel(k)) => conv_sep(src, out, &k, &k, ctx.alpha),
+        Some(crate::separable::Separable::Boxes(boxes)) => box_passes(src, out, ctx.alpha, &boxes, true),
+        Some(crate::separable::Separable::Kernel(k)) => {
+            let mut result = conv_sep(src, out, &k, &k, ctx.alpha);
+            if src.ch == 1 {
+                // Normalize by the response to white in the same tap order as both passes. The
+                // rounded weights need not sum to exactly one, which would dim a white float mask.
+                let row: f32 = k.iter().sum();
+                let white: f32 = k.iter().map(|weight| row * weight).sum();
+                if white != 1.0 {
+                    for sample in &mut result {
+                        *sample /= white;
+                    }
+                }
+            }
+            result
+        }
         None => src.crop(out),
     }
 }
@@ -252,9 +279,10 @@ impl Drop for Scratch {
 /// One running-sum box pass of radius `r` along a line of elements of `w` floats each (a pixel's
 /// channels, or a strip of a row): element `i` of `dst` is the mean of elements `i ..= i + 2r` of
 /// `src`, which is `2r` elements longer.
-fn box_pass(src: &[f32], dst: &mut [f32], w: usize, r: usize, acc: &mut Vec<f32>) {
+fn box_pass(src: &[f32], dst: &mut [f32], w: usize, r: usize, acc: &mut Vec<f32>, gray_gaussian: bool) {
     // Pixels are short elements: fixed sizes let the compiler keep the sums in registers.
     match w {
+        _ if gray_gaussian => gray_box_pass(src, dst, w, r),
         1 => box_pass_px::<1>(src, dst, r),
         2 => box_pass_px::<2>(src, dst, r),
         3 => box_pass_px::<3>(src, dst, r),
@@ -307,11 +335,34 @@ fn box_pass_px<const N: usize>(src: &[f32], dst: &mut [f32], r: usize) {
     }
 }
 
+/// Single-channel Gaussian passes. Accumulate in double precision so that once a painted
+/// sample leaves the window its rounding error doesn't follow it across a white mask.
+fn gray_box_pass(src: &[f32], dst: &mut [f32], w: usize, r: usize) {
+    let width = 2 * r + 1;
+    let mut sums = [0.0f64; STRIP as usize];
+    let sums = &mut sums[..w];
+    let mut incoming = src.chunks_exact(w);
+    for row in incoming.by_ref().take(width) {
+        for (sum, &sample) in sums.iter_mut().zip(row) {
+            *sum += f64::from(sample);
+        }
+    }
+    for (row, outgoing) in dst.chunks_exact_mut(w).zip(src.chunks_exact(w)) {
+        for (out, sum) in row.iter_mut().zip(sums.iter()) {
+            *out = (*sum / width as f64) as f32;
+        }
+        let Some(next) = incoming.next() else { break };
+        for ((sum, &new), &old) in sums.iter_mut().zip(next).zip(outgoing) {
+            *sum += f64::from(new) - f64::from(old);
+        }
+    }
+}
+
 /// Box passes of the given radii in turn along the line in `s.line` (`w`-float elements, as many
 /// as `dst` holds plus twice the radii's sum; consumed), ending in `dst`. Stops early (leaving
 /// `dst` unfinished) when `ctl` is cancelled before a pass: a column strip's passes take tens of
 /// milliseconds on a tall image, too long to finish once cancelled (#6205).
-fn line_passes(dst: &mut [f32], w: usize, radii: &[usize], s: &mut Scratch, ctl: &Interrupt) {
+fn line_passes(dst: &mut [f32], w: usize, radii: &[usize], s: &mut Scratch, gray_gaussian: bool, ctl: &Interrupt) {
     let Scratch { line, next, acc, .. } = s;
     let Some(len) = dst.len().checked_div(w) else { return };
     let mut tail: usize = radii.iter().sum();
@@ -321,10 +372,10 @@ fn line_passes(dst: &mut [f32], w: usize, radii: &[usize], s: &mut Scratch, ctl:
         }
         tail -= r;
         if k + 1 == radii.len() {
-            box_pass(line, dst, w, r, acc);
+            box_pass(line, dst, w, r, acc, gray_gaussian);
         } else {
             next.resize((len + 2 * tail) * w, 0.0);
-            box_pass(line, next, w, r, acc);
+            box_pass(line, next, w, r, acc, gray_gaussian);
             std::mem::swap(line, next);
         }
     }
@@ -350,11 +401,12 @@ pub(crate) fn box_blur(
     src: Rect,
     read: &(dyn Fn(Rect, &mut Vec<f32>) + Sync),
     out: Rect,
-    n: usize,
-    alpha: bool,
+    (n, alpha): (usize, bool),
     boxes: &[usize],
+    gaussian: bool,
     ctl: &Interrupt,
 ) -> Option<Vec<Strip>> {
+    let gray_gaussian = gaussian && n == 1;
     let radii: Vec<usize> = boxes.iter().map(|w| w / 2).collect();
     let reach = i32::try_from(radii.iter().sum::<usize>()).unwrap_or(i32::MAX);
     let (ow, oh) = (out.width() as usize, out.height() as usize);
@@ -401,7 +453,7 @@ pub(crate) fn box_blur(
             (0..left).for_each(|_| s.line.extend_from_slice(first));
             s.line.extend_from_slice(&s.row);
             (0..right).for_each(|_| s.line.extend_from_slice(last));
-            line_passes(&mut dst, n, &radii, &mut s, ctl);
+            line_passes(&mut dst, n, &radii, &mut s, gray_gaussian, ctl);
             let mut row = &dst[..];
             for (w, strip) in chunks.iter_mut().flatten() {
                 let w = *w;
@@ -426,7 +478,7 @@ pub(crate) fn box_blur(
         s.line.extend_from_slice(data);
         (0..bottom).for_each(|_| s.line.extend_from_slice(&data[data.len() - w..]));
         data.resize(oh * w, 0.0);
-        line_passes(data, w, &radii, &mut s, ctl);
+        line_passes(data, w, &radii, &mut s, gray_gaussian, ctl);
         if !ctl.cancelled() {
             unpremultiply(data, n, alpha);
         }
@@ -443,7 +495,7 @@ fn strips(out: Rect) -> impl Iterator<Item = Rect> {
 const _: () = assert!(photocraft_geom::TILE_SIZE % STRIP == 0);
 
 /// [`box_blur`] of an image (edges repeated) into one interleaved buffer for `out`.
-pub(crate) fn box_passes(src: &Image, out: Rect, alpha: bool, boxes: &[usize]) -> Vec<f32> {
+pub(crate) fn box_passes(src: &Image, out: Rect, alpha: bool, boxes: &[usize], gaussian: bool) -> Vec<f32> {
     let n = src.ch;
     let read = |r: Rect, buf: &mut Vec<f32>| {
         buf.clear();
@@ -454,7 +506,7 @@ pub(crate) fn box_passes(src: &Image, out: Rect, alpha: bool, boxes: &[usize]) -
     if res.is_empty() {
         return res;
     }
-    for (t, data) in box_blur(src.rect, &read, out, n, alpha, boxes, &Interrupt::NONE).unwrap_or_default() {
+    for (t, data) in box_blur(src.rect, &read, out, (n, alpha), boxes, gaussian, &Interrupt::NONE).unwrap_or_default() {
         let (x0, w) = ((t.x0 - out.x0) as usize * n, t.width() as usize * n);
         for (dst, s) in res.chunks_exact_mut(ow).zip(data.chunks_exact(w)) {
             dst[x0..x0 + w].copy_from_slice(s);
@@ -472,7 +524,7 @@ fn box_radius(radius: f32) -> usize {
 
 pub(crate) fn boxed(src: &Image, out: Rect, ctx: &Ctx, radius: f32) -> Vec<f32> {
     match box_widths(&FilterParams::BoxBlur { radius }) {
-        Some(boxes) => box_passes(src, out, ctx.alpha, &boxes),
+        Some(boxes) => box_passes(src, out, ctx.alpha, &boxes, false),
         None => {
             let r = box_radius(radius);
             let k = vec![1.0 / (2 * r + 1) as f32; 2 * r + 1];
@@ -536,19 +588,50 @@ fn average_samples(src: &Image, out: Rect, ctx: &Ctx, (edge, area): (Edge, Rect)
 }
 
 /// Sample offsets of a motion blur of `distance` at `angle`, relative to the pixel centre.
+///
+/// A fractional distance keeps the samples evenly spread and centred on the pixel. An integer
+/// distance uses whole-pixel steps along a direction with x >= 0 (or y >= 0 when |sin| > |cos|), at
+/// offsets `-floor(d/2) ..= +ceil(d/2)` steps. An odd integer distance is therefore off-centre by
+/// half a pixel along the line at every angle, not only the axis angles: the extra sample lies on
+/// the +x side (or the +y, downward side when |sin| > |cos|). Because the direction is picked per
+/// quadrant, the extra sample changes sides at 45° and 225° (the streak moves about one pixel along
+/// the line there); the -45°/135° diagonal stays continuous. Even integer distances stay centred.
 fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
     let d = distance.abs();
-    let (s, c) = angle.to_radians().sin_cos();
     let steps = d.ceil() as i32;
-    (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32 - 0.5;
-            (c * d * t, -s * d * t)
-        })
-        .collect()
+    if steps == 0 {
+        return vec![(0.0, 0.0)];
+    }
+    let (s, c) = angle.to_radians().sin_cos();
+    if d.fract() == 0.0 {
+        let (ux, uy) = if c.abs() >= s.abs() {
+            if c < 0.0 { (-c, s) } else { (c, -s) }
+        } else if -s < 0.0 {
+            (-c, s)
+        } else {
+            (c, -s)
+        };
+        let step = d / steps as f32;
+        let half = steps / 2;
+        (0..=steps)
+            .map(|i| {
+                let offset = (i - half) as f32 * step;
+                (ux * offset, uy * offset)
+            })
+            .collect()
+    } else {
+        (0..=steps)
+            .map(|i| {
+                let t = i as f32 / steps as f32 - 0.5;
+                (c * d * t, -s * d * t)
+            })
+            .collect()
+    }
 }
 
-/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
+/// Motion blur: the mean of bilinear samples along a line through the pixel. The line is centred on
+/// the pixel for even or fractional distances; for an odd integer distance it extends one more pixel
+/// on one side (`-floor(d/2) ..= +ceil(d/2)` along the direction; see `motion_offsets`). The offsets are the
 /// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
 /// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
 /// per-sample loop takes, summed in another order).
@@ -614,17 +697,68 @@ pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f3
     res
 }
 
-fn radial_intervals(path_length: f32, quality: RadialQuality) -> usize {
-    let max = match quality {
-        RadialQuality::Draft => 64,
-        RadialQuality::Good => 256,
-        RadialQuality::Best => 4096,
-    };
+/// Stratified sample counts for Draft and Good Radial Blur (#30125).
+pub(crate) const RADIAL_DRAFT_SAMPLES: usize = 4;
+pub(crate) const RADIAL_GOOD_SAMPLES: usize = 16;
+/// Sub-bins per stratum for precomputed radial tables (power of 2).
+pub(crate) const RADIAL_STRATUM_BINS: usize = 256;
 
-    if path_length.is_nan() {
-        return 1;
+/// Deterministic sub-bin index in `0..RADIAL_STRATUM_BINS` for global pixel centre `(x, y)` and
+/// stratum `k`. Uses global coordinates so tiling never changes the output, and does not depend
+/// on the channel so every channel of a pixel samples the same positions.
+#[inline]
+pub(crate) fn radial_jitter_bin(x: f32, y: f32, k: usize) -> usize {
+    let mut h = u64::from(x.to_bits()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ u64::from(y.to_bits()).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        ^ (k as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    (h as usize) & (RADIAL_STRATUM_BINS - 1)
+}
+
+/// Normalised path position in `(0, 1)` for stratum `k` and sub-bin `bin` of `samples` strata.
+#[inline]
+pub(crate) fn radial_stratified_u(k: usize, bin: usize, samples: usize) -> f32 {
+    ((k * RADIAL_STRATUM_BINS + bin) as f32 + 0.5) / (samples * RADIAL_STRATUM_BINS) as f32
+}
+
+fn radial_intervals(path_length: f32, quality: RadialQuality) -> usize {
+    match quality {
+        RadialQuality::Draft => RADIAL_DRAFT_SAMPLES,
+        RadialQuality::Good => RADIAL_GOOD_SAMPLES,
+        RadialQuality::Best => {
+            if path_length.is_nan() {
+                return 1;
+            }
+            path_length.ceil().clamp(1.0, 4096.0) as usize
+        }
     }
-    path_length.ceil().clamp(1.0, max as f32) as usize
+}
+
+// Fit to the measured Zoom streaks (#30121): sample up to amount/500 of the radius
+// on each side. The interval count uses the full span, as it does for Spin.
+fn zoom_span(amount: f32) -> f32 {
+    amount / 250.0
+}
+
+fn zoom_scale(span: f32, i: usize, n: usize) -> f32 {
+    1.0 + (i as f32 / n as f32 - 0.5) * span
+}
+
+/// One coordinate of a Zoom sample: `center + offset * scale`. Scales above 1 can push the
+/// product of an extreme finite centre's offset past `f32::MAX`; that case is recomputed in `f64`
+/// (the true position is in range, as the scale is within 0.8..=1.2) so the sample isn't lost.
+/// Ordinary coordinates keep the plain `f32` result.
+#[inline]
+fn zoom_coord(center: f32, offset: f32, scale: f32) -> f32 {
+    let p = center + offset * scale;
+    if p.is_finite() || !center.is_finite() || !offset.is_finite() || !scale.is_finite() {
+        return p;
+    }
+    (f64::from(center) + f64::from(offset) * f64::from(scale)).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
 }
 
 pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: RadialMethod, quality: RadialQuality, center: (f32, f32)) -> Vec<f32> {
@@ -636,25 +770,49 @@ pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: Rad
     // (#10542).
     average_samples(src, out, ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| {
         let (dx, dy) = (x - cx, y - cy);
-        let r = (dx * dx + dy * dy).sqrt();
-        match method {
-            RadialMethod::Spin => {
-                // Arc of `amount` degrees centred on the pixel.
-                let arc = amount.to_radians();
-                let n = radial_intervals(arc * r, quality);
-                for i in 0..=n {
-                    let t = (i as f32 / n as f32 - 0.5) * arc;
-                    let (s, c) = t.sin_cos();
-                    pts.push((cx + dx * c - dy * s, cy + dx * s + dy * c));
+        match quality {
+            RadialQuality::Best => {
+                let r = (dx * dx + dy * dy).sqrt();
+                match method {
+                    RadialMethod::Spin => {
+                        // Arc of `amount` degrees centred on the pixel.
+                        let arc = amount.to_radians();
+                        let n = radial_intervals(arc * r, quality);
+                        for i in 0..=n {
+                            let t = (i as f32 / n as f32 - 0.5) * arc;
+                            let (s, c) = t.sin_cos();
+                            pts.push((cx + dx * c - dy * s, cy + dx * s + dy * c));
+                        }
+                    }
+                    RadialMethod::Zoom => {
+                        let span = zoom_span(amount);
+                        let n = radial_intervals(span * r, quality);
+                        for i in 0..=n {
+                            let k = zoom_scale(span, i, n);
+                            pts.push((zoom_coord(cx, dx, k), zoom_coord(cy, dy, k)));
+                        }
+                    }
                 }
             }
-            RadialMethod::Zoom => {
-                // Samples along the ray, up to amount/2 % closer to the centre.
-                let span = amount / 200.0;
-                let n = radial_intervals(span * r, quality);
-                for i in 0..=n {
-                    let k = 1.0 - span * i as f32 / n as f32;
-                    pts.push((cx + dx * k, cy + dy * k));
+            RadialQuality::Draft | RadialQuality::Good => {
+                let samples = radial_intervals(0.0, quality);
+                match method {
+                    RadialMethod::Spin => {
+                        let arc = amount.to_radians();
+                        for k in 0..samples {
+                            let u = radial_stratified_u(k, radial_jitter_bin(x, y, k), samples);
+                            let (s, c) = ((u - 0.5) * arc).sin_cos();
+                            pts.push((cx + dx * c - dy * s, cy + dx * s + dy * c));
+                        }
+                    }
+                    RadialMethod::Zoom => {
+                        let span = zoom_span(amount);
+                        for k in 0..samples {
+                            let u = radial_stratified_u(k, radial_jitter_bin(x, y, k), samples);
+                            let scale = 1.0 + (u - 0.5) * span;
+                            pts.push((zoom_coord(cx, dx, scale), zoom_coord(cy, dy, scale)));
+                        }
+                    }
                 }
             }
         }
