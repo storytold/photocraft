@@ -533,3 +533,51 @@ fn smart_object_contents_match_the_picture_with_a_shape_past_the_canvas() {
     cold.rect = d.bounds();
     assert!(max_diff(&cold, &before) <= 1.0 / 255.0, "the contents render the converted picture");
 }
+
+/// #34853: a filter layer filters in the document's sample depth so filters with an 8-bit path
+/// (`filter.blur.blur` -> `blur_kernel_u8`) match applying the filter destructively in an 8-bit
+/// document instead of running the 32-bit float path.
+#[test]
+fn eight_bit_filter_layer_uses_eight_bit_path_and_matches_destructive_filter() {
+    install_renderer();
+    for background in ["white", "transparent"] {
+        let make = || {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 16, "height": 16, "background": background})).unwrap();
+            if background == "transparent" {
+                s.execute("layer.new.layer", json!({"name": "Art"})).unwrap();
+            }
+            let layer_id = s.active().unwrap().active_layer.unwrap();
+            let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+            let surface = doc.layer_mut(layer_id).and_then(Layer::surface_mut).unwrap();
+            let fmt = surface.format();
+            let n = fmt.channels();
+            let mut pixels = vec![0.0_f32; 16 * 16 * n];
+            for y in 0..16 {
+                for x in 0..16 {
+                    let i = (y * 16 + x) * n;
+                    let rgba = if (x + y) % 2 == 0 {
+                        [3.0 / 255.0, 201.0 / 255.0, 47.0 / 255.0, if background == "white" { 1.0 } else { 128.0 / 255.0 }]
+                    } else {
+                        [0.0, 17.0 / 255.0, 250.0 / 255.0, if background == "white" { 1.0 } else { 20.0 / 255.0 }]
+                    };
+                    photocraft_raster::from_rgba_into(&fmt, rgba, &mut pixels[i..i + n]);
+                }
+            }
+            surface.write_region(Rect::new(0, 0, 16, 16), &pixels);
+            s
+        };
+
+        let mut destructive = make();
+        destructive.execute("filter.blur.blur", json!({})).unwrap();
+        let mut layered = make();
+        layered.execute("layer.newFilterLayer.blur.blur", json!({})).unwrap();
+
+        let a = composite(&destructive.active().unwrap().doc);
+        let b = composite(&layered.active().unwrap().doc);
+        let diff = max_diff(&a, &b);
+        assert!(diff < 1e-6, "{background}: 8-bit filter layer diverged from destructive 8-bit blur by {diff}");
+        let quant = |buf: &Buffer| buf.px.iter().flatten().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect::<Vec<_>>();
+        assert_eq!(quant(&a), quant(&b), "{background}: 8-bit quantized pixels diverged");
+    }
+}

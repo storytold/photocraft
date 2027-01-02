@@ -10,7 +10,7 @@
 //! the whole canvas (distortions, Radial Blur, Average) or other files (Displace) are not offered.
 
 use photocraft_algo::Halo;
-use photocraft_color::PixelFormat;
+use photocraft_color::{PixelFormat, SampleType};
 use photocraft_compose::Buffer;
 use photocraft_compose::filter_layer::FilterLayerRenderer;
 use photocraft_doc::{FilterLayer, Layer, LayerContent};
@@ -75,11 +75,11 @@ impl FilterLayerRenderer for EngineFilters {
         }
     }
 
-    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: Rect) -> Option<Buffer> {
+    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: Rect, depth: SampleType) -> Option<Buffer> {
         if !offered(&filter.command) || input.rect.is_empty() {
             return None;
         }
-        let mut surface = Surface::new(PixelFormat::RGBA32F);
+        let mut surface = Surface::new(PixelFormat::RGBA8.with_sample(depth));
         surface.write_region(input.rect, input.px.as_flattened());
         // Repeating the canvas's edge pixels as a filter on a layer does; no selection.
         let out = crate::filters::apply_filter_to_surface(&filter.command, &filter.params, &surface, canvas, None, canvas).ok()??;
