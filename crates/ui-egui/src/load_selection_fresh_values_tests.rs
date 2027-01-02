@@ -15,7 +15,7 @@ fn new_doc(app: &mut PhotocraftApp, channels: &[&str]) {
     for c in channels {
         app.run("select.saveSelection", json!({"name": c})).unwrap();
     }
-    app.run("select.deselect", json!({})).unwrap();
+    // The selection stays: without one the combining operations are greyed (#30740).
 }
 
 fn passes(app: &mut PhotocraftApp, n: usize) {
