@@ -104,6 +104,10 @@ pub struct ActionRecording {
     /// Set while the Image Processor plays an action: it writes the files itself, so a Save step of any action
     /// played inside is skipped.
     pub skip_saves: bool,
+    /// Set by CLI Batch so recorded shell Save steps remain in called actions until playback
+    /// reaches them on the selected path: playback authorizes them under the active or inherited
+    /// automation gate, then skips executing them.
+    pub skip_shell_saves: bool,
     /// The journal entries of each script file run through File › Scripts › Browse… while recording (#13849), from
     /// where it began to where it ended (`None` while it runs): never steps of the recorded action, which records the
     /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`

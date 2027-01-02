@@ -941,12 +941,7 @@ fn main() -> eframe::Result {
                         services::xwayland_command(var("FLATPAK_ID").as_deref(), var("APPIMAGE").as_deref(), std::env::var_os("DISPLAY").is_some());
                 }
             }
-            let mut session = Session::new();
-            session.presets_mut().tool_presets_folder = services::tool_presets_dir();
-            #[cfg(target_os = "linux")]
-            {
-                *session.print_spooler_mut() = print_portal::spooler();
-            }
+            let session = desktop_session();
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context. Its window system lists the
             // connected monitors through winit, so menus and dialogs stay on the monitor that
@@ -1733,10 +1728,32 @@ mod tests {
     }
 }
 
+/// Create the desktop app's engine session with the desktop automation policy retained for actions,
+/// batches, droplets and scripts marked as written by automation, independently of whether `--control`
+/// or an agent link is connected (#11578).
+fn desktop_session() -> Session {
+    let mut session = Session::new();
+    session.presets_mut().tool_presets_folder = services::tool_presets_dir();
+    #[cfg(target_os = "linux")]
+    {
+        *session.print_spooler_mut() = print_portal::spooler();
+    }
+    session.automation_gate = Some(photocraft_automation::workspace::authorize_desktop_engine_step);
+    session
+}
+
 #[cfg(test)]
 mod refusal_dialog_tests {
-    use super::refusal_dialog;
+    use super::{desktop_session, refusal_dialog};
     use crate::build_flavor::BuildFlavor;
+
+    #[test]
+    fn desktop_session_keeps_automation_gate_without_control_connection() {
+        let session = desktop_session();
+        let gate = session.automation_gate.expect("desktop session installs automation_gate");
+        assert!(gate("file.openAs", &serde_json::json!({"path": "/outside/secret.png"})).is_err());
+        assert!(gate("image.adjustments.invert", &serde_json::json!({})).is_ok());
+    }
 
     #[test]
     fn a_refusal_never_blocks_on_a_modal_before_the_event_loop_on_macos() {
