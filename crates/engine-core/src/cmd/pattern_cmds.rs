@@ -137,6 +137,15 @@ pub(crate) fn resolve_or_named(s: &Session, key: &str, p: &Value) -> std::result
     }
 }
 
+/// Finds the recalled overlay's exact id or its stored name: the active document's first, then the library. `None` when
+/// neither holds it; a caller that shows a stand-in for a missing pattern picks it itself.
+/// The second return value indicates a library pattern whose pixels may still need to be read.
+pub fn recalled_overlay_pattern<'a>(s: &'a Session, id: &str, name: &str) -> Option<(&'a Pattern, bool)> {
+    use photocraft_doc::pattern::find;
+    let name = if id.is_empty() { name } else { "" };
+    s.active().and_then(|d| find(&d.doc.patterns, id, name).map(|p| (p, false))).or_else(|| find(&s.patterns.items, id, name).map(|p| (p, true)))
+}
+
 /// The pattern [`resolve_or_named`] finds, without reading its pixels, and whether the library
 /// holds it (a saved pattern's pixels are then still to be read, see [`full`]).
 fn locate_named<'a>(s: &'a Session, key: &str, p: &Value) -> Option<(&'a Pattern, bool)> {
@@ -198,20 +207,30 @@ fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
 /// copy into the document. A pattern stroke or a bevel texture comes back as it is, with the
 /// pattern it names (see `named_pattern`) to copy into the document.
 pub fn resolve_effect(s: &Session, fx: photocraft_doc::Effect) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
-    resolve_effect_as(s, fx, false)
+    resolve_effect_as(s, fx, false, &Value::Null)
 }
 
 /// [`resolve_effect`] for an effect of a recorded Set of a layer's effects (`recorded`): an
 /// enabled pattern stroke or bevel texture then finds its pattern by id before any name, as a
 /// Pattern Overlay does, and fails with the reason when the pattern it finds cannot be read or
-/// would paint nothing. A switched-off one is left as recorded (#9805).
-pub(crate) fn resolve_effect_as(s: &Session, fx: photocraft_doc::Effect, recorded: bool) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
+/// would paint nothing. A switched-off one is left as recorded (#9805). The dialog can pass a
+/// recalled Pattern Overlay's typed identity in `params` to keep it through application.
+pub(crate) fn resolve_effect_as(s: &Session, fx: photocraft_doc::Effect, recorded: bool, params: &Value) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
     use photocraft_doc::{Effect, FxPaint};
     let enabled = fx.enabled();
     match fx {
         Effect::PatternOverlay { common, name, id, scale, angle, link, phase } => {
             const CMD: &str = "layer.layerStyle.patternOverlay";
-            let pat = if !id.is_empty() && !name.is_empty() {
+            let pat = if let Some(key) = params["pattern"].as_object() {
+                let id = key.get("id").and_then(Value::as_str);
+                let name = key.get("name").and_then(Value::as_str);
+                if key.len() != 1 || (id.is_none() && name.is_none()) {
+                    return Err(bad(CMD, "`pattern` needs one string id or name"));
+                }
+                let (pattern, in_library) = recalled_overlay_pattern(s, id.unwrap_or_default(), name.unwrap_or_default())
+                    .ok_or_else(|| bad(CMD, format!("no pattern \"{}\" (see pattern.list)", id.or(name).unwrap_or_default())))?;
+                if in_library { full(s, pattern).map_err(|e| bad(CMD, e))? } else { pattern.clone() }
+            } else if !id.is_empty() && !name.is_empty() {
                 // A loaded or recorded overlay names its pattern by both: a foreign id falls back
                 // to the name, as a recorded pattern step plays (#9805).
                 resolve_or_named(s, &id, &json!({ "patternName": name })).map_err(|e| bad(CMD, e))?
