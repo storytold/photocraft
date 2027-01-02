@@ -169,3 +169,31 @@ fn without_a_pending_crop_a_row_click_only_selects() {
         assert_eq!(active(&h).as_deref(), Some("Middle"), "{tool:?}");
     }
 }
+
+/// A press that commits a Crop step of a paused action resumes the action, whose next steps open another document: the
+/// views follow it before the rest of the pass draws, and the press does not go on to act on that document's rows.
+#[test]
+fn a_press_that_resumes_an_action_into_another_document_does_not_act_on_it() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut h = harness();
+    let steps = [
+        ("image.crop", json!({"x": 0, "y": 0, "width": 200, "height": 150})),
+        ("file.new", json!({"width": 100, "height": 100})),
+        ("layer.new.layer", json!({"name": "OnTop"})),
+    ];
+    let mut action = Action::new("CropThenNew", steps.into_iter().map(|(c, p)| ActionStep::from((c.to_string(), p))).collect());
+    action.dialogs.insert(0);
+    h.state_mut().session.actions_mut().list.push(action).unwrap();
+    crate::actions::play(h.state_mut(), &json!({"action": "CropThenNew"})).unwrap();
+    h.run_steps(3);
+    assert!(crop_ui::pending(h.state()), "the action is paused at its Crop step");
+    let at = second_row(&h);
+    click(&mut h, at, Modifiers::NONE);
+    let state = h.state();
+    assert_eq!(state.session.documents().len(), 2, "the commit resumed the action, which opened a document");
+    let new = state.session.active().unwrap();
+    assert_eq!(new.doc.size.width, 100, "the new document is the active one");
+    let name = new.active_layer.map(|id| new.doc.layer(id).unwrap().name.clone());
+    assert_eq!(name.as_deref(), Some("OnTop"), "the press did not select a row of the new document");
+}

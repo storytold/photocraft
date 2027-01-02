@@ -157,21 +157,31 @@ pub(crate) fn shape_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, shape: 
     crate::shape_blur::Prepared::new(radius, shape).run(src, out, ctx)
 }
 
+/// `kernel` run by run and pixel by pixel.
 #[cfg(test)]
-fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, spans: &Spans) -> Vec<f32> {
+fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, kernel: &crate::shape_blur::Prepared) -> Vec<f32> {
     let n = src.ch;
     let win = src.rect;
     let (ww, wh) = (win.width() as usize, win.height() as usize);
     let p = premul_window(src, win, ctx.alpha);
     let pre = Prefix::new(&p, ww, wh, n);
-    let mut acc = [0.0f64; MAXC];
+    let (runs, weights) = kernel.runs();
+    let mut part = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
+    let mut run = Spans { rows: vec![(0, 0, 0)], count: 1.0 };
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
-            pre.mean(spans, x - win.x0, y - win.y0, &mut acc);
+            let mut acc = [0.0f64; MAXC];
+            for (span, weight) in runs.rows.iter().zip(&weights) {
+                run.rows[0] = *span;
+                pre.mean(&run, x - win.x0, y - win.y0, &mut part);
+                for (a, v) in acc.iter_mut().zip(&part).take(n) {
+                    *a += v * weight;
+                }
+            }
             for (p, a) in px.iter_mut().zip(&acc).take(n) {
-                *p = *a as f32;
+                *p = (*a / runs.count) as f32;
             }
             unpremul_px(&mut px[..n], ctx.alpha);
             res.extend_from_slice(&px[..n]);
@@ -184,6 +194,111 @@ fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, spans: &Spans) -> Vec<f32> {
 mod shape_tests;
 
 // ---------- smart blur ----------
+
+// Unit disc column quantiles. The positive half has CDF 2/π × (asin(x) + x√(1 − x²)).
+// Sample at (rank + 1/8) / 16 to balance the rounded weights on two-pixel stripes.
+const SMART_DISC_RANKS: [f32; 16] = [
+    0.006_135_96,
+    0.055_251_43,
+    0.104_501_2,
+    0.154_009_1,
+    0.203_907_4,
+    0.254_342_3,
+    0.305_480_2,
+    0.357_517,
+    0.410_691_3,
+    0.465_305_4,
+    0.521_758_5,
+    0.580_606_6,
+    0.642_679,
+    0.709_334_6,
+    0.783_161_9,
+    0.870_747_5,
+];
+// The vertical rank first tried for each horizontal rank; [`smart_disc_pairing`] adjusts it to the radius.
+const SMART_DISC_Y_RANKS: [usize; SMART_DISC_RANKS.len()] = [8, 4, 14, 7, 5, 15, 10, 0, 12, 1, 13, 11, 6, 3, 9, 2];
+
+/// The vertical rank of each horizontal rank. Rounding moves the samples as the radius changes, and a fixed
+/// pairing that fades a diagonal line smoothly at one radius leaves a separate copy of it at another. Swap
+/// the two ranks that most improve the diagonal response, starting from [`SMART_DISC_Y_RANKS`], until no
+/// swap improves it.
+fn smart_disc_pairing(coordinates: &[i32; SMART_DISC_RANKS.len()], limit: f32) -> [usize; SMART_DISC_RANKS.len()] {
+    let cost = |pairing: &[usize; SMART_DISC_RANKS.len()]| {
+        // Samples at each distance from a diagonal line through the centre, on one side of it.
+        // The radius is at most 100, so no distance is over 200.
+        let mut samples = [0u32; 201];
+        samples[0] = 1;
+        let mut dropped = 0;
+        let mut reach = 0;
+        for (&x, &rank) in coordinates.iter().zip(pairing) {
+            let y = coordinates[rank];
+            // A pair on the centre only repeats the explicit centre sample, which then outweighs the
+            // neighbours and weakens the blur.
+            if (x * x + y * y) as f32 > limit || (x == 0 && y == 0) {
+                dropped += 1;
+                continue;
+            }
+            // The four reflections lie |x − y| and x + y from the line, on each side.
+            for d in [x.abs_diff(y), (x + y).unsigned_abs()] {
+                samples[d as usize] += if d == 0 { 2 } else { 1 };
+                reach = reach.max(d as usize);
+            }
+        }
+        // Keep every sample inside the disc and the response falling. Weigh samples beyond
+        // an empty distance more: they show as a separate copy of the line.
+        let mut cost = 8 * dropped;
+        let mut gap = false;
+        for pair in samples.windows(2).take(reach) {
+            gap |= pair[0] == 0;
+            cost += pair[1].saturating_sub(pair[0]) + if gap { 4 * pair[1] } else { 0 };
+        }
+        cost
+    };
+    let mut pairing = SMART_DISC_Y_RANKS;
+    let mut lowest = cost(&pairing);
+    loop {
+        let mut better = None;
+        for i in 0..pairing.len() {
+            for j in i + 1..pairing.len() {
+                let mut swapped = pairing;
+                swapped.swap(i, j);
+                let next = cost(&swapped);
+                if next < lowest {
+                    lowest = next;
+                    better = Some(swapped);
+                }
+            }
+        }
+        let Some(swapped) = better else {
+            return pairing;
+        };
+        pairing = swapped;
+    }
+}
+
+/// A regular coarse grid can miss whole stripes (#31991). Above Low's dense range,
+/// scale the disc ranks by the radius, pair them, reflect the pairs across both axes and add the centre.
+fn smart_positions(r: f32, quality: BlurQuality, stride: i32) -> Vec<(i32, i32)> {
+    let limit = (r * r + 0.5).max(2.0);
+    if stride == 1 || quality != BlurQuality::Low {
+        // Keep the full disc at small radii. Anchor a coarser Medium or High grid at zero.
+        let reach = r.ceil() as i32 / stride * stride;
+        let axis = (-reach..=reach).step_by(stride as usize);
+        return axis.clone().flat_map(|y| axis.clone().map(move |x| (x, y))).filter(|(x, y)| (x * x + y * y) as f32 <= limit).collect();
+    }
+    let coordinates = SMART_DISC_RANKS.map(|q| (r * q).round() as i32);
+    let mut positions = vec![(0, 0)];
+    for (x, y_rank) in coordinates.into_iter().zip(smart_disc_pairing(&coordinates, limit)) {
+        let y = coordinates[y_rank];
+        // The explicit centre is the only visit of the centre pixel, as in the pairing cost.
+        if (x * x + y * y) as f32 <= limit && (x, y) != (0, 0) {
+            positions.extend([(x, y), (-x, y), (x, -y), (-x, -y)]);
+        }
+    }
+    // Rounded samples may coincide. Keep their weight and visit them in raster order.
+    positions.sort_unstable_by_key(|&(x, y)| (y, x));
+    positions
+}
 
 /// Smart Blur: averages only neighbours within `threshold` levels of the
 /// centre pixel (so edges stay crisp); Edge Only / Overlay Edge draw the
@@ -222,12 +337,8 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
     let mix = ((r - 0.1) / 0.9).min(1.0);
     let neighbour_weight = mix / (9.0 - 8.0 * mix);
     // Each offset with its distance in samples within the window.
-    let offs: Vec<(i32, i32, isize)> = (-ri..=ri)
-        .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
-        .map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize))
-        .collect();
+    let offs: Vec<(i32, i32, isize)> =
+        smart_positions(r, quality, stride).into_iter().map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize)).collect();
     let at = |x: i32, y: i32| win.contains(x, y).then(|| ((y - win.y0) as usize * ww as usize + (x - win.x0) as usize) * n);
     let zeros = [0.0f32; MAXC];
     let data = &src.data[..];
@@ -245,7 +356,9 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         (SmartBlurMode::Normal, 3, false) => smart_rows::<3, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 3, true) => smart_rows::<3, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 4, false) => smart_rows::<4, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 4, true) if stride == 1 && lin.len() >= 64 && !inner.is_empty() && dense_rgba::eligible(src) => {
+        (SmartBlurMode::Normal, 4, true)
+            if (stride == 1 || quality == BlurQuality::Low) && lin.len() >= 64 && !inner.is_empty() && dense_rgba::eligible(src) =>
+        {
             dense_rgba::blur(src, out, inner, &lin, t, &mut res);
             inner
         }
@@ -402,6 +515,8 @@ mod smart_alpha_tests;
 #[cfg(test)]
 mod smart_edge_modes_tests;
 #[cfg(test)]
+mod smart_quality_tests;
+#[cfg(test)]
 mod smart_tests;
 
 #[cfg(test)]
@@ -444,10 +559,17 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     let rmax = spec.radius.clamp(0.0, 100.0);
     let blades = spec.blades.clamp(3, 8);
     let curv = spec.curvature.clamp(0.0, 100.0) / 100.0;
-    let rot = spec.rotation.to_radians();
+    // A point spreads opposite the offsets we gather, so a left-facing corner needs a
+    // right-facing sample. Image y increases downwards, hence the negative rotation.
+    let rot = if (0.0..=360.0).contains(&spec.rotation) {
+        -spec.rotation.to_radians()
+    } else {
+        // Preserve the previous interpretation of out-of-range scripted angles.
+        spec.rotation.to_radians() - PI / 2.0
+    };
     let iris = move |u: f32, v: f32| {
         let rho = (u * u + v * v).sqrt();
-        let pr = polygon_radius(v.atan2(u), blades, rot - PI / 2.0);
+        let pr = polygon_radius(v.atan2(u), blades, rot);
         rho <= pr + (1.0 - pr) * curv
     };
     let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(rmax * k as f32 / LENS_LEVELS as f32, iris)).collect();

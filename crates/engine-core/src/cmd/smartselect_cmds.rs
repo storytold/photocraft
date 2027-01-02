@@ -282,6 +282,11 @@ pub fn quick_mode_refusal(mode: photocraft_color::ColorMode) -> Option<&'static 
     }
 }
 
+/// The brush diameter `select.quick` paints with for the params `p`.
+pub(crate) fn quick_size(p: &Value) -> f32 {
+    f(p, "size", 30.0).clamp(1.0, 5000.0)
+}
+
 /// Expands a selection around sampled points using image gradients, optionally enhancing edges.
 fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(why) = s.active().and_then(|d| quick_mode_refusal(d.doc.mode)) {
@@ -291,7 +296,7 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if pts.is_empty() {
         return Err(bad("select.quick", "needs at least one point"));
     }
-    let size = f(p, "size", 30.0).clamp(1.0, 5000.0);
+    let size = quick_size(p);
     let m = match p.get("mode").and_then(Value::as_str).unwrap_or("add") {
         "subtract" => SelectionMode::Subtract,
         "replace" | "new" => SelectionMode::Replace,
@@ -1273,28 +1278,63 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// The `range` and `noise` of `select.focusArea`, each `None` when omitted or null. A value that is not a finite number
+/// in its scale is refused.
+fn focus_area_params(p: &Value) -> Result<(Option<f64>, Option<f64>)> {
+    let parse_opt = |key: &str, min: f64, max: f64| -> Result<Option<f64>> {
+        // A null counts as missing, as for the other optional parameters.
+        match p.get(key).filter(|v| !v.is_null()) {
+            None => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|x| x.is_finite() && (min..=max).contains(x))
+                .map(Some)
+                .ok_or_else(|| bad("select.focusArea", &format!("{key} must be a finite number in {min}..={max}"))),
+        }
+    };
+    Ok((parse_opt("range", f64::from(focus::MIN_RANGE), f64::from(focus::MAX_RANGE))?, parse_opt("noise", 0.002, 0.1)?))
+}
+
+/// The `check_params` hook: a `range` or `noise` outside its scale is refused before a floating selection drops, so that
+/// neither the pixels, the selection nor the history change.
+pub(crate) fn check_focus_area_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.focusArea" { focus_area_params(p).map(|_| ()) } else { Ok(()) }
+}
+
 fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     let output = parse_output("select.focusArea", p, "selection", false)?;
-    let (range, noise) = (f(p, "range", 0.5).clamp(0.0, 1.0), f(p, "noise", 0.0).clamp(0.0, 1.0));
+    let (range_in, noise_in) = focus_area_params(p)?;
+    let soften_edge = b(p, "softenEdge", false);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let selected = d.doc.selection.is_some();
     // Every output but the selection lands on the active layer: without one it fails, found area or not.
     if output != "selection" && !d.active_layer.is_some_and(|id| d.doc.layer(id).is_some()) {
         return Err(EngineError::Other("no active layer".into()));
     }
-    let empty = || d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
+    let empty_layer = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
     // The active layer's own pixels decide, hidden or not (#27012). A targeted layer mask or channel, and an empty layer
     // with a selection, were not measured and keep the composite unless `sampleAllLayers` says otherwise.
-    let all_layers = b(p, "sampleAllLayers", !pixels_targeted(s) || (selected && empty()));
+    let all_layers = b(p, "sampleAllLayers", !pixels_targeted(s) || (selected && empty_layer));
+    let round2 = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
+    let round3 = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
+    // Nothing found: the output (for every output but the selection), the used `range` and `noise`, and no change.
+    let not_found = |selected: bool, range: f64, noise: f64| {
+        let mut v = json!({ "selected": selected, "changed": false, "range": range, "noise": noise });
+        if output != "selection" {
+            v["output"] = json!(output);
+        }
+        v
+    };
+    let default_range = range_in.unwrap_or_else(|| round2(focus::EMPTY_AUTO_RANGE));
+    let default_noise = noise_in.unwrap_or_else(|| round3(focus::EMPTY_AUTO_NOISE));
     if plain_group_active(s, all_layers) && !selected {
         // A group has no pixels of its own: for Selection output the step is added and nothing is selected; other
         // outputs leave the document and history untouched (#27014). With a selection it was not measured, and the
         // composite is read as before.
         if output == "selection" {
             s.edit("Focus Area", |_, _| Ok(()))?;
-            return Ok(json!({ "selected": false, "changed": false }));
         }
-        return Ok(json!({ "output": output, "selected": false, "changed": false }));
+        return Ok(not_found(false, default_range, default_noise));
     }
     // The new-layer and new-document outputs copy the active layer's own pixels: a layer without any (an adjustment,
     // fill, artboard, frame or group layer) or an empty one leaves nothing to copy, so they answer like nothing found,
@@ -1302,21 +1342,42 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     if matches!(output, "newLayer" | "newLayerWithMask" | "newDocument" | "newDocumentWithMask")
         && d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.surface().is_none_or(|surf| surf.content_bounds().is_empty()))
     {
-        return Ok(json!({ "output": output, "selected": selected, "changed": false }));
+        return Ok(not_found(selected, default_range, default_noise));
     }
-    let region = with_sampler(s, all_layers, |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
-    if output == "selection" {
-        return apply(s, "Focus Area", region.as_ref(), mode(p, "replace"));
+    // Only a layer whose untouched pixels are transparent is blank: a tile-free surface with an opaque default (such as
+    // an imported white Background) still shows that colour over the canvas, so it is measured like any other layer.
+    let transparent_default = d
+        .active_layer
+        .and_then(|id| d.doc.layer(id))
+        .and_then(Layer::surface)
+        .is_some_and(|surf| surf.format().alpha && surf.default_pixel().last().is_none_or(|a| a.is_nan() || *a <= 0.0));
+    if !all_layers && empty_layer && transparent_default {
+        // An empty transparent raster layer has no pixels to select, even when `range`/`noise` would otherwise
+        // yield a zero threshold: leave selection and history unchanged and report the used values.
+        return Ok(not_found(selected, default_range, default_noise));
     }
-    let Some(region) = region.filter(|r| !r.bbox.is_empty() && r.mask.iter().any(|&v| v > 0)) else {
-        return Ok(json!({ "output": output, "selected": selected, "changed": false }));
+    let result =
+        with_sampler(s, all_layers, |smp, doc| focus::focus_area_auto(smp, doc.bounds(), range_in.map(|v| v as f32), noise_in.map(|v| v as f32), soften_edge))?;
+    let used_range = range_in.unwrap_or_else(|| round2(result.range));
+    let used_noise = noise_in.unwrap_or_else(|| round3(result.noise));
+    let mut out = if output == "selection" {
+        apply(s, "Focus Area", result.region.as_ref(), mode(p, "replace"))?
+    } else {
+        let Some(region) = result.region.filter(|r| !r.bbox.is_empty() && r.mask.iter().any(|&v| v > 0)) else {
+            return Ok(not_found(selected, used_range, used_noise));
+        };
+        deliver_output(
+            s,
+            output,
+            Some(matting::region_surface(&region)),
+            OutputOptions { history_label: "Focus Area", new_doc_layer_name: Some("Layer 1"), decontaminate: None },
+        )?
     };
-    deliver_output(
-        s,
-        output,
-        Some(matting::region_surface(&region)),
-        OutputOptions { history_label: "Focus Area", new_doc_layer_name: Some("Layer 1"), decontaminate: None },
-    )
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("range".into(), json!(used_range));
+        obj.insert("noise".into(), json!(used_noise));
+    }
+    Ok(out)
 }
 
 fn refine_params(p: &Value) -> RefineParams {
@@ -1580,7 +1641,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","output":"selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"="selection"} (mode applies to selection output only: the other outputs use the found area as it is, not combined with or limited to the current selection, and layerMask, newLayer and newLayerWithMask clear that selection. newLayer, newLayerWithMask, newDocument and newDocumentWithMask copy the active layer's pixels: when it has none of its own or is empty they find nothing to copy and leave document, selection and history unchanged, with or without a selection. Every output but selection needs an active layer and fails with none, found area or not. A null or other non-string output is refused. Samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step for selection output, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
+            r##"{"range":0..=7.5=auto,"noise":0.002..=0.1=auto,"softenEdge":bool=false,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","output":"selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"="selection"} (range and noise default independently to automatic values computed per image when omitted or null, and the values used are returned as "range" and "noise"; out-of-range values return an error; mode applies to selection output only: the other outputs use the found area as it is, not combined with or limited to the current selection, and layerMask, newLayer and newLayerWithMask clear that selection. newLayer, newLayerWithMask, newDocument and newDocumentWithMask copy the active layer's pixels: when it has none of its own or is empty they find nothing to copy and leave document, selection and history unchanged, with or without a selection. Every output but selection needs an active layer and fails with none, found area or not. A null or other non-string output is refused. Samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step for selection output, and an empty transparent layer is sampled as it is, finds nothing and leaves selection and history unchanged; softenEdge: adds a narrow soft band along the edge instead of a hard binary cut)"##,
             has_focus_area_mode,
             focus_area
         ),
@@ -1590,9 +1651,13 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod focus_area_active_layer_tests;
 #[cfg(test)]
+mod focus_area_edge_tests;
+#[cfg(test)]
 mod focus_area_modes_tests;
 #[cfg(test)]
 mod focus_area_output_tests;
+#[cfg(test)]
+mod focus_area_range_scale_tests;
 #[cfg(test)]
 mod object_hard_edge_tests;
 #[cfg(test)]
