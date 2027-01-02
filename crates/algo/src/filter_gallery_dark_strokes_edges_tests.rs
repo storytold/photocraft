@@ -85,3 +85,37 @@ fn fine_checks_join_in_high_contrast_stripes_up_to_the_right() {
         assert!(up < down * 0.5, "{balance}: {up} up, {down} down");
     }
 }
+
+#[test]
+fn a_curved_gradient_has_no_band_where_its_range_passes_the_cutoff() {
+    let mut s = gray();
+    for x in 0..96 {
+        let v = (x as f32 / 95.0).powi(2);
+        s.fill_rect(Rect::new(x, 0, x + 1, 96), &[v]);
+    }
+    let mut plain = GalleryEffect::new(GalleryFilter::DarkStrokes);
+    plain.set("whiteIntensity", 0.0);
+    plain.set("blackIntensity", 0.0);
+    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![plain] }, B, B, None, 96, Some(B)).read_region(B);
+    for y in [20, 48, 70] {
+        for x in 12..84 {
+            let v = (x as f32 / 95.0).powi(2);
+            assert!((out[y * 96 + x] - v).abs() < 0.02, "({x}, {y}): {} for {v}", out[y * 96 + x]);
+        }
+    }
+}
+
+#[test]
+fn a_narrow_line_keeps_its_centre() {
+    for width in [3, 7, 9, 13] {
+        let mut s = gray();
+        s.fill_rect(B, &[1.0]);
+        s.fill_rect(Rect::new(48, 0, 48 + width, 96), &[0.0]);
+        let out = draw(&s, 5.0, 0.0, 96);
+        let mid = 48 + width as usize / 2;
+        for y in [20, 48, 70] {
+            assert!(out[y * 96 + mid] < 0.2, "{width}: {}", out[y * 96 + mid]);
+            assert!(out[y * 96 + 30] > 0.9);
+        }
+    }
+}

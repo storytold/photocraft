@@ -1132,33 +1132,56 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                     let mut hi = *p;
                     let mut sum = [0.0; 3];
                     let mut variation = [0.0; 3];
+                    let mut sharpest = [0.0f32; 3];
                     let mut prev = *p;
+                    // The same scan across the other diagonal, to tell a thin
+                    // line from the tip of a corner.
+                    let (mut cross_lo, mut cross_hi) = (*p, *p);
+                    let mut cross_variation = [0.0; 3];
+                    let mut cross_prev = *p;
                     for k in 0..SAMPLES {
                         let xx = (x + k).saturating_sub(RADIUS).min(w - 1);
                         let yy = (y + RADIUS).saturating_sub(k).min(h - 1);
                         let q = src[yy * w + xx];
+                        let cy = (y + k).saturating_sub(RADIUS).min(h - 1);
+                        let r = src[cy * w + xx];
                         for c in 0..3 {
                             lo[c] = lo[c].min(q[c]);
                             hi[c] = hi[c].max(q[c]);
                             sum[c] += q[c];
+                            cross_lo[c] = cross_lo[c].min(r[c]);
+                            cross_hi[c] = cross_hi[c].max(r[c]);
                             if k > 0 {
-                                variation[c] += (q[c] - prev[c]).abs();
+                                let step = (q[c] - prev[c]).abs();
+                                variation[c] += step;
+                                sharpest[c] = sharpest[c].max(step);
+                                cross_variation[c] += (r[c] - cross_prev[c]).abs();
                             }
                         }
                         prev = q;
+                        cross_prev = r;
                     }
                     // Restore the two sides of a single edge. When the stroke
                     // crosses several edges, let dark runs join into stripes.
+                    // Gradual changes have no edge to restore, and a narrow
+                    // feature that is just as narrow across the other diagonal
+                    // is a line, which stays as it is.
                     let stroke = std::array::from_fn(|c| {
                         let span = hi[c] - lo[c];
                         if span <= 0.08 {
                             return p[c];
                         }
-                        let level = (sum[c] / SAMPLES as f32 - lo[c]) / span;
+                        let edge = smoothstep(0.25, 0.5, sharpest[c] / span);
                         let repeated = variation[c] > 2.5 * span;
+                        let cross_span = cross_hi[c] - cross_lo[c];
+                        let narrow = |v: f32, s: f32| s > 0.08 && v > 1.5 * s;
+                        if !repeated && narrow(variation[c], span) && narrow(cross_variation[c], cross_span) {
+                            return p[c];
+                        }
+                        let level = (sum[c] / SAMPLES as f32 - lo[c]) / span;
                         let weight = if repeated { smoothstep(0.46, 0.79, level) } else { smoothstep(0.44, 0.56, level) };
                         let amount = if repeated { 1.0 } else { 1.0 - bars };
-                        p[c] + (lo[c] + span * weight - p[c]) * amount
+                        p[c] + (lo[c] + span * weight - p[c]) * amount * edge
                     });
                     let d = map(stroke, |v| v * (1.0 - bi * 0.85));
                     let li = map(stroke, |v| v + (1.0 - v) * wi * 0.5);
