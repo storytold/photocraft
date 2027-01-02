@@ -21,7 +21,7 @@ fn faces_keep_each_pixels_coverage_and_never_pull_in_hidden_colour() {
         src.data[2] = f32::NAN;
         for level_based in [true, false] {
             for (kind, solid_front) in [(ExtrudeType::Blocks, false), (ExtrudeType::Blocks, true), (ExtrudeType::Pyramids, false)] {
-                let spec = ExtrudeSpec { kind, size: 16.0, depth, level_based, solid_front, mask_incomplete: false, seed: 17 };
+                let spec = ExtrudeSpec { kind, size: 16.0, depth, level_based, solid_front, mask_incomplete: false, incomplete_bounds: bounds, seed: 17 };
                 let result = extrude(&src, bounds, &ctx, &spec);
                 assert_eq!(src.data.len(), result.len());
                 let mut shaded = false;
@@ -52,7 +52,7 @@ fn thin_feature_between_sparse_samples_still_extrudes() {
         px.copy_from_slice(&if x == 1 { [0.2 + y as f32 / 40.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 0.0] });
     }
     for (kind, level_based) in [(ExtrudeType::Blocks, false), (ExtrudeType::Pyramids, false), (ExtrudeType::Pyramids, true)] {
-        let spec = ExtrudeSpec { kind, size: 16.0, depth: 30.0, level_based, solid_front: false, mask_incomplete: false, seed: 0 };
+        let spec = ExtrudeSpec { kind, size: 16.0, depth: 30.0, level_based, solid_front: false, mask_incomplete: false, incomplete_bounds: bounds, seed: 0 };
         let result = extrude(&src, bounds, &ctx, &spec);
         let mut changed = false;
         for (p, q) in src.data.as_chunks::<4>().0.iter().zip(result.as_chunks::<4>().0) {

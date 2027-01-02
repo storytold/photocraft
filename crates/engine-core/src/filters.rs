@@ -365,6 +365,41 @@ fn filter_error(error: algo::ApplyError) -> EngineError {
     if error.is_cancelled() { EngineError::Cancelled } else { EngineError::Other(error.to_string()) }
 }
 
+/// Rows scanned per band by [`is_hard_rect`], so the coverage buffer stays small.
+const RECT_BAND_ROWS: i32 = 64;
+
+/// Whether `selection`, as far as it lies on `canvas`, is a hard-edged rectangle: nothing selected outside its own
+/// bounds and every pixel inside fully selected. A feathered, partly selected or non-rectangular selection is not.
+/// An empty one is, as it frames nothing.
+fn is_hard_rect(selection: &photocraft_raster::Surface, canvas: Rect) -> bool {
+    if selection.default_pixel().first().copied().unwrap_or(0.0) > 0.0 {
+        return false;
+    }
+    let bounds = selection.content_bounds();
+    if bounds.is_empty() {
+        return true;
+    }
+    let area = bounds.intersect(&canvas);
+    let channels = selection.channels().max(1);
+    let mut y = area.y0;
+    while y < area.y1 {
+        let y1 = y.saturating_add(RECT_BAND_ROWS).min(area.y1);
+        let Ok(band) = selection.try_read_region(Rect::new(area.x0, y, area.x1, y1)) else { return false };
+        if !band.chunks_exact(channels).all(|px| px[0] >= 1.0) {
+            return false;
+        }
+        y = y1;
+    }
+    true
+}
+
+/// Whether filter `fp` places its pattern or grid by the canvas rather than the selection's bounds: always for the
+/// filters `sizes_by_canvas` names, and for Extrude only under a hard-edged rectangular selection (or none), as
+/// measured (#29803). Under any other selection its grid keeps following the selection's bounds, as before.
+pub(crate) fn frame_by_canvas(fp: &FilterParams, selection: Option<&photocraft_raster::Surface>, canvas: Rect) -> bool {
+    fp.sizes_by_canvas() || (fp.sizes_by_canvas_under_hard_rect() && selection.is_none_or(|s| is_hard_rect(s, canvas)))
+}
+
 /// Whether the filter turns whole rows of the layer, its pixels past the canvas included (measured, #32458).
 fn turns_rows(params: &FilterParams) -> bool {
     matches!(params, FilterParams::Wind { method: algo::WindMethod::Stagger, .. })
@@ -933,8 +968,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
             // Fibers place and size their pattern by the canvas either way, and Offset moves the
             // whole canvas; the selection masks them. Trace Contour compares pixels with neighbours past the selection.
+            // Extrude does so under a hard-edged rectangular selection only (#29803).
             let doc_bounds = doc.bounds();
-            let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
+            let bounds =
+                if frame_by_canvas(&fp, selection.as_ref(), doc_bounds) { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             // Stagger turns the rows of a whole layer mask, as wide as its layer (measured, #32458).
             let whole_mask =
                 turns_rows(&fp) && sel_bounds.is_none_or(|b| b.is_empty()) && crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Mask;

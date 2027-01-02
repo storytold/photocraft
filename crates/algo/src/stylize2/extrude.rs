@@ -89,7 +89,7 @@ impl BlockPass<'_> {
         let ((x0, y0), cs, half) = (self.origin, self.cs, self.half);
         let r = Rect::new(x0 + cx * cs, y0 + cy * cs, x0 + (cx + 1) * cs, y0 + (cy + 1) * cs);
         let clipped = r.intersect(&self.b);
-        if self.spec.mask_incomplete && clipped != r {
+        if self.spec.mask_incomplete && self.spec.incomplete(&r) {
             return Some(());
         }
         let col = self.cell_colour(clipped);
@@ -134,6 +134,15 @@ impl BlockPass<'_> {
         let (half, n) = (self.half, self.src.ch);
         let (mx, my) = block.m;
         let (ox, oy) = block.o;
+        if self.spec.mask_incomplete {
+            let cs = self.cs;
+            let gx = (x - self.origin.0).div_euclid(cs);
+            let gy = (y - self.origin.1).div_euclid(cs);
+            let cell = Rect::new(self.origin.0 + gx * cs, self.origin.1 + gy * cs, self.origin.0 + (gx + 1) * cs, self.origin.1 + (gy + 1) * cs);
+            if self.spec.incomplete(&cell) {
+                return Some(());
+            }
+        }
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let i = (y - self.out.y0) as usize * self.out.width() as usize + (x - self.out.x0) as usize;
         let height = heights.get_mut(i)?;
