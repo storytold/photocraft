@@ -184,6 +184,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         slot.document.and_then(|id| app.session.documents().iter().find(|st| st.doc.id == id)).map(|st| (st.doc.id, st.revision, st.active_layer));
     let source_document = slot.document.and_then(|id| app.session.documents().iter().find(|st| st.doc.id == id)).map(|st| Arc::downgrade(&st.doc));
     let (display, display_key) = canvas_display(app, &st.doc, None);
+    let sample = if tool == Tool::Healing { app.ui.tool_options.healing_sample.as_str() } else { app.ui.tool_options.clone_sample.as_str() };
     // The overlay shows the source at full strength whatever the brush Opacity and Flow; only the
     // panel's overlay Opacity applies (measured in #13177).
     let key = format!(
@@ -193,7 +194,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         st.active_layer,
         at.map(f64::to_bits),
         slot.layer,
-        app.ui.tool_options.clone_sample,
+        sample,
         display_key,
         overlay.invert,
         overlay.blend,
@@ -223,9 +224,9 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
             ),
         };
         let mut buf = if tool == Tool::Healing {
-            photocraft_engine::retouch_cmds::healing_preview_with_options(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap, ignore_adjustments)
+            photocraft_engine::retouch_cmds::healing_preview_with_options(&app.session, rect, &map, sample, wrap, ignore_adjustments)
         } else {
-            photocraft_engine::retouch_cmds::clone_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
+            photocraft_engine::retouch_cmds::clone_preview_periodic(&app.session, rect, &map, sample, wrap)
         }
         .ok()?;
         if overlay.invert {

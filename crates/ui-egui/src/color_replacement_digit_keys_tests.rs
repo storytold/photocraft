@@ -80,12 +80,12 @@ fn modifiers_and_double_zero_preserve_color_replacement_and_layer_state() {
     assert_eq!(a.ui.tool_options.cr_tolerance, 100.0, "unmeasured 00 keeps the first zero's value");
     assert_eq!(layer(&a), before_layer);
     let brush = (*a.session.tools.brush).clone();
-    let opacity = a.ui.tool_options.fill_opacity;
+    let opacity = (a.ui.tool_options.fill_opacity, a.ui.tool_options.bucket_opacity);
     let bg_tolerance = a.ui.tool_options.bg_tolerance;
     a.ui.tool = Tool::ColorReplacement;
     press(&mut a, 3, false, 9000.0);
     assert_eq!(*a.session.tools.brush, brush);
-    assert_eq!(a.ui.tool_options.fill_opacity, opacity);
+    assert_eq!((a.ui.tool_options.fill_opacity, a.ui.tool_options.bucket_opacity), opacity);
     assert_eq!(a.ui.tool_options.bg_tolerance, bg_tolerance);
 }
 #[test]

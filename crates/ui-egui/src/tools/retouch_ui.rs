@@ -78,7 +78,13 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     let behind = stroke_tool == Tool::CloneStamp && app.ui.tool == Tool::CloneStamp && app.session.tools.brush.behind;
     let mode = if behind { "Behind" } else { crate::blend_keys::brush_tool_mode(app.ui.tool, app.session.tools.brush.mode).label() };
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
-    let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
+    let sample = if clone_stamp_indexed(app) {
+        "current"
+    } else if stroke_tool == Tool::Healing {
+        o.healing_sample.as_str()
+    } else {
+        o.clone_sample.as_str()
+    };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
     let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": crate::view_cmds::pattern_preview_on(app)});
     if stroke_tool == Tool::Healing {

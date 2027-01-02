@@ -17,6 +17,7 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app.run("layer.new.layer", json!({})).unwrap();
     app.ui.tool = tool;
     app.ui.tool_options.fill_opacity = 50.0;
+    app.ui.tool_options.bucket_opacity = 50.0;
     app
 }
 
@@ -32,9 +33,9 @@ fn shift_digits_set_the_bucket_opacity() {
     let rows = [(D::SecondOne, 10.0), (D::SecondThree, 30.0), (D::SecondFive, 50.0), (D::SecondNine, 90.0), (D::SecondZero, 100.0)];
     for (digit, want) in rows {
         let mut a = app(Tool::PaintBucket);
-        a.ui.tool_options.fill_opacity = 42.0;
+        a.ui.tool_options.bucket_opacity = 42.0;
         assert!(fire(&mut a, digit, 0.0), "{digit:?} is taken");
-        assert_eq!(a.ui.tool_options.fill_opacity, want, "{digit:?}");
+        assert_eq!(a.ui.tool_options.bucket_opacity, want, "{digit:?}");
     }
 }
 
@@ -43,28 +44,28 @@ fn two_fast_shift_digits_set_a_two_digit_bucket_opacity() {
     let mut a = app(Tool::PaintBucket);
     fire(&mut a, D::SecondTwo, 0.0);
     fire(&mut a, D::SecondFive, 0.1);
-    assert_eq!(a.ui.tool_options.fill_opacity, 25.0);
+    assert_eq!(a.ui.tool_options.bucket_opacity, 25.0);
     // Slow ones are two single values.
     fire(&mut a, D::SecondTwo, 5.0);
     fire(&mut a, D::SecondFive, 10.0);
-    assert_eq!(a.ui.tool_options.fill_opacity, 50.0);
+    assert_eq!(a.ui.tool_options.bucket_opacity, 50.0);
 }
 
 #[test]
 fn plain_bucket_digits_and_tools_with_a_flow_keep_their_behaviour() {
     let mut a = app(Tool::PaintBucket);
     fire(&mut a, D::OpacityThree, 0.0);
-    assert_eq!(a.ui.tool_options.fill_opacity, 30.0, "plain 3");
+    assert_eq!(a.ui.tool_options.bucket_opacity, 30.0, "plain 3");
     fire(&mut a, D::OpacityFour, 5.0);
     fire(&mut a, D::OpacityFive, 5.1);
-    assert_eq!(a.ui.tool_options.fill_opacity, 45.0, "plain 4 then 5");
+    assert_eq!(a.ui.tool_options.bucket_opacity, 45.0, "plain 4 then 5");
 
     // The Brush's Shift digits still set its Flow, not its Opacity or the bucket's.
     let mut b = app(Tool::Brush);
     b.run("tools.setBrush", json!({"brush": {"opacity": 1.0, "flow": 1.0}})).unwrap();
     fire(&mut b, D::SecondThree, 0.0);
     let brush = &b.session.tools.brush;
-    assert_eq!((brush.opacity, brush.flow, b.ui.tool_options.fill_opacity), (1.0, 0.3, 50.0));
+    assert_eq!((brush.opacity, brush.flow, b.ui.tool_options.bucket_opacity, b.ui.tool_options.fill_opacity), (1.0, 0.3, 50.0, 50.0));
 
     // The Gradient's Shift digits were not measured and still change nothing.
     let mut g = app(Tool::Gradient);
@@ -82,7 +83,7 @@ fn shift_number_key_works_in_the_app() {
         let mut a = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         a.run("file.new", json!({"width": 32, "height": 32})).unwrap();
         a.ui.tool = Tool::PaintBucket;
-        a.ui.tool_options.fill_opacity = 50.0;
+        a.ui.tool_options.bucket_opacity = 50.0;
         a
     });
     h.run_steps(4);
@@ -90,5 +91,5 @@ fn shift_number_key_works_in_the_app() {
         h.event(Event::Key { key: Key::Num3, physical_key: Some(Key::Num3), pressed, repeat: false, modifiers: Modifiers::SHIFT });
     }
     h.run_steps(2);
-    assert_eq!(h.state().ui.tool_options.fill_opacity, 30.0);
+    assert_eq!(h.state().ui.tool_options.bucket_opacity, 30.0);
 }

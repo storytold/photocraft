@@ -1318,7 +1318,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             let o = &app.ui.tool_options;
             let d = d();
             assert_eq!((o.feather(Tool::Lasso), o.magic_wand_tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
-            assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
+            assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.bucket_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 1.0, 256.0));
             let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
             assert_eq!((o.pattern_stamp_angle, o.rect_marquee.width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
             assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");

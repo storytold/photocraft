@@ -34,7 +34,7 @@ fn bar(tool: Tool) -> H {
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = tool;
     app.ui.tool_options.bucket_tolerance = 32.0;
-    app.ui.tool_options.fill_opacity = 37.0;
+    app.ui.tool_options.bucket_opacity = 37.0;
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
@@ -120,7 +120,7 @@ fn a_fractional_opacity_rounds_without_an_alert() {
     for (typed, want) in [("50.5", 51.0), ("50.4", 50.0), ("1.4", 1.0), ("99.6", 100.0)] {
         let mut h = bar(Tool::PaintBucket);
         type_into(&mut h, "Opacity", typed);
-        assert_eq!(h.state().ui.tool_options.fill_opacity, want, "{typed}");
+        assert_eq!(h.state().ui.tool_options.bucket_opacity, want, "{typed}");
         assert!(alerts(&h).is_empty(), "{typed}: no alert, got {:?}", alerts(&h));
     }
 }
@@ -130,7 +130,7 @@ fn opacity_past_1_100_takes_the_closest_value_and_alerts() {
     for (typed, want) in [("150", 100.0), ("0", 1.0), ("-3", 1.0)] {
         let mut h = bar(Tool::PaintBucket);
         type_into(&mut h, "Opacity", typed);
-        assert_eq!(h.state().ui.tool_options.fill_opacity, want, "{typed}");
+        assert_eq!(h.state().ui.tool_options.bucket_opacity, want, "{typed}");
         assert_eq!(alerts(&h), vec![OPACITY_ALERT.to_string()], "{typed}: one alert");
     }
 }
@@ -140,7 +140,7 @@ fn opacity_in_range_rounds_to_a_whole_percent_without_an_alert() {
     for (typed, want) in [("50.5", 51.0), ("50.4", 50.0), ("100", 100.0), ("1", 1.0), ("abc", 37.0)] {
         let mut h = bar(Tool::PaintBucket);
         type_into(&mut h, "Opacity", typed);
-        assert_eq!(h.state().ui.tool_options.fill_opacity, want, "{typed}");
+        assert_eq!(h.state().ui.tool_options.bucket_opacity, want, "{typed}");
         assert!(alerts(&h).is_empty(), "{typed}: no alert, got {:?}", alerts(&h));
     }
 }

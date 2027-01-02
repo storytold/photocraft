@@ -416,19 +416,19 @@ pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
     let clone_stamp = app.ui.tool == Tool::CloneStamp;
     let indexed = crate::retouch_ui::clone_stamp_indexed(app);
     {
-        let (aligned, clone_sample) = if app.ui.tool == Tool::Healing {
-            bind_tracked!(app.ui.tool_options => healing_aligned, clone_sample)
+        let (aligned, sample_choice) = if app.ui.tool == Tool::Healing {
+            bind_tracked!(app.ui.tool_options => healing_aligned, healing_sample)
         } else {
             bind_tracked!(app.ui.tool_options => clone_aligned, clone_sample)
         };
         check(ui, tl!("Aligned"), aligned, true, clone_stamp.then(|| tl!("Keep the same source offset between strokes")));
         let samples = string_entries(&[("current", tl!("Current Layer")), ("currentAndBelow", tl!("Current & Below")), ("all", tl!("All Layers"))]);
         let mut greyed = "current".to_owned();
-        let sample = if indexed { Bind::bound(&mut greyed) } else { clone_sample };
+        let sample = if indexed { Bind::bound(&mut greyed) } else { sample_choice };
         choose(ui, tl!("Sample"), sample, &samples, !indexed, clone_stamp.then(|| tl!("Choose which layers to sample")));
     }
     let alert = if app.ui.tool == Tool::Healing {
-        let enabled = matches!(app.ui.tool_options.clone_sample.as_str(), "currentAndBelow" | "all");
+        let enabled = matches!(app.ui.tool_options.healing_sample.as_str(), "currentAndBelow" | "all");
         let ignore_adjustments = bind_tracked!(app.ui.tool_options => healing_ignore_adjustments);
         ToggleButton::new(tl!("Ignore adjustment layers"), ignore_adjustments)
             .icon(IconId::new("ban"))

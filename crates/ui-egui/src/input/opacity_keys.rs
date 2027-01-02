@@ -134,12 +134,10 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         }
         // The field starts at 1%. The Paint Bucket's `00` is 100%, as the Brush's is (#17742); the
         // Gradient's was not measured, so it keeps the 1% the field can hold.
-        (Target::ToolOpacity, false) => {
-            app.ui.tool_options.fill_opacity = match tool {
-                Tool::PaintBucket if percent <= 0.0 => 100.0,
-                _ => percent.max(1.0),
-            }
-        }
+        (Target::ToolOpacity, false) => match tool {
+            Tool::PaintBucket => app.ui.tool_options.bucket_opacity = if percent <= 0.0 { 100.0 } else { percent },
+            _ => app.ui.tool_options.fill_opacity = percent.max(1.0),
+        },
         // The Tolerance field starts at 1%; `00` (0%) keeps today's value rather than guessing.
         (Target::BgTolerance, false) if percent >= 1.0 => app.ui.tool_options.bg_tolerance = percent,
         // The field starts at 1%; an unmeasured 00 keeps its existing value.
@@ -218,21 +216,30 @@ mod tests {
     }
 
     /// Everything a number key can change: brush opacity, brush flow, layer opacity, layer fill, the Gradient and Paint
-    /// Bucket opacity, the Background Eraser tolerance and the Burn and Dodge exposure, each as a fraction.
-    fn snap(app: &PhotocraftApp) -> [f32; 7] {
+    /// Bucket opacities, the Background Eraser tolerance and the Burn and Dodge exposure, each as a fraction.
+    fn snap(app: &PhotocraftApp) -> [f32; 8] {
         let st = app.session.active().unwrap();
         let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
         let b = &app.session.tools.brush;
         let o = &app.ui.tool_options;
-        [b.opacity, b.flow, l.opacity, l.fill_opacity, o.fill_opacity / 100.0, o.bg_tolerance / 100.0, o.tone(app.ui.tool).exposure / 100.0]
+        [
+            b.opacity,
+            b.flow,
+            l.opacity,
+            l.fill_opacity,
+            o.fill_opacity / 100.0,
+            o.bucket_opacity / 100.0,
+            o.bg_tolerance / 100.0,
+            o.tone(app.ui.tool).exposure / 100.0,
+        ]
     }
 
-    fn assert_snap(got: [f32; 7], base: [f32; 7], changes: &[(usize, f32)], what: &str) {
+    fn assert_snap(got: [f32; 8], base: [f32; 8], changes: &[(usize, f32)], what: &str) {
         let mut want = base;
         for (at, v) in changes {
             want[*at] = *v;
         }
-        for i in 0..7 {
+        for i in 0..8 {
             assert!((got[i] - want[i]).abs() < 1e-6, "{what}: field {i} is {} not {}", got[i], want[i]);
         }
     }
@@ -241,9 +248,10 @@ mod tests {
     const FLOW: usize = 1;
     const LAYER: usize = 2;
     const FILL: usize = 3;
-    const TOOL_OPACITY: usize = 4;
-    const TOLERANCE: usize = 5;
-    const EXPOSURE: usize = 6;
+    const GRADIENT_OPACITY: usize = 4;
+    const BUCKET_OPACITY: usize = 5;
+    const TOLERANCE: usize = 6;
+    const EXPOSURE: usize = 7;
 
     #[test]
     fn digit_keys_set_each_tools_value() {
@@ -260,8 +268,8 @@ mod tests {
             ("history brush shift", Tool::HistoryBrush, false, D::SecondFour, &[(FLOW, 0.4)]),
             ("clone stamp plain", Tool::CloneStamp, false, D::OpacitySeven, &[(OPACITY, 0.7)]),
             ("clone stamp shift", Tool::CloneStamp, false, D::SecondFour, &[(FLOW, 0.4)]),
-            ("paint bucket sets the tool opacity", Tool::PaintBucket, false, D::OpacityTwo, &[(TOOL_OPACITY, 0.2)]),
-            ("gradient sets the tool opacity", Tool::Gradient, false, D::OpacityEight, &[(TOOL_OPACITY, 0.8)]),
+            ("paint bucket sets the bucket opacity", Tool::PaintBucket, false, D::OpacityTwo, &[(BUCKET_OPACITY, 0.2)]),
+            ("gradient sets the gradient opacity", Tool::Gradient, false, D::OpacityEight, &[(GRADIENT_OPACITY, 0.8)]),
             ("move plain sets the layer opacity", Tool::Move, false, D::OpacitySix, &[(LAYER, 0.6)]),
             ("move shift sets the layer fill", Tool::Move, false, D::SecondThree, &[(FILL, 0.3)]),
             ("background eraser sets the tolerance", Tool::BackgroundEraser, false, D::OpacityFive, &[(TOLERANCE, 0.5)]),

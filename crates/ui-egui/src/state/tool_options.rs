@@ -536,7 +536,13 @@ pub struct ToolOptions {
     /// Classic gradient › Transparency (#12009): the gradient's opacity stops apply. On by default
     /// and after Reset Tool.
     pub gradient_transparency: bool,
+    /// Gradient › Opacity, 1..=100 (#33320). Paint Bucket has its own (`bucket_opacity`). Stored
+    /// under a new key so the `fill_opacity` of an older file is known to be from when the two
+    /// shared it (`tool_memory::upgrade`).
+    #[serde(rename = "gradient_opacity")]
     pub fill_opacity: f32,
+    /// Paint Bucket › Opacity, 1..=100 (#33320).
+    pub bucket_opacity: f32,
     /// Paint Bucket fill source: false = Foreground colour, true = Pattern (Patterns panel selection).
     pub bucket_fill_pattern: bool,
     /// Paint Bucket › Mode (any layer mode; Clear is `bucket_clear`).
@@ -607,8 +613,13 @@ pub struct ToolOptions {
     /// Pattern Stamp's own pattern, separate from the shared selection Fill and the Paint Bucket
     /// read (#12868). `None` follows the shared selection until the tool chooses or resets one.
     pub pattern_stamp_pattern: Option<String>,
-    /// current | currentAndBelow | all
+    /// Clone Stamp › Sample: current | currentAndBelow | all (#33320). Healing Brush has its own
+    /// (`healing_sample`). Stored under a new key so the `clone_sample` of an older file is known
+    /// to be from when the two shared it (`tool_memory::upgrade`).
+    #[serde(rename = "clone_stamp_sample")]
     pub clone_sample: String,
+    /// Healing Brush › Sample: current | currentAndBelow | all (#33320).
+    pub healing_sample: String,
     /// Healing Brush: sample the composite with adjustment layers hidden.
     pub healing_ignore_adjustments: bool,
     /// Healing Brush › Mode: Replace, which copies the source without healing (#12101). Like the
@@ -1228,6 +1239,7 @@ impl Default for ToolOptions {
             gradient_method: default_gradient_method(),
             gradient_transparency: true,
             fill_opacity: 100.0,
+            bucket_opacity: 100.0,
             bucket_fill_pattern: false,
             bucket_blend_mode: photocraft_color::BlendMode::Normal,
             bucket_clear: false,
@@ -1260,6 +1272,7 @@ impl Default for ToolOptions {
             pattern_stamp_angle: 0.0,
             pattern_stamp_pattern: None,
             clone_sample: "current".into(),
+            healing_sample: "current".into(),
             healing_ignore_adjustments: false,
             healing_replace: false,
             healing_source: "sampled".into(),

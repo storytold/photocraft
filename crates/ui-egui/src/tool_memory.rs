@@ -800,6 +800,8 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_transform(o);
     upgrade_tone(o);
     upgrade_shared_fill(o);
+    upgrade_shared_opacity(o);
+    upgrade_shared_sample(o);
     upgrade_shared_strength(o);
     upgrade_selection_edges(o);
     upgrade_marquee(o);
@@ -934,6 +936,24 @@ fn upgrade_shared_fill(o: &mut Map<String, Value>) {
             for key in keys {
                 put(o, &[], key, v.clone());
             }
+        }
+    }
+}
+
+/// Gradient and Paint Bucket shared one Opacity (#33320): each takes the old value.
+fn upgrade_shared_opacity(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("fill_opacity").filter(Value::is_number) {
+        for key in ["gradient_opacity", "bucket_opacity"] {
+            put(o, &[], key, v.clone());
+        }
+    }
+}
+
+/// Clone Stamp and Healing Brush shared one Sample (#33320): each takes the old value.
+fn upgrade_shared_sample(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("clone_sample").filter(Value::is_string) {
+        for key in ["clone_stamp_sample", "healing_sample"] {
+            put(o, &[], key, v.clone());
         }
     }
 }
@@ -1114,6 +1134,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     }
     drop_default_edges(o);
     fit(&mut o.fill_opacity, 1.0, 100.0, d.fill_opacity);
+    fit(&mut o.bucket_opacity, 1.0, 100.0, d.bucket_opacity);
     fit(&mut o.type_size, TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32, d.type_size);
     fit(&mut o.pattern_stamp_scale, 1.0, 1000.0, d.pattern_stamp_scale);
     fit(&mut o.pattern_stamp_angle, -180.0, 180.0, d.pattern_stamp_angle);
@@ -1274,6 +1295,10 @@ mod tests {
                 "magnetic_width": 30.0,
                 "strength": 80.0,
                 "smudge_strength": 20.0,
+                "fill_opacity": 40.0,
+                "bucket_opacity": 75.0,
+                "clone_sample": "all",
+                "healing_sample": "currentAndBelow",
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
                 "tone_range": "highlights",
@@ -1297,6 +1322,8 @@ mod tests {
         assert_eq!((o.eyedropper.size.pixels(), o.eyedropper.source), (5, SampleSource::Current));
         assert_eq!(o.magnetic.width, 30.0);
         assert_eq!((o.strength, o.sharpen_strength, o.smudge_strength), (80.0, 80.0, 20.0), "the shared Strength fills the tools without their own");
+        assert_eq!((o.fill_opacity, o.bucket_opacity), (40.0, 75.0), "the shared Opacity fills the tool without its own");
+        assert_eq!((o.clone_sample.as_str(), o.healing_sample.as_str()), ("all", "currentAndBelow"), "the shared Sample fills the tool without its own");
         assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
         // Dodge and Burn each take the values they shared (#33244).
@@ -1316,6 +1343,8 @@ mod tests {
             "eyedropper_size",
             "magnetic_width",
             "strength",
+            "fill_opacity",
+            "clone_sample",
             "transform_reference_point",
             "pen_rubber_band",
             "tone_range",
