@@ -82,7 +82,8 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
 }
 
 /// The dedicated Masks page for a shape layer's path (#31403): thumbnail and `Shape Path` name,
-/// Add Layer Mask and Target Shape Path buttons, Density and Feather through `layer.vectorMask.edit`,
+/// Add Layer Mask and Target Shape Path buttons (pressed while the shape's path is the target path, and targeting it
+/// when clicked), Density and Feather through `layer.vectorMask.edit`,
 /// greyed Refine buttons, and the four-button mask footer.
 pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let LayerContent::Shape(sh) = &layer.content else { return };
@@ -90,7 +91,12 @@ pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer
         return;
     }
     let gap = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.tokens.space.gap.row);
-    let add_mask = {
+    // The button is pressed while this shape's own path is the one path commands act on: not while a saved path, the
+    // shown Work Path or another layer's path takes precedence, nor after a Path Selection click put the path away.
+    let shape_path_targeted = app.session.active().is_some_and(|st| st.active_layer == Some(layer.id))
+        && crate::vector_ui::active_path_name(app).as_deref() == Some("layer")
+        && !crate::vector_ui::active_path_is_saved(app);
+    let (add_mask, target_path) = {
         let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
         let preview = VectorMask { path: sh.path.clone(), enabled: true, linked: true, density: 1.0, feather: 0.0 };
         let thumb_key = {
@@ -111,8 +117,13 @@ pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer
                 .enabled(layer.mask.is_none())
                 .show(ui)
                 .clicked();
-            IconButton::new(IconId::new("vector-shape")).label(tl!("Target Shape Path")).tooltip(tl!("Target Shape Path")).selected(true).show(ui);
-            add
+            let target = IconButton::new(IconId::new("vector-shape"))
+                .label(tl!("Target Shape Path"))
+                .tooltip(tl!("Target Shape Path"))
+                .selected(shape_path_targeted)
+                .show(ui)
+                .clicked();
+            (add, target)
         })
         .inner
     };
@@ -136,11 +147,17 @@ pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer
     // A live shape selected beside another layer may be shown while that layer is active: the mask target and the
     // path Make Selection reads both belong to the active layer, so the shown shape becomes the active one first, the
     // selection kept.
-    let shown_is_active = !(add_mask || load_selection)
+    let shown_is_active = !(add_mask || load_selection || target_path)
         || app.session.active().is_none_or(|st| st.active_layer == Some(layer.id))
         || app.run("layer.select", json!({"layer": layer.id.0, "mode": "add"})).is_ok();
     if !shown_is_active {
         return;
+    }
+    if target_path {
+        // As a click on the layer's row in the Paths panel: the shape's path is the target path commands act on, ahead
+        // of a saved path or the Work Path, and a Path Selection click no longer leaves it put away.
+        app.ui.unselected_shape_path = None;
+        crate::vector_ui::select_layer_path(app, layer.id.0);
     }
     if add_mask {
         let _ = app.run("layer.layerMask.revealAll", json!({"layer": layer.id.0}));

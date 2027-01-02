@@ -179,6 +179,41 @@ fn load_selection_from_shape_path_selects_rectangle_area_in_one_step() {
 }
 
 #[test]
+fn target_shape_path_follows_and_sets_the_target_path() {
+    use craft::draw::ui::paths::PathsEvent;
+    let mut session = live_rect_session();
+    session.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": true, "knots": [[40, 40], [60, 40], [60, 60]]}]}})).unwrap();
+    let mut h = harness(session);
+    h.get_by_role_and_label(Role::Tab, "Masks").click();
+    frames(&mut h, 3);
+    let pressed = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::Button, "Target Shape Path").accesskit_node().toggled();
+    assert_eq!(pressed(&h), Some(Toggled::True), "the shape's path is the target by default");
+
+    // A saved path selected in the Paths panel takes the target.
+    crate::vector_ui::apply_paths_event(h.state_mut(), PathsEvent::Select(Some(crate::direct_select::PathRef::Saved(0))));
+    frames(&mut h, 3);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("Path 1"));
+    assert_eq!(pressed(&h), Some(Toggled::False), "a saved path is the target, not the shape's");
+
+    // Clicking the button targets the shape's path again: path commands then act on it.
+    h.get_by_role_and_label(Role::Button, "Target Shape Path").click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("layer"));
+    assert_eq!(crate::vector_ui::active_path_name(h.state()).as_deref(), Some("layer"));
+    assert_eq!(pressed(&h), Some(Toggled::True), "the shape's path is the target again");
+
+    // A Path Selection click that put the shape's path away leaves the button released; the click targets it again.
+    h.state_mut().ui.tool_options.path_select_all_layers = false;
+    h.state_mut().ui.unselected_shape_path = crate::direct_select::Owner::current(h.state());
+    frames(&mut h, 3);
+    assert_eq!(pressed(&h), Some(Toggled::False), "an unselected shape path is not the target");
+    h.get_by_role_and_label(Role::Button, "Target Shape Path").click();
+    frames(&mut h, 3);
+    assert_eq!(pressed(&h), Some(Toggled::True));
+    assert_eq!(crate::vector_ui::active_path_name(h.state()).as_deref(), Some("layer"));
+}
+
+#[test]
 fn load_selection_from_a_stroke_only_shape_selects_the_path_area_not_the_stroke() {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
