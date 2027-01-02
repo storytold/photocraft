@@ -305,6 +305,26 @@ fn the_output_conditions_names_are_typed_written_and_remembered() {
     assert_eq!(again(&mut h), json!(""), "the working CMYK is another profile now, which FOGRA39 doesn't name");
 }
 
+/// A name pasted with a tab in it (a spreadsheet cell) is saved on one line, as the save commands take it: the
+/// recorded step plays back.
+#[test]
+fn a_condition_name_pasted_with_a_tab_records_a_step_that_plays_back() {
+    let (mut h, _writes) = pdf_app("t.pdf");
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2010"));
+    set(&mut h, "section", json!("output"));
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Output Condition").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Paste("Press\tA".into()));
+    h.run_steps(2);
+    h.get_by_label("Save PDF").click();
+    h.run_steps(3);
+    let step = h.state().session.journal.last().cloned().unwrap().1;
+    let played = photocraft_engine::file_cmds::pdf_params(&step, "file.saveAs").expect("the step is valid").expect("it has the PDF choices");
+    assert_eq!(played.condition.text.as_deref(), Some("Press A"), "{step}");
+}
+
 /// #31999: the names belong to a profile, so picking another one clears them.
 #[test]
 fn another_output_profile_drops_the_conditions_names() {

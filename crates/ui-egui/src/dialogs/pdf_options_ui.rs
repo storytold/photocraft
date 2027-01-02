@@ -179,9 +179,10 @@ struct Names {
 }
 
 impl Names {
-    /// The names as the save takes them.
+    /// The names as the save takes them. A control character, such as a pasted tab, becomes a space: the save
+    /// commands refuse one, so the recorded step would not play back.
     fn answer(&self) -> PdfXCondition {
-        let given = |text: &str| Some(text.trim()).filter(|text| !text.is_empty()).map(str::to_owned);
+        let given = |text: &str| Some(text.replace(char::is_control, " ").trim().to_owned()).filter(|text| !text.is_empty());
         PdfXCondition { text: given(&self.condition), identifier: given(&self.identifier), registry: given(&self.registry) }
     }
 }
