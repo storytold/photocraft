@@ -495,9 +495,9 @@ fn the_controls_line_up_at_one_edge() {
 
 #[test]
 fn tab_reaches_every_row_and_button_in_order() {
-    // The whole app: Tab must not leave the dialog for the window behind it.
+    // The whole app, whose shortcuts and controls could take the keys from the dialog.
     let mut h = app_harness(app(true));
-    open(&mut h);
+    let id = open(&mut h);
     for preset in ["Save Preset...", "Delete Preset..."] {
         assert!(h.get_by_role_and_label(Role::Button, preset).accesskit_node().is_disabled(), "{preset} is not available here");
     }
@@ -531,4 +531,7 @@ fn tab_reaches_every_row_and_button_in_order() {
     ];
     let known: Vec<&str> = reached.iter().map(String::as_str).filter(|name| rows.contains(name)).collect();
     assert_eq!(known, rows, "all stops: {reached:?}");
+
+    type_number(&mut h, "Width", "640");
+    assert_eq!(number(&fields(&h, id)["size"]["width"]), 640.0, "the typed number replaces the old one");
 }

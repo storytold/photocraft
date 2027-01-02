@@ -103,6 +103,8 @@ fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
     let id = open_indexed(&mut h);
     assert!(choose_matte(&mut h, "None", "50% Gray").is_none(), "a named matte opens no picker");
     assert!(h.query_all_by_label("Matte Color").next().is_none(), "a named Matte has no colour row");
+    let keys = |h: &H| fields(h, id).iter().map(|(key, _)| key.to_owned()).filter(|key| key != "matteColor").collect::<Vec<String>>();
+    let before = keys(&h);
     let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
     picker::set_color(h.state_mut(), picker_id, "#0000ff");
     h.run_steps(4);
@@ -112,11 +114,7 @@ fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
     let live = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().previewed_colors().iter().any(|(key, _)| key == "matteColor");
     assert!(live, "the swatch follows the picker's colour");
     // The dialog's own Undo steps its values: what it keeps to put a Matte back stays out of them.
-    let no_extra = |h: &H| {
-        let keys: Vec<String> = fields(h, id).iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("matte")).collect();
-        assert!(keys.iter().all(|key| key == "matte" || key == "matteColor"), "{keys:?}");
-    };
-    no_extra(&h);
+    assert_eq!(keys(&h), before);
 
     cancel(h.state_mut(), picker_id).unwrap();
     h.run_steps(4);
@@ -124,7 +122,7 @@ fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
     assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("50% Gray")), "Cancel puts the list back");
     assert!(h.query_all_by_label("Matte Color").next().is_none(), "and hides the colour row again");
     assert_eq!(fields(&h, id).text("matte"), Some("gray"));
-    no_extra(&h);
+    assert_eq!(keys(&h), before);
 
     let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens again");
     confirm(h.state_mut(), picker_id).unwrap();
@@ -134,14 +132,16 @@ fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
     assert!(h.query_all_by_label("Matte Color").next().is_some(), "OK keeps the colour row");
 
     // The Matte Color row's swatch asks for the same picker: its Cancel leaves the committed Custom… and colour alone.
+    set(&mut h, id, "matteColor", json!([1.0, 0.0, 0.0]));
     h.get_by_role_and_label(Role::ColorWell, "Matte Color").click();
     h.run_steps(4);
     let row_picker = crate::color_picker_ui::top(h.state()).expect("the row opens the picker");
     picker::set_color(h.state_mut(), row_picker, "#0000ff");
+    h.run_steps(4);
     cancel(h.state_mut(), row_picker).unwrap();
     h.run_steps(4);
     assert_eq!(fields(&h, id).text("matte"), Some("custom"));
-    assert_eq!(fields(&h, id).color("matteColor"), Some([1.0; 3]));
+    assert_eq!(fields(&h, id).color("matteColor"), Some([1.0, 0.0, 0.0]));
 
     // A matte set while the picker is open wins over the picker's OK.
     assert!(choose_matte(&mut h, "Custom…", "50% Gray").is_none());

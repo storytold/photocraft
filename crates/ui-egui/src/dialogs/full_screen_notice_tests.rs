@@ -263,6 +263,8 @@ fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
     app.drain_control(&ctx);
     assert_eq!(answer_reply.try_recv().unwrap()["ok"], true);
     assert_eq!(reply.try_recv().unwrap()["errorCode"], "cancelled");
+    app.drain_control(&ctx);
+    assert!(reply.try_recv().is_err(), "nor is this request answered twice");
 
     // A queued `wait: false` is answered at once with the prompt's id, and not a second time later.
     let (requests, rx) = std::sync::mpsc::channel();
