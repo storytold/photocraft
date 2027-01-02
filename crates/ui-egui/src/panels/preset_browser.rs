@@ -3707,6 +3707,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 }
 
 #[cfg(test)]
+#[path = "preset_browser/test_rig.rs"]
+mod test_rig;
+#[cfg(test)]
 #[path = "shapes_drop_outside_tests.rs"]
 mod shapes_drop_outside_tests;
 #[cfg(test)]

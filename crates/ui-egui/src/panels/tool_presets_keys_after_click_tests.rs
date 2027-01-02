@@ -16,12 +16,15 @@ use crate::canvas::document_display::CanvasHost;
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
+/// Frames after which a click is a new one, not the second half of a double click.
+const PAST_DOUBLE_CLICK: usize = 20;
+
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 const BRUSH_ROW: &str = "Small, Brush Tool";
 const CROP_ROW: &str = "Crop Keeping Pixels";
 
-/// The real window on a white Background and a red layer above it, a selection on the document, and a Brush preset of
+/// The real window without the other panels, on a white Background and a red layer above it, a selection on the document, and a Brush preset of
 /// 50 % opacity in the panel, which lists the presets of every tool.
 fn window() -> H {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
@@ -36,6 +39,7 @@ fn window() -> H {
         app.run("tool.presets.new", json!({"name": "Small", "tool": "brush", "options": {"brush": {"size": 40, "opacity": 0.5}}})).unwrap();
         super::remember_current_tool_only(&mut app, false);
         app.ui.tool = Tool::Brush;
+        crate::panels::panel_docking::probe::only_documents(&mut app);
         crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.toolPresets", json!({"show": true})).unwrap();
         crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
         app
@@ -136,8 +140,8 @@ fn space_after_a_row_click_is_the_temporary_hand_and_changes_no_option() {
 
 #[test]
 fn delete_and_backspace_after_a_row_click_clear_the_selected_pixels() {
+    let mut h = window();
     for k in [Key::Delete, Key::Backspace] {
-        let mut h = window();
         click_row(&mut h, BRUSH_ROW);
         let steps = history(&h);
         press(&mut h, k);
@@ -145,19 +149,22 @@ fn delete_and_backspace_after_a_row_click_clear_the_selected_pixels() {
         assert_eq!(history(&h), steps + 1, "{k:?} is one step on the image");
         assert_eq!((alpha(&h, 150, 140), alpha(&h, 20, 20)), (0.0, 1.0), "{k:?} clears inside the selection only");
         row(&h, BRUSH_ROW);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(PAST_DOUBLE_CLICK);
     }
 }
 
 #[test]
 fn enter_commits_and_escape_cancels_a_live_crop_after_a_row_click() {
-    for (k, crops) in [(Key::Enter, true), (Key::Escape, false)] {
-        let mut h = window();
+    let mut h = window();
+    for (k, crops) in [(Key::Escape, false), (Key::Enter, true)] {
         draw_crop(&mut h);
         click_row(&mut h, CROP_ROW);
         assert!(crate::crop_ui::pending(h.state()), "the crop is still live after the click");
         press(&mut h, k);
         assert!(!crate::crop_ui::pending(h.state()), "{k:?} ends the crop");
         assert_eq!(h.state().session.active().unwrap().doc.size.width < 400, crops, "{k:?}");
+        h.run_steps(PAST_DOUBLE_CLICK);
     }
 }
 

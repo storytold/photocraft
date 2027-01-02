@@ -19,7 +19,8 @@ use crate::panels::preset_panels::{ToolPresetsListStyle, current_tool_only, tool
 use crate::{PhotocraftApp, Services, Tool};
 
 // The menu's own items (#19444) come from the panel module.
-use super::{PendingToolPresetDelete, TOOL_PRESETS, remember_current_tool_only, tool_presets_source_states};
+use super::test_rig::{SIZE, panel_only};
+use super::{PendingToolPresetDelete, TOOL_PRESETS, remember_current_tool_only, tool_presets_panel, tool_presets_source_states};
 
 const FILTER: &str = "Current Tool Only";
 const BRUSH: &str = "Menu fixture brush";
@@ -39,14 +40,9 @@ fn app(services: Services) -> Result<Box<PhotocraftApp>, String> {
     Ok(app)
 }
 
-/// The Tool Presets panel open in its own floating window.
+/// The Tool Presets panel alone.
 fn open_panel(services: Services) -> Result<H, String> {
-    let mut h = app_harness(app(services)?);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true}))?;
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false}))?;
-    h.run_steps(6);
-    Ok(h)
+    Ok(panel_only(app(services)?, SIZE, tool_presets_panel))
 }
 
 /// Fires the panel menu's `command`, as a click on its row does.

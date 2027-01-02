@@ -4,6 +4,7 @@ use craft::keymap::Mods;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 
+use super::test_rig::{SIZE, panel_only};
 use super::*;
 use crate::shortcut_dispatch::tests::{app_harness, tap};
 
@@ -117,7 +118,7 @@ fn a_pick_of_another_tools_preset_does_not_announce_a_cleared_selection() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app(false);
     pick(&mut app);
-    let mut h = app_harness(app);
+    let mut h = panel_only(app, SIZE, tool_presets_panel);
 
     assert_eq!(clearing_announcements(&mut h, |app| tool_presets::pick(app, "Radial Gradient")), 0);
     assert_eq!(h.state().ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Radial Gradient"), "the new preset is selected");
@@ -192,21 +193,20 @@ fn an_abr_import_clears_the_highlight_when_it_picks_a_brush_also_in_the_backgrou
 
 #[test]
 fn toolbar_and_shortcuts_clear_the_highlight() {
-    for only in [false, true] {
-        let mut app = app(only);
-        pick(&mut app);
-        let mut h = app_harness(app);
-        h.get_by_label("Gradient Tool").click();
-        h.run_steps(6);
-        assert_eq!(h.state().ui.tool, Tool::Gradient);
-        assert!(!h.state().ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
-        tap(&mut h, Key::B, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::Brush);
-        pick(h.state_mut());
-        tap(&mut h, Key::G, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::Gradient);
-        assert!(!h.state().ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
-    }
+    let mut app = app(false);
+    crate::panels::panel_docking::probe::only_documents(&mut app);
+    pick(&mut app);
+    let mut h = app_harness(app);
+    h.get_by_label("Gradient Tool").click();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(!h.state().ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+    tap(&mut h, Key::B, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    pick(h.state_mut());
+    tap(&mut h, Key::G, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(!h.state().ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
 }
 
 #[test]

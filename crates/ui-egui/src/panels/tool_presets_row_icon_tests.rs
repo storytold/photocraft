@@ -3,7 +3,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::json;
 
-use crate::input::shortcut_dispatch::tests::app_harness;
+use super::test_rig::{SIZE, panel_only};
+use super::tool_presets_panel;
 use crate::{PhotocraftApp, Services};
 
 /// An icon: its texture and the region of it the mesh samples. Icons share packed atlas pages, so the texture alone
@@ -32,11 +33,7 @@ fn tool_preset_rows_paint_distinct_tool_glyphs_and_a_fallback() {
         .zip(["crop", "brush", "unrecognised-test-tool"])
         .map(|(name, tool)| ToolPreset { name: name.into(), tool: tool.into(), options: json!({}) })
         .collect();
-    let mut h = app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
-    h.run_steps(6);
+    let mut h = panel_only(app, SIZE, tool_presets_panel);
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Current Tool Only").click();
     h.run_steps(4);
 

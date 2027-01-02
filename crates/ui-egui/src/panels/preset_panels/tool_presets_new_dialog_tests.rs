@@ -5,6 +5,7 @@ use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use serde_json::json;
 
+use super::test_rig::dialogs_only;
 use super::*;
 use crate::dialogs::alerts;
 use crate::new_layer_ui::testing::{fields, set};
@@ -47,13 +48,6 @@ fn answer_prompt(app: &mut PhotocraftApp, choice: &str, skip: bool) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
 }
 
-/// The app in a harness, so the dialog host builds an open dialog's rows.
-fn frames(app: Box<PhotocraftApp>) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
-    let mut h = crate::shortcut_dispatch::tests::app_harness(app);
-    h.run_steps(2);
-    h
-}
-
 #[test]
 fn the_default_name_takes_the_first_free_number() {
     let taken = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>();
@@ -72,7 +66,7 @@ fn a_tool_without_a_brush_gets_the_dialog_with_no_color_box() {
     press_new(&mut app);
     assert!(alerts::prompt_tagged::<BrushPresetFirst>(&app).is_none(), "only the Brush tool is asked about a brush preset");
     assert_eq!(preset_names(&app), before, "the button opens the dialog and adds nothing yet");
-    let mut h = frames(app);
+    let mut h = dialogs_only(app);
     let id = hosted(h.state(), new_tool_preset::owns).expect("the dialog opens");
     let suggested = fields(h.state(), id).text("name").unwrap().to_string();
     assert!(suggested.starts_with(Tool::RectMarquee.label()), "named after the tool: {suggested}");
@@ -104,7 +98,7 @@ fn the_brush_tool_asks_about_a_brush_preset_first_and_names_the_preset_after_the
     assert!(alerts::prompt_tagged::<BrushPresetFirst>(&app).is_some(), "the question comes first");
     assert!(hosted(&app, new_tool_preset::owns).is_none(), "and holds the dialog back");
     answer_prompt(&mut app, "alternate", false);
-    let mut h = frames(app);
+    let mut h = dialogs_only(app);
     let id = hosted(h.state(), new_tool_preset::owns).expect("No goes on to the dialog");
     let suggested = fields(h.state(), id).text("name").unwrap().to_string();
     assert_eq!(suggested, format!("{} Hard Round 36.5 1", Tool::Brush.label()), "the name uses the changed diameter");
@@ -135,7 +129,7 @@ fn a_fresh_brush_suggestion_contains_the_unnamed_round_tip_and_its_diameter() {
     let diameter = app.session.tools.brush.size;
     press_new(&mut app);
     answer_prompt(&mut app, "alternate", false);
-    let h = frames(app);
+    let h = dialogs_only(app);
     let id = hosted(h.state(), new_tool_preset::owns).expect("No goes on to the name dialog");
     let name = format!("{} Hard Round {diameter} 1", Tool::Brush.label());
     assert_eq!(fields(h.state(), id).text("name"), Some(name.as_str()));
@@ -190,7 +184,7 @@ fn a_ticked_dont_show_again_on_no_skips_the_question_from_then_on() {
 fn a_blank_name_is_refused_and_the_control_channel_adds_without_a_dialog() {
     let mut app = app_with(Tool::RectMarquee);
     press_new(&mut app);
-    let mut h = frames(app);
+    let mut h = dialogs_only(app);
     let id = hosted(h.state(), new_tool_preset::owns).unwrap();
     let before = preset_names(h.state());
     set(h.state_mut(), id, "name", json!("   ")).unwrap();
@@ -212,7 +206,7 @@ fn opening_the_dialog_twice_keeps_the_first_and_its_captured_tool() {
     let second = new_tool_preset::open(&mut app, Tool::RectMarquee).unwrap();
     assert_eq!(first, second, "the open dialog is returned");
     assert!(new_tool_preset::open(&mut app, Tool::Crop).is_err(), "not for another tool, whose preset it would not add");
-    let mut h = frames(app);
+    let mut h = dialogs_only(app);
     assert_eq!(hosted(h.state(), new_tool_preset::owns), Some(first), "never two");
     let before = preset_names(h.state());
     set(h.state_mut(), first, "name", json!("Opened twice")).unwrap();
@@ -228,7 +222,7 @@ fn a_taken_name_holds_ok() {
     let mut app = app_with(Tool::RectMarquee);
     let taken = preset_names(&app).first().cloned().expect("a built-in preset");
     press_new(&mut app);
-    let mut h = frames(app);
+    let mut h = dialogs_only(app);
     let id = hosted(h.state(), new_tool_preset::owns).unwrap();
     let before = preset_names(h.state());
     set(h.state_mut(), id, "name", json!(taken.to_uppercase())).unwrap();
@@ -248,7 +242,7 @@ fn the_brush_question_opens_the_dialog_for_the_brush_tool_whatever_tool_is_activ
     press_new(&mut app);
     crate::tool_memory::select(&mut app, Tool::RectMarquee);
     answer_prompt(&mut app, "alternate", false);
-    let h = frames(app);
+    let h = dialogs_only(app);
     let id = hosted(h.state(), new_tool_preset::owns).expect("No opens the dialog");
     assert_eq!(fields(h.state(), id).bool("includeColor"), Some(true), "for the Brush tool, which has Include Color");
 }

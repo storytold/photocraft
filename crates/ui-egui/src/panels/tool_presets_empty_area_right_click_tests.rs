@@ -9,7 +9,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::json;
 
-use crate::input::shortcut_dispatch::tests::app_harness;
+use super::test_rig::{SIZE, panel_only};
+use super::tool_presets_panel;
 use crate::{PhotocraftApp, Services, Tool};
 
 const FIRST: &str = "Empty area fixture brush";
@@ -17,7 +18,7 @@ const LAST: &str = "Empty area fixture second brush";
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The Tool Presets panel in its own floating window over two Brush presets, `selected` the selected one.
+/// The Tool Presets panel over two Brush presets, `selected` the selected one.
 fn open_panel(selected: Option<&str>) -> Result<H, String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48}))?;
@@ -26,12 +27,7 @@ fn open_panel(selected: Option<&str>) -> Result<H, String> {
     if let Some(name) = selected {
         crate::panels::preset_panels::tool_presets::remember_selection(&mut app, name);
     }
-    let mut h = app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true}))?;
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false}))?;
-    h.run_steps(6);
-    Ok(h)
+    Ok(panel_only(app, SIZE, tool_presets_panel))
 }
 
 fn row(h: &H, name: &str) -> Rect {

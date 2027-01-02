@@ -10,7 +10,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::json;
 
-use crate::input::shortcut_dispatch::tests::app_harness;
+use super::test_rig::{SIZE, panel_only};
+use super::tool_presets_panel;
 use crate::{PhotocraftApp, Services, Tool};
 
 const PEN: &str = "Pen Shape Layer";
@@ -22,7 +23,7 @@ const BROKEN: &str = "Row menu broken brush";
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The floating Tool Presets panel with the presets of every tool, "Pen Shape Layer" clicked.
+/// The Tool Presets panel with the presets of every tool, "Pen Shape Layer" clicked.
 fn panel() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
@@ -32,11 +33,7 @@ fn panel() -> H {
     presets.push(ToolPreset { name: BRUSH.into(), tool: "brush".into(), options: json!({}) });
     presets.push(ToolPreset { name: BROKEN.into(), tool: "brush".into(), options: json!({"brush": {"size": "wide"}}) });
     super::remember_current_tool_only(&mut app, false);
-    let mut h = app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
-    h.run_steps(6);
+    let mut h = panel_only(app, SIZE, tool_presets_panel);
     let at = row(&h, PEN).center();
     click(&mut h, at, PointerButton::Primary);
     assert_eq!((h.state().ui.tool, selected(&h).as_deref()), (Tool::Pen, Some(PEN)));

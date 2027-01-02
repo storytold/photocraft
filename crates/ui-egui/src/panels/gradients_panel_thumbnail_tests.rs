@@ -2,6 +2,7 @@
 
 use egui::{Mesh, Pos2, Rect, pos2};
 
+use super::test_rig::panel_only;
 use super::*;
 
 fn rect() -> Rect {
@@ -96,12 +97,7 @@ fn the_gradients_panel_renders_square_cells_and_keeps_named_selection() {
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.session.presets_mut().gradients.clear();
     app.run("gradient.presets.new", json!({"name": name, "group": "Test", "stops": [[0.0, "#ff0000"], [1.0, "#0000ff"]]})).unwrap();
-    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.gradients", json!({})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "gradients", "x": 400, "y": 140, "width": 360, "height": 400})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "gradients", "native": false})).unwrap();
-    h.run_steps(6);
+    let mut h = panel_only(app, egui::vec2(360.0, 400.0), gradients_panel);
     let row = h.query_by_label_contains(name).expect("the gradient retains its accessible preset name");
     let bounds = row.rect();
     row.click();
@@ -128,12 +124,7 @@ fn selecting_the_second_harmony_01_picks_the_color_harmonies_2_gradient() {
     assert_eq!((first.name.as_str(), expected.name.as_str()), ("Harmony_01", "Harmony_01"));
     assert_ne!(first.stops, expected.stops, "the two copies differ, so the pick is observable");
 
-    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.gradients", json!({})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "gradients", "x": 400, "y": 60, "width": 360, "height": 700})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "gradients", "native": false})).unwrap();
-    h.run_steps(6);
+    let mut h = panel_only(app, egui::vec2(360.0, 700.0), gradients_panel);
     // Open only the second subgroup, then click its first preset row.
     let subgroup = h
         .query_all_by_label_contains("Color Harmonies 2")

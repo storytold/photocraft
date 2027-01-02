@@ -1,9 +1,11 @@
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
+use super::test_rig::{SIZE, panel_only};
+use super::tool_presets_panel;
 use crate::control::{ControlRequest, Reply};
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
@@ -17,21 +19,14 @@ fn add_preset(app: &mut PhotocraftApp) {
 }
 
 fn panel() -> H {
-    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
-        app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
-        app.ui.tool = Tool::Crop;
-        // Keep other tools' defaults while making this the only preset for Crop.
-        app.session.presets_mut().tool_presets.retain(|preset| preset.tool != "crop");
-        super::remember_current_tool_only(&mut app, true);
-        add_preset(&mut app);
-        crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.toolPresets", json!({})).unwrap();
-        crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
-        app
-    });
-    h.run_steps(6);
-    h
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    app.ui.tool = Tool::Crop;
+    // Keep other tools' defaults while making this the only preset for Crop.
+    app.session.presets_mut().tool_presets.retain(|preset| preset.tool != "crop");
+    super::remember_current_tool_only(&mut app, true);
+    add_preset(&mut app);
+    panel_only(app, SIZE, tool_presets_panel)
 }
 
 fn click(h: &mut H, pos: Pos2, button: PointerButton, modifiers: Modifiers) {

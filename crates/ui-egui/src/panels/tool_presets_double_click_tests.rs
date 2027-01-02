@@ -2,13 +2,14 @@
 //! the row with the whole name selected. Enter on a row still applies the preset.
 
 use egui::accesskit::Role;
-use egui::{Event, Key, Modifiers, PointerButton, vec2};
+use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::tools::ToolPreset;
 use serde_json::json;
 
+use super::test_rig::{SIZE, panel_only};
 use super::*;
 use crate::state::Tool;
 
@@ -17,25 +18,18 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const ROW: &str = "Double click fixture";
 const OTHER: &str = "Other fixture";
 
-/// The real window with the Tool Presets panel open in `style`, over a Brush and a Crop preset; the Move tool is active.
+/// The Tool Presets panel in `style`, over a Brush and a Crop preset; the Move tool is active.
 fn window(style: ToolPresetsListStyle) -> H {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-        app.session.presets_mut().tool_presets = [(ROW, "brush", json!({"brush": {"size": 37.0}})), (OTHER, "crop", json!({}))]
-            .into_iter()
-            .map(|(name, tool, options)| ToolPreset { name: name.into(), tool: tool.into(), options })
-            .collect();
-        remember_current_tool_only(&mut app, false);
-        remember_tool_presets_list_style(&mut app, style);
-        app.ui.tool = Tool::Move;
-        crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.toolPresets", json!({"show": true})).unwrap();
-        crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
-        app
-    });
-    h.run_steps(8);
-    h
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.session.presets_mut().tool_presets = [(ROW, "brush", json!({"brush": {"size": 37.0}})), (OTHER, "crop", json!({}))]
+        .into_iter()
+        .map(|(name, tool, options)| ToolPreset { name: name.into(), tool: tool.into(), options })
+        .collect();
+    remember_current_tool_only(&mut app, false);
+    remember_tool_presets_list_style(&mut app, style);
+    app.ui.tool = Tool::Move;
+    panel_only(app, SIZE, tool_presets_panel)
 }
 
 /// Clicks the row `times` times: one event per frame, or all of them `at_once` in one frame, as a fast click arrives.

@@ -2,13 +2,14 @@
 //! pattern. It adds no fill layer. A double click on a group row keeps what it did before.
 
 use egui::accesskit::Role;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use super::patterns_panel;
+use super::test_rig::panel_only;
 use crate::PhotocraftApp;
-use crate::input::shortcut_dispatch::tests::app_harness;
 
 const PATTERN: &str = "Checkerboard";
 const GROUP: &str = "Geometric";
@@ -19,11 +20,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 fn panel() -> Result<H, String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48}))?;
-    let mut h = app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.patterns", json!({"show": true}))?;
-    h.run_steps(6);
-    Ok(h)
+    Ok(panel_only(app, vec2(360.0, 700.0), patterns_panel))
 }
 
 fn press(h: &mut H, at: Pos2, pressed: bool) {

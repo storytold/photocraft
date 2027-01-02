@@ -5,8 +5,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::json;
 
-use super::TOOL_PRESETS;
-use crate::input::shortcut_dispatch::tests::app_harness;
+use super::test_rig::{SIZE, panel_only};
+use super::{TOOL_PRESETS, tool_presets_panel};
 use crate::{PhotocraftApp, Services, Tool};
 
 fn hover(h: &mut Harness<'_, Box<PhotocraftApp>>, point: Pos2) -> Vec<String> {
@@ -24,11 +24,7 @@ fn tool_preset_rows_show_the_full_name_wherever_the_row_is_hovered() {
     app.ui.tool = Tool::Brush;
     app.session.presets_mut().tool_presets =
         [short, long.as_str()].into_iter().map(|name| ToolPreset { name: name.to_owned(), tool: "brush".into(), options: json!({}) }).collect();
-    let mut h = app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
-    h.run_steps(6);
+    let mut h = panel_only(app, SIZE, tool_presets_panel);
 
     let short_label = format!("{short}, Brush Tool");
     let short_row = h.get_by_label(&short_label).rect();

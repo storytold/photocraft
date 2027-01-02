@@ -3,13 +3,14 @@
 //! selection, and a right-click on the footer keeps today's behaviour (not measured in the reference application).
 
 use egui::accesskit::Role;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
-use crate::input::shortcut_dispatch::tests::app_harness;
+use super::patterns_panel;
+use super::test_rig::panel_only;
 use crate::{PhotocraftApp, Services};
 
 const FIRST: &str = "Checkerboard";
@@ -19,7 +20,7 @@ const SELECTED: &str = "Grid";
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The Patterns panel in its own floating window over the built-in patterns, the one named `selected` selected.
+/// The Patterns panel over the built-in patterns, the one named `selected` selected.
 fn open_panel(selected: Option<&str>) -> Result<H, String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48}))?;
@@ -28,12 +29,7 @@ fn open_panel(selected: Option<&str>) -> Result<H, String> {
         let id = app.session.patterns.items.iter().find(|p| p.name == name).map(|p| p.id.clone()).ok_or("no such pattern")?;
         app.ui.presets_ui.selected.insert("patterns".into(), id);
     }
-    let mut h = app_harness(app);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.patterns", json!({"show": true}))?;
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "patterns"}))?;
-    h.run_steps(6);
-    Ok(h)
+    Ok(panel_only(app, vec2(360.0, 700.0), patterns_panel))
 }
 
 fn row(h: &H, name: &str) -> Rect {
