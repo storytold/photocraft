@@ -1536,6 +1536,8 @@ pub mod new_layer_ui;
 #[cfg(test)]
 mod number_field_letter_filter_tests;
 #[cfg(test)]
+mod offset_fields_tests;
+#[cfg(test)]
 mod open_profile_modified_tests;
 pub mod open_prompt;
 pub mod palette;
