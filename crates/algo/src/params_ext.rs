@@ -263,11 +263,27 @@ pub struct SpinPin {
     pub angle: f32,
     /// Blur arc in degrees.
     pub blur_angle: f32,
+    /// Strobe strength, 0–100 %.
+    pub strobe_strength: f32,
+    /// Number of strobe flashes along the blur arc, 1–100.
+    pub strobe_flashes: f32,
+    /// Angular width of each strobe flash in degrees, 0–20.
+    pub strobe_flash_duration: f32,
 }
 
 impl Default for SpinPin {
     fn default() -> Self {
-        SpinPin { x: 0.5, y: 0.5, radius_x: 0.3, radius_y: 0.3, angle: 0.0, blur_angle: 15.0 }
+        SpinPin {
+            x: 0.5,
+            y: 0.5,
+            radius_x: 0.3,
+            radius_y: 0.3,
+            angle: 0.0,
+            blur_angle: 15.0,
+            strobe_strength: 0.0,
+            strobe_flashes: 4.0,
+            strobe_flash_duration: 1.0,
+        }
     }
 }
 
