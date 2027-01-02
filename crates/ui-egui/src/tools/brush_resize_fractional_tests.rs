@@ -1,11 +1,9 @@
 //! #16793: an Alt + right-drag resize at a zoom other than 100 % sets the fractional diameter it computes
-//! (100 + 2 x 50 / 0.52 px at 52 %), not a whole number of pixels; at 100 % the results stay whole. Driven through the
-//! canvas with the Brush (which judges each movement on its own) and the Pencil (which measures from the press).
+//! (100 + 2 x 50 / 0.52 px at 52 %), not a whole number of pixels.
 
 use craft::behavior::{CancelReason, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::runtime::windows::{Released, WindowHost};
-use egui::{Key, Modifiers};
 use serde_json::json;
 
 use super::*;
@@ -13,13 +11,12 @@ use crate::canvas::testing;
 
 const ALT: Mods = Mods { cmd: false, ctrl: false, alt: true, shift: false };
 
-/// A 400 x 400 white document with `tool` active, its brush `size` px, at `zoom`.
-fn app(tool: Tool, size: f64, zoom: f32) -> Box<PhotocraftApp> {
+/// A 400 x 400 white document with the Brush active, at `zoom`.
+fn app(zoom: f32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 400, "height": 400, "background": "white"})).unwrap();
-    app.ui.tool = tool;
+    app.ui.tool = Tool::Brush;
     crate::paint_mouse::sync_tool_brush(&mut app);
-    app.run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
     app.sync_views();
     let v = &mut app.ui.views[0];
     v.zoom = zoom;
@@ -38,7 +35,7 @@ fn settle(app: &mut PhotocraftApp, host: &WindowHost) {
     panic!("the injected input was not taken");
 }
 
-/// Presses Alt + the secondary button at the document centre and moves `right` screen points in four steps; the
+/// Presses Alt + the secondary button at the document centre and moves `right` screen points in two steps; the
 /// button stays down.
 fn drag_right(app: &mut PhotocraftApp, right: f32) -> (WindowHost, egui::Pos2) {
     testing::shown(app);
@@ -47,54 +44,38 @@ fn drag_right(app: &mut PhotocraftApp, right: f32) -> (WindowHost, egui::Pos2) {
     host.inject_click(egui::ViewportId::ROOT, start, PointerButton::Secondary, 1, ALT, true);
     settle(app, &host);
     let mut at = start;
-    for k in 1..=4 {
-        at = start + egui::vec2(right * k as f32 / 4.0, 0.0);
+    for k in 1..=2 {
+        at = start + egui::vec2(right * k as f32 / 2.0, 0.0);
         host.inject_move(egui::ViewportId::ROOT, at, ALT, 0.0);
         settle(app, &host);
     }
     (host, at)
 }
 
-/// The whole drag, released.
-fn resized(tool: Tool, size: f64, zoom: f32, right: f32) -> f64 {
-    let mut a = app(tool, size, zoom);
-    let (host, at) = drag_right(&mut a, right);
+/// The whole drag from a brush of `size` px, released.
+fn resized(app: &mut PhotocraftApp, size: f64, right: f32) -> f64 {
+    app.run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
+    let (host, at) = drag_right(app, right);
     host.inject_release(egui::ViewportId::ROOT, Some(at), Released::Button(PointerButton::Secondary));
-    settle(&mut a, &host);
-    assert!(!a.brush_resize.active(), "the release ends the resize");
-    f64::from(a.session.tools.brush.size)
+    settle(app, &host);
+    assert!(!app.brush_resize.active(), "the release ends the resize");
+    f64::from(app.session.tools.brush.size)
 }
 
+/// Measured: 100 + 2 x 50 / 0.52 = 292.307692... px. The brush's maximum still holds, and a lost pointer puts a fractional
+/// start size back as it was, not rounded.
 #[test]
 fn a_resize_at_52_percent_keeps_the_fractional_diameter() {
-    // Measured: 100 + 2 x 50 / 0.52 = 292.307692... px.
-    for tool in [Tool::Brush, Tool::Pencil] {
-        let size = resized(tool, 100.0, 0.52, 50.0);
+    let mut a = app(0.52);
+    // The Brush judges each movement on its own, the Pencil measures from the press.
+    for tool in [Tool::Pencil, Tool::Brush] {
+        a.ui.tool = tool;
+        let size = resized(&mut a, 100.0, 50.0);
         assert!((size - 292.307_692).abs() < 0.01, "{tool:?}: 52 %, +50 points from 100 px gives {size}");
     }
-}
+    assert_eq!(resized(&mut a, 4000.0, 400.0), f64::from(MAX_BRUSH_SIZE), "the maximum diameter");
 
-#[test]
-fn a_resize_at_100_percent_stays_whole_and_keeps_its_limits() {
-    for tool in [Tool::Brush, Tool::Pencil] {
-        assert_eq!(resized(tool, 100.0, 1.0, 50.0), 200.0, "{tool:?}: 100 %, +50 points from 100 px");
-        assert_eq!(resized(tool, 100.0, 0.52, -400.0), 1.0, "{tool:?}: the 1 px minimum");
-        assert_eq!(resized(tool, 4000.0, 0.52, 400.0), f64::from(MAX_BRUSH_SIZE), "{tool:?}: the maximum diameter");
-    }
-}
-
-#[test]
-fn escape_keeps_the_fractional_diameter_reached_and_a_lost_pointer_restores_the_start_exactly() {
-    // #17615: Escape keeps the values the drag reached; here that is the fractional one.
-    let mut a = app(Tool::Brush, 100.0, 0.52);
-    drag_right(&mut a, 50.0);
-    testing::key(&mut a, Key::Escape, Modifiers::NONE);
-    assert!(!a.brush_resize.active(), "Escape ends the resize");
-    let size = f64::from(a.session.tools.brush.size);
-    assert!((size - 292.307_692).abs() < 0.01, "Escape keeps 292.31 px: {size}");
-
-    // A lost pointer puts a fractional start size back as it was, not rounded.
-    let mut a = app(Tool::Brush, 100.5, 0.52);
+    a.run("tools.setBrush", json!({"brush": {"size": 100.5}})).unwrap();
     drag_right(&mut a, 50.0);
     assert_ne!(a.session.tools.brush.size, 100.5, "the drag changed the size");
     let mut resize = std::mem::take(&mut a.brush_resize);

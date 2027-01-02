@@ -46,20 +46,20 @@ fn settle(app: &mut PhotocraftApp, host: &WindowHost) {
     panic!("the injected input was not taken");
 }
 
-/// A vertical resize drag from the document point 100,50: `down` screen points in four movements, then released.
+/// A vertical resize drag from the document point 100,50: `down` screen points in two movements, then released.
 fn drag(app: &mut PhotocraftApp, down: f32) {
     drag_by(app, 0.0, down);
 }
 
-/// A resize drag from the document point 100,50 by `right`, `down` screen points in four movements, then released.
+/// A resize drag from the document point 100,50 by `right`, `down` screen points in two movements, then released.
 fn drag_by(app: &mut PhotocraftApp, right: f32, down: f32) {
     testing::shown(app);
     let host = WindowHost::of(&testing::ctx(app));
     let mut at = testing::to_screen(app, [100.0, 50.0]);
     host.inject_click(egui::ViewportId::ROOT, at, PointerButton::Primary, 1, chord(), true);
     settle(app, &host);
-    for _ in 0..4 {
-        at += egui::vec2(right / 4.0, down / 4.0);
+    for _ in 0..2 {
+        at += egui::vec2(right / 2.0, down / 2.0);
         host.inject_move(egui::ViewportId::ROOT, at, chord(), 0.0);
         settle(app, &host);
     }
@@ -88,39 +88,34 @@ fn readout_labels(app: &mut PhotocraftApp) -> Vec<String> {
     rows
 }
 
-/// Done when 1: up 100 points takes a sampled tip's opacity from 100 % to 75 % and down 100 brings it back, with the
-/// setting on or off; the hardness is left alone and the readout shows Diameter and Opacity.
+/// A computed elliptical tip keeps the hardness with the setting on. Up 100 points takes a sampled tip's opacity from
+/// 100 % to 75 % and down 100 brings it back, with the setting on or off; the hardness is left alone and the readout
+/// shows Diameter and Opacity. With "Disable brush opacity" on, the sampled tip's vertical drag changes nothing.
 #[test]
-fn a_sampled_tip_drags_the_opacity_with_the_setting_on_or_off() {
-    for vary in [true, false] {
-        let mut a = brush(sampled(), 1.0, vary);
+fn a_sampled_tip_drags_the_opacity_with_the_setting_on_or_off_and_an_elliptical_one_the_hardness() {
+    let mut a = brush(json!({"roundness": 0.5}), 1.0, true);
+    assert_eq!(readout_labels(&mut a), ["Diameter:", "Hardness:", "Opacity:"], "elliptical: the rows");
+    drag(&mut a, 100.0);
+    assert_eq!(levels(&a), (100, 25), "elliptical: down 100 points");
+
+    a.run("tools.setBrush", json!({"brush": sampled()})).unwrap();
+    a.run("tools.setBrush", json!({"brush": {"hardness": 0.0}})).unwrap();
+    for vary in [false, true] {
+        a.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": vary})).unwrap();
         assert_eq!(readout_labels(&mut a), ["Diameter:", "Opacity:"], "vary {vary}: the rows");
         drag(&mut a, -100.0);
         assert_eq!(levels(&a), (75, 0), "vary {vary}: up 100 points");
         drag(&mut a, 100.0);
         assert_eq!(levels(&a), (100, 0), "vary {vary}: down 100 points");
     }
-}
 
-/// Done when 2: a computed round tip, elliptical included, keeps the hardness with the setting on.
-#[test]
-fn round_tips_keep_the_hardness() {
-    for (what, tip) in [("round", json!({"roundness": 1.0})), ("elliptical", json!({"roundness": 0.5}))] {
-        let mut a = brush(tip, 1.0, true);
-        assert_eq!(readout_labels(&mut a), ["Diameter:", "Hardness:", "Opacity:"], "{what}: the rows");
-        drag(&mut a, 100.0);
-        assert_eq!(levels(&a), (100, 25), "{what}: down 100 points");
-    }
-}
-
-/// Done when 3: with "Disable brush opacity" on, a sampled tip's vertical drag changes nothing.
-#[test]
-fn with_brush_opacity_disabled_a_sampled_tip_changes_nothing() {
+    a.run("tools.setBrush", json!({"brush": {"hardness": 0.5}})).unwrap();
+    a.run("prefs.set", json!({"path": "tools.disableBrushOpacityOnHud", "value": true})).unwrap();
     for vary in [true, false] {
-        let mut a = brush(sampled(), 0.6, vary);
-        a.run("prefs.set", json!({"path": "tools.disableBrushOpacityOnHud", "value": true})).unwrap();
+        a.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": vary})).unwrap();
+        assert_eq!(readout_labels(&mut a), ["Diameter:", "Opacity:"], "brush opacity disabled, vary {vary}: the rows");
         drag(&mut a, -100.0);
-        assert_eq!(levels(&a), (60, 0), "vary {vary}: up 100 points");
+        assert_eq!(levels(&a), (100, 50), "brush opacity disabled, vary {vary}: up 100 points");
     }
 }
 
@@ -129,14 +124,15 @@ fn with_brush_opacity_disabled_a_sampled_tip_changes_nothing() {
 /// opacity, and a round tip's hardness as the neighbour.
 #[test]
 fn a_diameter_only_drag_keeps_the_exact_level() {
-    let mut a = brush(sampled(), 0.473, true);
-    drag_by(&mut a, 40.0, 0.0);
-    assert!(a.session.tools.brush.size > 25.0, "the drag grew the sampled tip");
-    assert_eq!(a.session.tools.brush.opacity, 0.473, "the exact opacity stayed");
-
-    let mut a = brush(json!({"roundness": 1.0}), 1.0, true);
+    let mut a = brush(json!({"roundness": 1.0}), 0.473, true);
     a.run("tools.setBrush", json!({"brush": {"hardness": 0.426}})).unwrap();
     drag_by(&mut a, 40.0, 0.0);
     assert!(a.session.tools.brush.size > 25.0, "the drag grew the round tip");
     assert_eq!(a.session.tools.brush.hardness, 0.426, "the exact hardness stayed");
+
+    a.run("tools.setBrush", json!({"brush": sampled()})).unwrap();
+    a.run("tools.setBrush", json!({"brush": {"size": 25}})).unwrap();
+    drag_by(&mut a, 40.0, 0.0);
+    assert!(a.session.tools.brush.size > 25.0, "the drag grew the sampled tip");
+    assert_eq!(a.session.tools.brush.opacity, 0.473, "the exact opacity stayed");
 }

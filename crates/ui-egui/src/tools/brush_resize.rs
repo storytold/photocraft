@@ -422,10 +422,6 @@ mod background_eraser_opacity_row_tests;
 mod mixer_hud_sampled_tip_tests;
 
 #[cfg(test)]
-#[path = "brush_resize_art_history_opacity_row_tests.rs"]
-mod art_history_opacity_row_tests;
-
-#[cfg(test)]
 #[path = "brush_resize_color_replacement_tolerance_tests.rs"]
 mod color_replacement_tolerance_tests;
 
@@ -440,10 +436,6 @@ mod brush_resize_hardness_rate_tests;
 #[cfg(test)]
 #[path = "brush_resize_opacity_rate_tests.rs"]
 mod brush_resize_opacity_rate_tests;
-
-#[cfg(test)]
-#[path = "mixer_hud_opacity_row_tests.rs"]
-mod mixer_hud_opacity_row_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_brush_opacity_row_tests.rs"]

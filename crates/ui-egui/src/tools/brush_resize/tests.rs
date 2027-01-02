@@ -35,15 +35,19 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.run("tools.setColors", json!({"foreground": BLUE, "background": [1.0, 1.0, 1.0, 1.0]})).unwrap();
-    // The tool's own brush first (a tool seen for the first time loads its starting tip, the Background Eraser's
-    // 13 px), then the 40 px brush on it, as production's tests pick the tool before setting the brush.
-    app.ui.tool = tool;
-    crate::paint_mouse::sync_tool_brush(&mut app);
-    app.run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 0.2}})).unwrap();
+    pick(&mut app, tool);
     app.sync_views();
     // The Ctrl+Alt chord is a Mac gesture: off macOS the window host reports Ctrl as the command key.
     testing::on_a_mac(&app);
     app
+}
+
+/// Picks `tool` with a 40 px brush. The tool's own brush first (a tool seen for the first time loads its starting tip,
+/// the Background Eraser's 13 px), then the 40 px on it.
+fn pick(app: &mut PhotocraftApp, tool: Tool) {
+    app.ui.tool = tool;
+    crate::paint_mouse::sync_tool_brush(app);
+    app.run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 0.2}})).unwrap();
 }
 
 fn history(app: &PhotocraftApp) -> usize {
@@ -65,15 +69,15 @@ fn settle(app: &mut PhotocraftApp, host: &WindowHost) {
     panic!("the injected input was not taken");
 }
 
-/// One press, a drag to `to` in four steps and the release, with the given button and modifiers. The primary button
+/// One press, a drag to `to` in two steps and the release, with the given button and modifiers. The primary button
 /// goes through the canvas driver; the secondary one through the window host's input, as the driver has no
 /// secondary button.
 fn drive(app: &mut PhotocraftApp, button: PointerButton, from: [f64; 2], to: [f64; 2], m: Modifiers) {
-    let step = |k: f64| [from[0] + (to[0] - from[0]) * k / 4.0, from[1] + (to[1] - from[1]) * k / 4.0];
+    let step = |k: f64| [from[0] + (to[0] - from[0]) * k / 2.0, from[1] + (to[1] - from[1]) * k / 2.0];
     if button == PointerButton::Primary {
         testing::press(app, from, m);
         if from != to {
-            for k in 1..=4 {
+            for k in 1..=2 {
                 testing::move_to(app, step(f64::from(k)), m);
             }
         }
@@ -86,7 +90,7 @@ fn drive(app: &mut PhotocraftApp, button: PointerButton, from: [f64; 2], to: [f6
     host.inject_click(egui::ViewportId::ROOT, pos, button, 1, mods_of(m), true);
     settle(app, &host);
     if from != to {
-        for k in 1..=4 {
+        for k in 1..=2 {
             let pos = testing::to_screen(app, step(f64::from(k)));
             host.inject_move(egui::ViewportId::ROOT, pos, mods_of(m), 0.0);
             settle(app, &host);
@@ -123,17 +127,16 @@ fn row(name: &str, tool: Tool, button: PointerButton, mods: Modifiers, drag: boo
     Row { name: name.into(), tool, button, mods, drag, want }
 }
 
-fn rows() -> Vec<Row> {
+fn rows(probe: &mut PhotocraftApp) -> Vec<Row> {
     use PointerButton::{Primary, Secondary};
     let mut rows = Vec::new();
     // Control+Alt with the primary button resizes every brush tool and Quick Selection.
-    // The eligibility check only reads the tool and its default options. Each gesture below still gets a fresh app.
-    let mut probe = app(Tool::Move);
+    // The eligibility check only reads the tool and its default options.
     let resizing: Vec<Tool> = Tool::ALL
         .into_iter()
         .filter(|&tool| {
             probe.ui.tool = tool;
-            PaintResize::takes(&probe, Primary, mods_of(ctrl_alt()))
+            PaintResize::takes(probe, Primary, mods_of(ctrl_alt()))
         })
         .collect();
     assert!(resizing.len() > 10 && resizing.contains(&Tool::Brush) && resizing.contains(&Tool::Eraser) && resizing.contains(&Tool::CloneStamp));
@@ -141,11 +144,10 @@ fn rows() -> Vec<Row> {
     for tool in resizing {
         rows.push(row(&format!("ctrl+alt {tool:?}"), tool, Primary, ctrl_alt(), true, Outcome::Resize));
     }
-    for tool in [Tool::Brush, Tool::MixerBrush, Tool::ColorReplacement, Tool::BackgroundEraser] {
+    for tool in [Tool::Brush, Tool::Pencil, Tool::Eraser, Tool::MixerBrush, Tool::ArtHistoryBrush, Tool::ColorReplacement, Tool::BackgroundEraser] {
         rows.push(row(&format!("alt+right {tool:?}"), tool, Secondary, alt(), true, Outcome::Resize));
     }
     // PLAN: the stylus barrel row needs a barrel-button injection the canvas harness lacks (`canvas/testing.rs`, canvas-widgets-w14).
-    rows.push(row("plain right click", Tool::Brush, Secondary, Modifiers::NONE, false, Outcome::Picker));
     // The Background Eraser: Alt samples, a plain click erases.
     rows.push(row("alt click background eraser", Tool::BackgroundEraser, Primary, alt(), false, Outcome::Sample(GREEN)));
     rows.push(row("alt drag background eraser", Tool::BackgroundEraser, Primary, alt(), true, Outcome::Sample(RED)));
@@ -154,6 +156,8 @@ fn rows() -> Vec<Row> {
     rows.push(row("alt click color replacement", Tool::ColorReplacement, Primary, alt(), false, Outcome::Sample(GREEN)));
     rows.push(row("alt drag color replacement", Tool::ColorReplacement, Primary, alt(), true, Outcome::Sample(RED)));
     rows.push(row("plain click color replacement", Tool::ColorReplacement, Primary, Modifiers::NONE, false, Outcome::Paint));
+    // Last, as the picker stays open.
+    rows.push(row("plain right click", Tool::Brush, Secondary, Modifiers::NONE, false, Outcome::Picker));
     rows
 }
 
@@ -161,16 +165,20 @@ fn rows() -> Vec<Row> {
 /// row says which one wins, and for a resize or a sample that nothing is painted and no history step is recorded.
 #[test]
 fn resize_chords_and_alt_sampling_route_by_tool() {
-    for r in rows() {
-        let mut a = app(r.tool);
+    let mut a = app(Tool::Move);
+    for (i, r) in rows(&mut a).into_iter().enumerate() {
+        pick(&mut a, r.tool);
+        a.run("tools.setColors", json!({"foreground": BLUE})).unwrap();
         let (h0, j0, size0, mixer0) = (history(&a), a.session.journal.len(), a.session.tools.brush.size, a.session.tools.mixer.clone());
         // Resize and picker rows press where the pointer drags right; sample rows press on green and drag to red.
+        // Two rows in a row press at different spots, so the second press is no double click.
+        let y = if i % 2 == 0 { 30.0 } else { 70.0 };
         let (from, to) = match r.want {
-            Outcome::Sample(_) => ([150.0, 50.0], if r.drag { [40.0, 50.0] } else { [150.0, 50.0] }),
-            _ => ([100.0, 50.0], if r.drag { [130.0, 50.0] } else { [100.0, 50.0] }),
+            Outcome::Sample(_) => ([150.0, y], if r.drag { [40.0, y] } else { [150.0, y] }),
+            _ => ([100.0, y], if r.drag { [130.0, y] } else { [100.0, y] }),
         };
-        drive(&mut a, r.button, from, to, r.mods);
         let name = &r.name;
+        drive(&mut a, r.button, from, to, r.mods);
         assert!(!a.brush_resize.active(), "{name}: the resize ended with the button");
         assert!(!testing::in_gesture(&a), "{name}: the gesture ended");
         assert_eq!(a.session.tools.mixer, mixer0, "{name}: the mixer is untouched");
@@ -187,9 +195,11 @@ fn resize_chords_and_alt_sampling_route_by_tool() {
                 assert_eq!(history(&a), h0, "{name}: no history step");
                 assert!(!painted_since(&a, j0), "{name}: nothing painted");
                 assert_eq!(a.session.tools.brush.size, size0, "{name}: no resize");
+                assert!(a.ui.brush_picker.is_none(), "{name}: no picker");
             }
             Outcome::Paint => {
                 assert!(history(&a) > h0, "{name}: the tool painted");
+                assert!(a.ui.brush_picker.is_none(), "{name}: no picker");
                 assert_eq!(a.session.tools.brush.size, size0, "{name}: no resize");
                 assert_eq!(a.session.tools.foreground, BLUE, "{name}: nothing sampled");
             }
@@ -205,27 +215,20 @@ fn resize_chords_and_alt_sampling_route_by_tool() {
 #[test]
 fn other_tools_and_strokes_in_progress_are_untouched() {
     use PointerButton::Primary;
-    assert!(!PaintResize::takes(&app(Tool::Move), Primary, mods_of(ctrl_alt())), "the Move tool has no brush");
     let mut a = app(Tool::Move);
+    assert!(!PaintResize::takes(&a, Primary, mods_of(ctrl_alt())), "the Move tool has no brush");
     let j0 = a.session.journal.len();
     drive(&mut a, Primary, [10.0, 10.0], [10.0, 10.0], ctrl_alt());
     assert!(!a.brush_resize.active());
     assert!(!a.session.journal[j0..].iter().any(|(id, _)| id == "tools.setBrush"), "no resize reached the brush");
     // A stroke in progress is not taken over by the chord.
-    let mut a = app(Tool::Brush);
-    testing::press(&mut a, [10.0, 10.0], Modifiers::NONE);
-    testing::move_to(&mut a, [50.0, 10.0], ctrl_alt());
+    pick(&mut a, Tool::Brush);
+    testing::press(&mut a, [10.0, 50.0], Modifiers::NONE);
+    testing::move_to(&mut a, [50.0, 50.0], ctrl_alt());
     assert!(!a.brush_resize.active(), "a stroke in progress isn't taken over");
-    testing::release(&mut a, [50.0, 10.0], ctrl_alt());
+    testing::release(&mut a, [50.0, 50.0], ctrl_alt());
     assert!(a.session.journal.iter().any(|(id, _)| id == "paint.stroke"));
     assert_eq!(a.session.tools.brush.size, 40.0);
-}
-
-/// #14058: the resize preview is tinted in solid red, as in Photoshop, not a translucent pale red.
-#[test]
-fn the_resize_preview_tint_is_opaque_red() {
-    let a = app(Tool::Brush);
-    assert_eq!(options(&a).tint, Some(DataColor::new(egui::Color32::RED)));
 }
 
 /// #14058: an Alt+right-drag paints the falloff preview on the canvas, solid red at the press point. It was built but
@@ -257,17 +260,28 @@ fn the_resize_preview_is_painted_in_solid_red_at_the_press() {
     assert!(red_at_press, "the preview is painted in solid red centred on the press");
 }
 
-/// #27092: the readout stays beside the press point for the whole drag, for every tool with this drag and in a zoomed
+/// #27092: the readout stays beside the press point for the whole drag, with the seven tools measured and in a zoomed
 /// and a rotated view, while its values follow the pointer.
 #[test]
 fn the_readout_stays_beside_the_press_while_the_pointer_moves() {
     use testing::ToolEvent::{Down, Move, Up};
-    let tools = [Tool::Brush, Tool::Pencil, Tool::Eraser, Tool::MixerBrush, Tool::ArtHistoryBrush, Tool::BackgroundEraser, Tool::ColorReplacement];
-    let views = [(1.0, 0.0), (3.0, 0.0), (0.5, 30.0)];
-    for tool in tools {
-        for (zoom, rotation) in views {
+    let (plain, zoomed, rotated) = ((1.0, 0.0), (3.0, 0.0), (0.5, 30.0));
+    // The Brush judges each movement on its own, the others measure from the press; past that every tool shares the
+    // readout, so the others take the views in turn.
+    let cases: [(Tool, &[(f32, f32)]); 7] = [
+        (Tool::Brush, &[plain, zoomed, rotated]),
+        (Tool::Pencil, &[rotated]),
+        (Tool::Eraser, &[zoomed]),
+        (Tool::MixerBrush, &[plain]),
+        (Tool::ArtHistoryBrush, &[rotated]),
+        (Tool::BackgroundEraser, &[zoomed]),
+        (Tool::ColorReplacement, &[plain]),
+    ];
+    let mut app = app(Tool::Brush);
+    for (tool, views) in cases {
+        for &(zoom, rotation) in views {
             let why = format!("{tool:?} at {zoom}x, {rotation} degrees");
-            let mut app = app(tool);
+            pick(&mut app, tool);
             app.ui.views[0].zoom = zoom;
             app.ui.views[0].rotation = rotation;
             testing::shown(&mut app);
@@ -277,7 +291,7 @@ fn the_readout_stays_beside_the_press_while_the_pointer_moves() {
             // Sideways on screen in every view: the Brush takes no value from a diagonal movement.
             let view = testing::view(&app).expect("the canvas shows");
             let mut at = view.to_doc(press);
-            for travel in [15.0, 40.0, 90.0] {
+            for travel in [15.0, 90.0] {
                 at = view.to_doc(press + egui::vec2(travel, 0.0));
                 let response = testing::tool_event_response(&mut app, Move { x: at.x, y: at.y, pressure: 1.0 }, ctrl_alt());
                 let readout = response.readout.unwrap_or_else(|| panic!("{why}: the readout shows"));

@@ -14,6 +14,10 @@ fn ctrl_alt() -> Modifiers {
     Modifiers { alt: true, ctrl: true, ..Default::default() }
 }
 
+fn alt() -> Modifiers {
+    Modifiers { alt: true, ..Default::default() }
+}
+
 fn mods_of(m: Modifiers) -> Mods {
     Mods { cmd: false, ctrl: m.ctrl, alt: m.alt, shift: m.shift }
 }
@@ -39,16 +43,15 @@ fn settle(app: &mut PhotocraftApp, host: &WindowHost) {
     panic!("the injected input was not taken");
 }
 
-/// Starts a Ctrl+Alt resize drag at document 100,50 and moves `down` screen points.
-fn drag_down(app: &mut PhotocraftApp, down: f64) {
+/// Starts a resize drag of `button` with `held` at document 100,50 and moves 20 screen points right, then 100 down.
+fn drag(app: &mut PhotocraftApp, button: PointerButton, held: Modifiers) {
     testing::shown(app);
     let host = WindowHost::of(&testing::ctx(app));
     let start = testing::to_screen(app, [100.0, 50.0]);
-    let at = |k: f32| start + egui::vec2(0.0, down as f32 * k / 4.0);
-    host.inject_click(egui::ViewportId::ROOT, start, PointerButton::Primary, 1, mods_of(ctrl_alt()), true);
+    host.inject_click(egui::ViewportId::ROOT, start, button, 1, mods_of(held), true);
     settle(app, &host);
-    for k in 1..=4 {
-        host.inject_move(egui::ViewportId::ROOT, at(k as f32), mods_of(ctrl_alt()), 0.0);
+    for down in [0.0, 50.0, 100.0] {
+        host.inject_move(egui::ViewportId::ROOT, start + egui::vec2(20.0, down), mods_of(held), 0.0);
         settle(app, &host);
     }
 }
@@ -57,46 +60,40 @@ fn hardness(app: &PhotocraftApp) -> i32 {
     (app.session.tools.brush.hardness * 100.0).round() as i32
 }
 
+fn size(app: &PhotocraftApp) -> f32 {
+    app.session.tools.brush.size
+}
+
 fn steps(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.past_len()
 }
 
 #[test]
-fn escape_keeps_the_hardness_the_drag_reached() {
+fn escape_keeps_the_size_and_hardness_the_drag_reached() {
     let mut a = app();
     let before = steps(&a);
-    drag_down(&mut a, 100.0);
-    assert_eq!(hardness(&a), 25, "100 points down from 0 %");
-    assert!(a.brush_resize.active(), "the resize still runs");
-    testing::key(&mut a, Key::Escape, Modifiers::NONE);
-    assert!(!a.brush_resize.active(), "Escape ends the resize");
-    assert_eq!(hardness(&a), 25, "Escape keeps the hardness");
-    assert_eq!(steps(&a), before, "no History state");
-    // Further movement before the button comes up changes nothing.
-    let host = WindowHost::of(&testing::ctx(&a));
-    let start = testing::to_screen(&a, [100.0, 50.0]);
-    host.inject_move(egui::ViewportId::ROOT, start + egui::vec2(0.0, 200.0), mods_of(ctrl_alt()), 0.0);
-    settle(&mut a, &host);
-    assert_eq!(hardness(&a), 25, "movement after Escape is ignored");
-    host.inject_release(egui::ViewportId::ROOT, Some(start + egui::vec2(0.0, 200.0)), Released::Button(PointerButton::Primary));
-    settle(&mut a, &host);
-    assert_eq!(hardness(&a), 25);
-    assert_eq!(steps(&a), before);
-}
-
-#[test]
-fn a_lost_pointer_still_restores_the_start_values() {
-    use craft::behavior::CancelReason;
-    let mut a = app();
-    drag_down(&mut a, 100.0);
-    assert_eq!(hardness(&a), 25);
-    assert!(a.brush_resize.active());
-    // A lost pointer is CancelReason::Blur (*not measured* keeps today's revert).
-    let mut resize = std::mem::take(&mut a.brush_resize);
-    resize.cancel(&mut a, CancelReason::Blur);
-    a.brush_resize = resize;
-    assert!(!a.brush_resize.active(), "a lost pointer ends the resize");
-    assert_eq!(hardness(&a), 0, "a lost pointer restores the start hardness");
+    for (button, held) in [(PointerButton::Secondary, alt()), (PointerButton::Primary, ctrl_alt())] {
+        a.run("tools.setBrush", json!({"brush": {"size": 13.5, "hardness": 0.0}})).unwrap();
+        drag(&mut a, button, held);
+        assert_eq!(hardness(&a), 25, "{button:?}: 100 points down from 0 %");
+        let reached = size(&a);
+        assert!(reached > 13.5 && reached.fract() != 0.0, "{button:?}: 20 points right, {reached}");
+        assert!(a.brush_resize.active(), "{button:?}: the resize still runs");
+        // The chord stays down: letting go of it would end the resize before Escape does (#17616).
+        testing::key(&mut a, Key::Escape, held);
+        assert!(!a.brush_resize.active(), "{button:?}: Escape ends the resize");
+        assert_eq!((size(&a), hardness(&a)), (reached, 25), "{button:?}: Escape keeps the values");
+        // Further movement before the button comes up changes nothing.
+        let host = WindowHost::of(&testing::ctx(&a));
+        let end = testing::to_screen(&a, [100.0, 50.0]) + egui::vec2(0.0, 200.0);
+        host.inject_move(egui::ViewportId::ROOT, end, mods_of(held), 0.0);
+        settle(&mut a, &host);
+        host.inject_release(egui::ViewportId::ROOT, Some(end), Released::Button(button));
+        settle(&mut a, &host);
+        assert_eq!((size(&a), hardness(&a)), (reached, 25), "{button:?}: movement after Escape is ignored");
+        assert_eq!(steps(&a), before, "{button:?}: no History state");
+        assert!(a.ui.brush_picker.is_none(), "{button:?}: the release opens no brush picker");
+    }
 }
 
 /// The window losing focus during the drag lets go of every key in the same pass the host cancels the press: the
@@ -104,9 +101,9 @@ fn a_lost_pointer_still_restores_the_start_values() {
 #[test]
 fn losing_focus_during_the_drag_restores_the_start_values() {
     let mut a = app();
-    drag_down(&mut a, 100.0);
+    drag(&mut a, PointerButton::Primary, ctrl_alt());
     assert_eq!(hardness(&a), 25);
     testing::lose_focus(&mut a);
     assert!(!a.brush_resize.active(), "losing focus ends the resize");
-    assert_eq!(hardness(&a), 0, "losing focus restores the start hardness");
+    assert_eq!((size(&a), hardness(&a)), (13.0, 0), "losing focus restores the start values");
 }

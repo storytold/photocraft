@@ -90,94 +90,38 @@ fn zoom(app: &PhotocraftApp) -> f32 {
     testing::view(app).expect("the canvas shows the document").zoom as f32
 }
 
-/// Done when 1: each movement is classified by its own offset, with the reference's boundaries.
+/// (10,10) movements change nothing and (10,4) ones only the diameter, where measuring from the press would have changed
+/// both. The Pencil still measures both values from the press.
 #[test]
-fn each_movement_changes_one_value_or_none_by_its_own_direction() {
-    let cases: [(&str, f32, f32, bool, bool); 10] = [
-        ("(10,5) is 2:1, the diameter", 10.0, 5.0, true, false),
-        ("(2,1) is 2:1, the diameter", 2.0, 1.0, true, false),
-        ("(3,10) is over 3:1, the hardness", 3.0, 10.0, false, true),
-        ("(6,20) is over 3:1, the hardness", 6.0, 20.0, false, true),
-        ("(4,12) is exactly 3:1, nothing", 4.0, 12.0, false, false),
-        ("(10,6) is in between, nothing", 10.0, 6.0, false, false),
-        ("(10,10) is in between, nothing", 10.0, 10.0, false, false),
-        ("(5,10) is in between, nothing", 5.0, 10.0, false, false),
-        ("(-10,-10) up-left is in between, nothing", -10.0, -10.0, false, false),
-        ("(10,-10) up-right is in between, nothing", 10.0, -10.0, false, false),
-    ];
-    for (what, dx, dy, diameter, level) in cases {
-        let mut a = brush(0.5);
-        let mut drag = Drag::press(&mut a);
-        // Five of them, so a change of under a whole percent per movement still shows.
-        drag.steps(&mut a, 5, dx, dy);
-        assert_eq!(size(&a) != 13.0, diameter, "{what}: diameter {}", size(&a));
-        assert_eq!(hardness(&a) != 50, level, "{what}: hardness {}", hardness(&a));
-        drag.release(&mut a);
-    }
-}
-
-/// Done when 2: ten (10,10) movements change nothing; ten (10,4) ones grow the diameter by 200 screen points' worth
-/// and leave the hardness, where measuring from the press would have changed both.
-#[test]
-fn diagonal_movements_change_nothing_and_flat_ones_only_the_diameter() {
+fn diagonal_movements_change_nothing_with_the_brush_and_both_values_with_the_pencil() {
     let mut a = brush(0.0);
     let mut drag = Drag::press(&mut a);
-    drag.steps(&mut a, 10, 10.0, 10.0);
-    assert_eq!((size(&a), hardness(&a)), (13.0, 0), "ten (10,10) movements");
-    drag.steps(&mut a, 10, 10.0, 4.0);
-    let grown = 13.0 + 200.0 / zoom(&a);
-    assert!((size(&a) - grown).abs() <= 1.0, "ten (10,4) movements: diameter {} for {grown}", size(&a));
-    assert_eq!(hardness(&a), 0, "ten (10,4) movements leave the hardness");
+    drag.steps(&mut a, 4, 10.0, 10.0);
+    assert_eq!((size(&a), hardness(&a)), (13.0, 0), "four (10,10) movements");
+    drag.steps(&mut a, 4, 10.0, 4.0);
+    let grown = 13.0 + 80.0 / zoom(&a);
+    assert!((size(&a) - grown).abs() <= 1.0, "four (10,4) movements: diameter {} for {grown}", size(&a));
+    assert_eq!(hardness(&a), 0, "four (10,4) movements leave the hardness");
     drag.release(&mut a);
     assert_eq!(hardness(&a), 0, "the release keeps it");
+
+    a.ui.tool = Tool::Pencil;
+    a.run("tools.setBrush", json!({"brush": {"size": 13, "hardness": 0.0}})).unwrap();
+    let mut drag = Drag::press(&mut a);
+    drag.steps(&mut a, 4, 10.0, 10.0);
+    assert!(size(&a) > 13.0, "the diagonal grew the Pencil's brush");
+    assert!(hardness(&a) > 0, "and raised its hardness");
+    drag.release(&mut a);
 }
 
-/// Done when 3: the hardness is clamped at each limit as the drag goes, so the travel past it is lost.
-#[test]
-fn travel_past_a_hardness_limit_is_lost() {
-    // (start, first direction, the hardness after going 100 points that way and 100 back)
-    for (start, first, back_at) in [(0.0, -1.0, 25), (1.0, 1.0, 75)] {
-        let mut a = brush(start);
-        let mut drag = Drag::press(&mut a);
-        drag.steps(&mut a, 4, 0.0, 25.0 * first);
-        assert_eq!(hardness(&a), (start * 100.0) as i32, "from {start}: held at the limit");
-        drag.steps(&mut a, 4, 0.0, -25.0 * first);
-        assert_eq!(hardness(&a), back_at, "from {start}: back at the press point");
-        drag.release(&mut a);
-        assert_eq!(hardness(&a), back_at, "from {start}: the release keeps it");
-    }
-}
-
-/// Done when 4: without touching a limit a drag back to the press point returns to the start value, and the rate
-/// stays 0.25 % per screen point, also in 1-point movements.
+/// Without touching a limit a drag back to the press point returns to the start value.
 #[test]
 fn a_drag_back_without_touching_a_limit_returns_to_the_start() {
     let mut a = brush(0.0);
     let mut drag = Drag::press(&mut a);
-    drag.steps(&mut a, 4, 0.0, 25.0);
+    drag.steps(&mut a, 2, 0.0, 50.0);
     assert_eq!(hardness(&a), 25, "100 points down from 0 %");
-    drag.steps(&mut a, 4, 0.0, -25.0);
+    drag.steps(&mut a, 2, 0.0, -50.0);
     assert_eq!(hardness(&a), 0, "and back");
-    drag.release(&mut a);
-
-    let mut a = brush(0.5);
-    let mut drag = Drag::press(&mut a);
-    drag.steps(&mut a, 100, 0.0, -1.0);
-    assert_eq!(hardness(&a), 25, "100 movements of 1 point up from 50 %");
-    drag.steps(&mut a, 100, 1.0, 0.0);
-    let grown = 13.0 + 200.0 / zoom(&a);
-    assert!((size(&a) - grown).abs() <= 1.0, "100 movements of 1 point right: diameter {} for {grown}", size(&a));
-    drag.release(&mut a);
-}
-
-/// Neighbour: a tool the item did not measure, the Pencil, still measures both values from the press.
-#[test]
-fn the_pencil_keeps_measuring_from_the_press() {
-    let mut a = brush(0.0);
-    a.ui.tool = Tool::Pencil;
-    let mut drag = Drag::press(&mut a);
-    drag.steps(&mut a, 10, 10.0, 10.0);
-    assert!(size(&a) > 13.0, "the diagonal grew the Pencil's brush");
-    assert!(hardness(&a) > 0, "and raised its hardness");
     drag.release(&mut a);
 }

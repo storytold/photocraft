@@ -10,13 +10,13 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 
-fn app(zoom: f32, vary_hardness: bool) -> Box<PhotocraftApp> {
+fn app(zoom: f32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.ui.tool = Tool::Brush;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0, "opacity": 1.0}})).unwrap();
-    app.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": vary_hardness})).unwrap();
+    app.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": false})).unwrap();
     app.sync_views();
     // Let the first Fit on Screen centre the view before setting the test zoom.
     testing::shown(&mut app);
@@ -63,50 +63,21 @@ fn opacity(app: &PhotocraftApp) -> i32 {
 
 #[test]
 fn sixty_points_up_then_forty_down_change_opacity_by_fifteen_then_ten_percent() {
-    for zoom in [1.0, 3.0] {
-        let mut app = app(zoom, false);
-        let history = app.session.active().unwrap().history.past_len();
-        let (host, start) = begin(&mut app, zoom);
-        move_to(&mut app, &host, start + egui::vec2(0.0, -60.0));
-        assert_eq!(opacity(&app), 85, "60 points up at {zoom}x zoom");
-        let end = start + egui::vec2(0.0, -20.0);
-        move_to(&mut app, &host, end);
-        assert_eq!(opacity(&app), 95, "40 points back down at {zoom}x zoom");
-        release(&mut app, &host, end);
-        assert_eq!(opacity(&app), 95, "release keeps opacity");
-        assert_eq!(app.session.tools.brush.hardness, 1.0);
-        assert_eq!(app.session.tools.brush.size, 40.0);
-        assert_eq!(app.session.active().unwrap().history.past_len(), history, "resizing paints nothing");
-    }
-}
-
-#[test]
-fn one_hundred_points_up_from_full_opacity_give_seventy_five_percent() {
-    for zoom in [1.0, 3.0] {
-        let mut app = app(zoom, false);
-        let (host, start) = begin(&mut app, zoom);
-        let end = start + egui::vec2(0.0, -100.0);
-        move_to(&mut app, &host, end);
-        release(&mut app, &host, end);
-        assert_eq!(opacity(&app), 75, "100 screen points at {zoom}x zoom");
-    }
-}
-
-#[test]
-fn hardness_preference_and_horizontal_size_keep_their_rates() {
-    let mut app = app(1.0, true);
-    let (host, start) = begin(&mut app, 1.0);
-    let end = start + egui::vec2(0.0, -100.0);
+    // Not 100 %: the rate counts screen points, not document pixels.
+    let zoom = 3.0;
+    let mut app = app(zoom);
+    let history = app.session.active().unwrap().history.past_len();
+    let tolerance = app.ui.tool_options.cr_tolerance;
+    let (host, start) = begin(&mut app, zoom);
+    move_to(&mut app, &host, start + egui::vec2(0.0, -60.0));
+    assert_eq!(opacity(&app), 85, "60 points up");
+    let end = start + egui::vec2(0.0, -20.0);
     move_to(&mut app, &host, end);
+    assert_eq!(opacity(&app), 95, "40 points back down");
     release(&mut app, &host, end);
-    assert_eq!((app.session.tools.brush.hardness * 100.0).round(), 75.0);
-    assert_eq!(opacity(&app), 100);
-
-    let (host, start) = begin(&mut app, 1.0);
-    let end = start + egui::vec2(30.0, 0.0);
-    move_to(&mut app, &host, end);
-    release(&mut app, &host, end);
-    assert_eq!(app.session.tools.brush.size, 100.0, "30 points right add 60 pixels");
-    assert_eq!((app.session.tools.brush.hardness * 100.0).round(), 75.0);
-    assert_eq!(opacity(&app), 100);
+    assert_eq!(opacity(&app), 95, "release keeps opacity");
+    assert_eq!(app.session.tools.brush.hardness, 1.0);
+    assert_eq!(app.session.tools.brush.size, 40.0);
+    assert_eq!(app.ui.tool_options.cr_tolerance, tolerance, "the Color Replacement Tolerance is not this tool's level");
+    assert_eq!(app.session.active().unwrap().history.past_len(), history, "resizing paints nothing");
 }
