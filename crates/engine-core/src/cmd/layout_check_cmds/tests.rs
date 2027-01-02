@@ -134,6 +134,16 @@ fn a_big_word_off_the_edge_is_one_note() {
 }
 
 #[test]
+fn an_unspaced_line_of_han_is_not_one_word() {
+    let mut s = session(600, 400);
+    text(&mut s, "Head", "新商品が本日発売", [150, 300], 200, "#eeeeee");
+    let report = check(&mut s, json!({}));
+    let outside: Vec<&Value> = report["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "layout.text-outside").collect();
+    assert_eq!(outside.len(), 1, "{report}");
+    assert_eq!(outside[0]["severity"], "high", "{report}");
+}
+
+#[test]
 fn layers_may_bleed_but_not_lie_wholly_outside() {
     let mut s = session(300, 200);
     s.execute("shape.create", json!({"kind": "ellipse", "rect": [-60, -60, 200, 200], "fill": "#ff8800", "name": "Bleed"})).unwrap();

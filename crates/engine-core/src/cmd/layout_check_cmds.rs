@@ -5,7 +5,8 @@
 //!
 //! Deliberate cases stay out of the list: pictures and shapes may bleed off the canvas (only one
 //! that is wholly outside is reported), a second text layer with the same words is a hand-made
-//! shadow, and one big word that runs off the edge is decoration, reported once as a low note.
+//! shadow, and one big word that runs off the edge is decoration, reported once as a low note (a
+//! line of Chinese or Japanese has no spaces to count words by, so it is never one word).
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -210,6 +211,22 @@ fn draws_nothing(cluster: &str) -> bool {
         .all(|c| c.is_whitespace() || c.is_control() || matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'))
 }
 
+/// Whether `text` is one word: no space in it, and not a line of a script that is written without
+/// spaces between words (Chinese, Japanese, Thai and the like), where no space says nothing.
+fn one_word(text: &str) -> bool {
+    let text = text.trim();
+    let unspaced = |c: char| {
+        matches!(c,
+            '\u{0E00}'..='\u{0EFF}' // Thai, Lao
+            | '\u{1000}'..='\u{109F}' // Myanmar
+            | '\u{1780}'..='\u{17FF}' // Khmer
+            | '\u{3040}'..='\u{30FF}' // Hiragana, Katakana
+            | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}' // Han
+            | '\u{FF66}'..='\u{FF9F}') // half-width Katakana
+    };
+    !text.contains(char::is_whitespace) && (text.chars().count() <= 1 || !text.chars().any(unspaced))
+}
+
 /// The smallest size of the letters `laid` draws, in document pixels, and whether all of them are
 /// large text for WCAG: 24 px, or 18.66 px bold, and 18 pt, or 14 pt bold, in print as well.
 fn type_size(t: &TextLayer, laid: &TextLayout, dpi: f32) -> (f64, bool) {
@@ -406,9 +423,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let (size, large) = type_size(t, &laid, doc.resolution_dpi);
         let short = f64::from(seen.frame.rect.width().min(seen.frame.rect.height()));
-        let decorative = !t.text.trim().contains(char::is_whitespace)
-            && f64::from(ink.width().min(ink.height())) >= short * DECORATIVE_SHARE
-            && !past(ink, seen.frame.rect, EDGE_SLACK).is_empty();
+        let decorative =
+            one_word(&t.text) && f64::from(ink.width().min(ink.height())) >= short * DECORATIVE_SHARE && !past(ink, seen.frame.rect, EDGE_SLACK).is_empty();
         texts.push(Text { seen, text: t, ink, size, large, decorative });
     }
     for text in texts.iter().filter(|t| t.seen.asked && !t.seen.reported) {

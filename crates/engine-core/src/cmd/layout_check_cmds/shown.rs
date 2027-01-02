@@ -27,7 +27,7 @@ fn passed(doc: &Document, text: &Text, rect: Rect) -> Option<Vec<f32>> {
 
 /// `doc` with the letters of `text` over `rect` all black or all white, without its effects
 /// and the layers clipped to it.
-fn filled(doc: &Document, text: &Text, rect: Rect, value: f32) -> Option<Document> {
+fn filled(doc: &Document, text: &Text, rect: Rect, value: f32, passed: Option<&[f32]>) -> Option<Document> {
     let own = text.text.cache.as_ref()?;
     let format = own.format();
     let mut samples = own.read_region(rect);
@@ -35,8 +35,7 @@ fn filled(doc: &Document, text: &Text, rect: Rect, value: f32) -> Option<Documen
     for pixel in samples.chunks_exact_mut(format.channels()) {
         pixel.iter_mut().take(colors).for_each(|v| *v = value);
     }
-    let passed = passed(doc, text, rect).filter(|_| format.alpha);
-    for (pixel, alpha) in samples.chunks_exact_mut(format.channels()).zip(passed.iter().flatten()) {
+    for (pixel, alpha) in samples.chunks_exact_mut(format.channels()).zip(passed.filter(|_| format.alpha).iter().copied().flatten()) {
         pixel[colors] = *alpha;
     }
     let mut surface = Surface::new(format);
@@ -67,7 +66,10 @@ pub(super) fn letters(doc: &Document, text: &Text, hidden: Option<LayerId>, rect
     if let Some(layer) = hidden.and_then(|id| doc.layer_mut(id)) {
         layer.visible = false;
     }
-    let (Some(own), Some(black), Some(white)) = (&text.text.cache, filled(&doc, text, rect, 0.0), filled(&doc, text, rect, 1.0)) else {
+    // The same for both probe colours: the layer alone, whatever its letters' colour.
+    let alpha = passed(&doc, text, rect);
+    let alpha = alpha.as_deref();
+    let (Some(own), Some(black), Some(white)) = (&text.text.cache, filled(&doc, text, rect, 0.0, alpha), filled(&doc, text, rect, 1.0, alpha)) else {
         return vec![false; rect.width() as usize * rect.height() as usize];
     };
     let own = photocraft_compose::surface_to_buffer(own, rect);
