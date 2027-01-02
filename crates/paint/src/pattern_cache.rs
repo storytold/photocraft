@@ -2,33 +2,79 @@
 //!
 //! A stroke (and every symmetry mirror of it) used to regenerate its procedural texture in
 //! [`crate::BrushContext::new`], although the image is a pure function of the style, size, seed and
-//! level adjustments. The cache is bounded in entries and bytes and evicts the least recently used
-//! entry first. Sampled-tip mip pyramids are not handled here (see PR #9617).
+//! level adjustments. A bitmap texture was converted anew the same way. The cache is bounded in
+//! entries and bytes and evicts the least recently used entry first. Sampled-tip mip pyramids are
+//! not handled here (see PR #9617).
 //!
-//! The key holds every input of the generator plus the level adjustments (brightness, contrast,
-//! invert) that are baked into the cached image, so a hit is always the image a rebuild would give.
+//! The key holds every input of the generator, or the bitmap's immutable sample allocation (as in
+//! [`crate::mip_cache`]), plus the level adjustments (brightness, contrast, invert) and the scale
+//! below 100 % that are baked into the cached image, so a hit is always the image a rebuild would give.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::brush::{PatternStyle, Texture};
-use crate::tile::PatternImage;
+use crate::tile::{GrayTile, PatternImage};
 
 const PATTERN_MAX_ENTRIES: usize = 4;
-const PATTERN_MAX_BYTES: usize = 16 << 20;
+/// One 4096 px bitmap texture with its source samples (96 MiB) and a few small ones.
+const PATTERN_MAX_BYTES: usize = 128 << 20;
+
+enum PatternSource {
+    Procedural {
+        style: PatternStyle,
+        size: u32,
+        seed: u32,
+    },
+    /// A weak key keeps the allocation from being reused for another bitmap, and an in-place edit
+    /// (`Arc::make_mut`) leaves it dangling.
+    Bitmap {
+        width: u32,
+        height: u32,
+        samples: Weak<[u16]>,
+    },
+}
+
+impl PartialEq for PatternSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Procedural { style, size, seed }, Self::Procedural { style: s, size: z, seed: d }) => (style, size, seed) == (s, z, d),
+            (Self::Bitmap { width, height, samples }, Self::Bitmap { width: w, height: h, samples: s }) => (width, height) == (w, h) && samples.ptr_eq(s),
+            _ => false,
+        }
+    }
+}
 
 #[derive(PartialEq)]
 struct PatternKey {
-    style: PatternStyle,
-    size: u32,
-    seed: u32,
+    source: PatternSource,
     brightness: u32,
     contrast: u32,
     invert: bool,
+    scale: u32,
 }
 
 struct PatternEntry {
     key: PatternKey,
     image: Arc<PatternImage>,
+}
+
+impl PatternEntry {
+    /// Buffer bytes the entry keeps allocated: the image, and the samples its weak key holds.
+    fn bytes(&self) -> usize {
+        let source = match &self.key.source {
+            PatternSource::Procedural { .. } => 0,
+            PatternSource::Bitmap { .. } => size_of::<u16>(),
+        };
+        self.image.data.len().saturating_mul(size_of::<f32>() + source)
+    }
+
+    /// Whether the pattern can still be asked for: its bitmap has not been dropped.
+    fn is_live(&self) -> bool {
+        match &self.key.source {
+            PatternSource::Procedural { .. } => true,
+            PatternSource::Bitmap { samples, .. } => samples.strong_count() > 0,
+        }
+    }
 }
 
 /// The entries, least recently used first.
@@ -50,47 +96,86 @@ impl PatternCache {
 
     /// Caches `image` for `key` (unless it is too big) and evicts the oldest entries past the limits.
     fn insert(&mut self, key: PatternKey, image: &Arc<PatternImage>) {
-        if image.data.len() * 4 > PATTERN_MAX_BYTES / 2 {
-            return;
-        }
+        self.0.retain(PatternEntry::is_live);
         // Another thread may have built the same key meanwhile: keep its image, but it was just asked for.
         match self.0.iter().position(|e| e.key == key) {
             Some(i) => {
                 let e = self.0.remove(i);
                 self.0.push(e);
             }
-            None => self.0.push(PatternEntry { key, image: Arc::clone(image) }),
+            None => {
+                let entry = PatternEntry { key, image: Arc::clone(image) };
+                if entry.bytes() > PATTERN_MAX_BYTES {
+                    return;
+                }
+                self.0.push(entry);
+            }
         }
-        let bytes = |e: &PatternEntry| e.image.data.len() * 4;
-        while self.0.len() > PATTERN_MAX_ENTRIES || self.0.iter().map(bytes).sum::<usize>() > PATTERN_MAX_BYTES {
+        while self.0.len() > PATTERN_MAX_ENTRIES || self.bytes() > PATTERN_MAX_BYTES {
             self.0.remove(0);
         }
+    }
+
+    fn bytes(&self) -> usize {
+        self.0.iter().map(PatternEntry::bytes).sum()
     }
 }
 
 static PATTERNS: Mutex<PatternCache> = Mutex::new(PatternCache::new());
 
-/// The key of `(style, size, seed)` with `t`'s levels. Brightness and contrast are keyed on the values
-/// [`Texture::level`] uses (clamped, non-finite as 0, `-0.0` as `0.0`), so equal levels share an entry.
-fn pattern_key(style: PatternStyle, size: u32, seed: u32, t: &Texture) -> PatternKey {
+/// The key of `source` with `t`'s levels and scale. Brightness and contrast are keyed on the values
+/// [`Texture::level`] uses (clamped, non-finite as 0, `-0.0` as `0.0`), so equal levels share an entry,
+/// and so do all scales that leave the pattern as is ([`PatternImage::averaged_for_scale`]).
+fn key_of(source: PatternSource, t: &Texture) -> PatternKey {
     let level_bits = |v: f32| (if v.is_finite() { v.clamp(-1.0, 1.0) + 0.0 } else { 0.0 }).to_bits();
-    PatternKey { style, size: size.clamp(8, 1024), seed, brightness: level_bits(t.brightness), contrast: level_bits(t.contrast), invert: t.invert }
+    // As `averaged_for_scale` bounds it (NaN included).
+    let scale = t.scale.max(0.01).clamp(0.01, 1.0).to_bits();
+    PatternKey { source, brightness: level_bits(t.brightness), contrast: level_bits(t.contrast), invert: t.invert, scale }
 }
 
-/// The procedural pattern `(style, size, seed)` with `t`'s levels applied, from the cache when it
-/// was built recently.
-pub fn procedural_pattern(style: PatternStyle, size: u32, seed: u32, t: &Texture) -> Arc<PatternImage> {
-    let key = pattern_key(style, size, seed, t);
+/// The key of the procedural pattern `(style, size, seed)`.
+fn pattern_key(style: PatternStyle, size: u32, seed: u32, t: &Texture) -> PatternKey {
+    key_of(PatternSource::Procedural { style, size: size.clamp(8, 1024), seed }, t)
+}
+
+/// The image cached for `key`, or `build`'s with `t`'s levels and scale applied.
+fn prepared(key: PatternKey, t: &Texture, build: impl FnOnce() -> PatternImage) -> Arc<PatternImage> {
     if let Some(image) = PATTERNS.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return image;
     }
-    let mut img = crate::procedural::pattern(style, size, seed);
+    let mut img = build();
     for v in &mut img.data {
         *v = t.level(*v);
     }
-    let image = Arc::new(img);
+    let image = Arc::new(img.averaged_for_scale(t.scale));
     PATTERNS.lock().unwrap_or_else(PoisonError::into_inner).insert(key, &image);
     image
+}
+
+/// The procedural pattern `(style, size, seed)` with `t`'s levels and scale applied, from the cache
+/// when it was built recently.
+pub fn procedural_pattern(style: PatternStyle, size: u32, seed: u32, t: &Texture) -> Arc<PatternImage> {
+    prepared(pattern_key(style, size, seed, t), t, || crate::procedural::pattern(style, size, seed))
+}
+
+/// The bitmap pattern `g` (a valid tile) with `t`'s levels and scale applied, from the cache when it
+/// was built recently.
+pub fn bitmap_pattern(g: &GrayTile, t: &Texture) -> Arc<PatternImage> {
+    let source = PatternSource::Bitmap { width: g.width, height: g.height, samples: Arc::downgrade(&g.data) };
+    prepared(key_of(source, t), t, || PatternImage { width: g.width as usize, height: g.height as usize, data: g.to_f32() })
+}
+
+/// Buffer bytes the cache holds.
+pub(crate) fn bytes() -> usize {
+    PATTERNS.lock().unwrap_or_else(PoisonError::into_inner).bytes()
+}
+
+/// Empty the cache and return the bytes it held. Active strokes keep their shared images.
+pub(crate) fn purge() -> usize {
+    let mut cache = PATTERNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = cache.bytes();
+    cache.0.clear();
+    bytes
 }
 
 #[cfg(test)]
@@ -112,6 +197,7 @@ mod tests {
             (PatternStyle::Noise, 64, 3, Texture { invert: true, ..base.clone() }),
             (PatternStyle::Noise, 64, 3, Texture { brightness: 0.5, ..base.clone() }),
             (PatternStyle::Noise, 64, 3, Texture { contrast: 0.5, ..base.clone() }),
+            (PatternStyle::Noise, 64, 3, Texture { scale: 0.5, ..base.clone() }),
         ];
         for (style, size, seed, texture) in variants {
             // Look the base up again so it is the newest entry and still cached when the variant is
@@ -138,6 +224,25 @@ mod tests {
         }
         assert!(cache.get(&key(0)).is_none());
         assert!(cache.get(&key(1)).is_some());
+    }
+
+    /// A bitmap texture is prepared once for the strokes that share its samples; edited samples
+    /// are another texture, even in place. Runs on a cache this test owns.
+    #[test]
+    fn a_bitmap_is_known_by_its_samples() {
+        let t = Texture::default();
+        let key = |g: &GrayTile| key_of(PatternSource::Bitmap { width: g.width, height: g.height, samples: Arc::downgrade(&g.data) }, &t);
+        let image = |g: &GrayTile| Arc::new(PatternImage { width: g.width as usize, height: g.height as usize, data: g.to_f32() });
+        let mut tile = GrayTile::from_fn(8, 4, |x, _| x as f32 / 7.0);
+        let mut cache = PatternCache::new();
+        let first = image(&tile);
+        cache.insert(key(&tile), &first);
+        assert!(cache.get(&key(&tile.clone())).is_some_and(|hit| Arc::ptr_eq(&hit, &first)));
+        Arc::make_mut(&mut tile.data)[0] = u16::MAX;
+        assert!(cache.get(&key(&tile)).is_none());
+        // The edit dropped the old samples, so its entry leaves with the next insert.
+        cache.insert(key(&tile), &image(&tile));
+        assert_eq!(cache.0.len(), 1);
     }
 
     #[test]

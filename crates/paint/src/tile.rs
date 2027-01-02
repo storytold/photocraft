@@ -289,6 +289,44 @@ pub(crate) fn bilinear_zero(w: usize, h: usize, d: &[f32], fx: f32, fy: f32) -> 
     a + (b - a) * ty
 }
 
+/// The columns of the tiling `w × h` grid `src`, each value averaged over `span` texels centred on
+/// it, written as rows (`h × w`).
+fn averaged_columns(src: &[f32], w: usize, h: usize, span: f64) -> Vec<f32> {
+    let mut out = vec![0.0f32; src.len()];
+    let column = |sums: &mut Vec<f64>, x: usize, dst: &mut [f32]| {
+        // `sums[y]` = the column's first `y` texels together.
+        sums.clear();
+        sums.push(0.0);
+        let mut total = 0.0;
+        sums.extend(src.iter().skip(x).step_by(w).map(|v| {
+            total += f64::from(*v);
+            total
+        }));
+        // The endlessly repeated column's sum from 0 to `t` (a texel is constant over its width).
+        let sum_to = |t: f64| {
+            let tiles = (t / h as f64).floor();
+            let r = t - tiles * h as f64;
+            let i = (r as usize).min(h - 1);
+            tiles * total + sums[i] + (r - i as f64) * (sums[i + 1] - sums[i])
+        };
+        for (y, d) in dst.iter_mut().enumerate() {
+            let c = y as f64 + 0.5;
+            *d = ((sum_to(c + span / 2.0) - sum_to(c - span / 2.0)) / span).clamp(0.0, 1.0) as f32;
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_exact_mut(h).enumerate().for_each_init(Vec::new, |sums, (x, dst)| column(sums, x, dst));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut sums = Vec::new();
+        out.chunks_exact_mut(h).enumerate().for_each(|(x, dst)| column(&mut sums, x, dst));
+    }
+    out
+}
+
 /// A tiling float pattern (texture), sampled with wrap-around.
 #[derive(Clone, Debug)]
 pub struct PatternImage {
@@ -298,6 +336,26 @@ pub struct PatternImage {
 }
 
 impl PatternImage {
+    /// This pattern prepared for drawing at `scale`. Below 100 % each texel becomes the mean of
+    /// the `1 / scale` texels around it on each axis (wrapped, so the tile still repeats
+    /// seamlessly): that many texels fall on one pixel, and sampling it unaveraged picks some and
+    /// skips the rest, which loses fine grain and turns a halftone into moiré. The width grows
+    /// from one texel at 100 %, so there is no jump there. 100 % and more returns the pattern as is.
+    pub(crate) fn averaged_for_scale(self, scale: f32) -> Self {
+        // As `BrushContext::texture_at` bounds it.
+        let scale = scale.max(0.01);
+        if scale >= 1.0 || self.data.is_empty() {
+            return self;
+        }
+        let span = 1.0 / f64::from(scale);
+        // Each pass averages the columns and transposes, so two passes average both axes.
+        // The source goes before the second pass: a large pattern is never held three times.
+        let Self { width, height, data } = self;
+        let columns = averaged_columns(&data, width, height, span);
+        drop(data);
+        Self { data: averaged_columns(&columns, height, width, span), width, height }
+    }
+
     #[inline]
     pub fn sample_wrap(&self, x: f32, y: f32) -> f32 {
         let xi = (fast_floor(x) as i64).rem_euclid(self.width as i64) as usize;

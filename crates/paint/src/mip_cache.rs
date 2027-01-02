@@ -97,15 +97,16 @@ pub(crate) fn cached_tip_binary(tip: &GrayTile) -> Option<bool> {
     CACHE.get()?.lock().unwrap_or_else(PoisonError::into_inner).get(tip).map(|mips| mips.binary)
 }
 
-/// Sample and mip buffer bytes retained by the prepared-tip cache, including weak-key storage.
+/// Sample and mip buffer bytes retained by the prepared-tip cache, including weak-key storage,
+/// and by the prepared-texture cache.
 pub fn mip_cache_bytes() -> usize {
-    CACHE.get().map_or(0, |cache| cache.lock().unwrap_or_else(PoisonError::into_inner).bytes)
+    CACHE.get().map_or(0, |cache| cache.lock().unwrap_or_else(PoisonError::into_inner).bytes) + crate::pattern_cache::bytes()
 }
 
-/// Release prepared-tip cache ownership and return its accounted buffer bytes. Active strokes
+/// Release prepared-tip and texture cache ownership and return their accounted buffer bytes. Active strokes
 /// keep their shared pyramids and continue painting unchanged; the next stroke can prepare anew.
 pub fn purge_mip_cache() -> usize {
-    CACHE.get().map_or(0, |cache| cache.lock().unwrap_or_else(PoisonError::into_inner).purge())
+    CACHE.get().map_or(0, |cache| cache.lock().unwrap_or_else(PoisonError::into_inner).purge()) + crate::pattern_cache::purge()
 }
 
 #[cfg(test)]
