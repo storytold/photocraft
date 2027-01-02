@@ -3,7 +3,7 @@
 use photocraft_color::PixelFormat;
 use photocraft_raster::Surface;
 
-use super::{Smoother, StrokePoint, smooth_points, smoothing_pull};
+use super::{DabGenerator, Smoother, StrokePoint, smooth_points, smoothing_pull};
 use crate::brush::{BrushSettings, Smoothing};
 use crate::render_stroke;
 
@@ -25,6 +25,30 @@ fn straight(step_ms: f64, hold_ms: f64) -> Vec<StrokePoint> {
 fn lag(points: &[StrokePoint], amount: f32, catch_up: bool) -> f64 {
     let cfg = Smoothing { amount, catch_up, catch_up_on_end: false, ..Default::default() };
     600.0 - smooth_points(&cfg, 1.0, points).last().expect("the stroke starts at its first point").x
+}
+
+#[test]
+fn live_preview_skips_spent_points_and_bounds_input_scratch() {
+    let points = straight(8.0, 0.0);
+    for (enabled, amount) in [(false, 0.0), (true, 0.0), (true, 0.5)] {
+        let smoothing = Smoothing { enabled, amount, catch_up_on_end: true, ..Default::default() };
+        let mut brush = BrushSettings { size: 16.0, smoothing, ..Default::default() };
+        brush.dual_brush.enabled = true;
+        let run = |batch| {
+            let mut generator = DabGenerator::new(&brush, 1.0);
+            let (mut primary, mut dual) = (Vec::new(), Vec::new());
+            for chunk in points.chunks(batch) {
+                generator.push(chunk, &mut primary, &mut dual);
+            }
+            let mut preview = generator.clone();
+            assert_eq!(preview.scratch.capacity(), 0, "the preview needs no consumed samples");
+            assert_eq!(preview.curve_buf.capacity(), 0, "the preview needs no consumed curve input");
+            preview.finish(&mut primary, &mut dual);
+            assert!(!primary.is_empty() && !dual.is_empty());
+            (primary, dual, generator.scratch.capacity())
+        };
+        assert_eq!(run(points.len()), run(1), "same dabs and scratch space with smoothing ({enabled}, {amount})");
+    }
 }
 
 #[test]
