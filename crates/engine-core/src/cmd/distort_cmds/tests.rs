@@ -674,6 +674,74 @@ fn liquify_that_displaces_nothing_leaves_no_history_step() {
 }
 
 #[test]
+fn puppet_mesh_excludes_pixels_hidden_by_a_linked_mask() {
+    let mut linked = masked_session(8, &[(30, 60)]);
+    let mut unlinked = masked_session(8, &[(30, 60)]);
+    let hidden = active_surface(&linked).pixel(50, 25);
+    unlinked.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    let params = json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid", "expansion": 0});
+    for session in [&mut linked, &mut unlinked] {
+        session.execute(PUPPET, params.clone()).unwrap();
+        assert!(active_surface(session).sample_channel(26, 29, 3) > 0.9, "the visible part still moved");
+    }
+    assert!(active_surface(&linked).content_bounds().x1 < active_surface(&unlinked).content_bounds().x1);
+    assert!(active_surface(&unlinked).sample_channel(50, 29, 3) > 0.9, "an unlinked mask does not trim the mesh");
+    assert!(mask_at(&linked, 50, 25) < 0.01, "the stationary pixels remain masked");
+    linked.execute("layer.layerMask.enabled", json!({"enabled": false})).unwrap();
+    let doc = &linked.active().unwrap().doc;
+    let visible = photocraft_compose::render(doc, Rect::new(50, 25, 51, 26));
+    assert!(worst_px(&visible.px[0], &hidden) <= 1.0 / 255.0, "disabling the mask reveals the unchanged, stationary source");
+}
+
+#[test]
+fn puppet_refuses_a_fully_hidden_linked_mask_without_a_history_step() {
+    let mut s = masked_session(8, &[(10, 60)]);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let result = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}]}));
+    assert!(result.unwrap_err().to_string().contains("linked mask leaves no visible pixels"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(s.active().unwrap().doc, before);
+}
+
+#[test]
+fn puppet_keeps_hidden_pixels_outside_both_meshes_opaque_with_a_soft_selection() {
+    let mut s = masked_session(8, &[(30, 60)]);
+    let hidden = active_surface(&s).pixel(50, 25);
+    s.edit("soft selection", |doc, _| {
+        let mut selection = Surface::new(PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(10, 10, 60, 40), &[0.5]);
+        doc.selection = Some(selection);
+        Ok(())
+    })
+    .unwrap();
+    let reply = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid", "expansion": 0})).unwrap();
+    assert_eq!(reply["changed"], true);
+    assert_eq!(active_surface(&s).pixel(50, 25), hidden, "the two stationary selection shares retain the original pixel");
+}
+
+#[test]
+fn puppet_does_not_reveal_hidden_raster_under_the_moved_mesh() {
+    for alpha in [0.5_f32, 1.0] {
+        let mut s = masked_session(8, &[(30, 60)]);
+        s.edit("paint the two regions", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(10, 10, 30, 40), &[1.0, 0.0, 0.0, alpha]);
+            surface.fill_rect(Rect::new(30, 10, 60, 40), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [44, 25]}], "mode": "rigid", "expansion": 0})).unwrap();
+
+        let moved = active_surface(&s).pixel(48, 25);
+        assert!(mask_at(&s, 48, 25) > 0.99, "the mask moved with the red pixels");
+        assert!(worst_px(&moved, &[1.0, 0.0, 0.0, alpha]) <= 1.0 / 255.0, "no hidden blue contamination at alpha {alpha}: {moved:?}");
+        assert!(active_surface(&s).sample_channel(57, 25, 2) > 0.99, "hidden blue outside the destination remains");
+        assert!(mask_at(&s, 57, 25) < 0.01, "remaining blue stays hidden");
+    }
+}
+
+#[test]
 fn liquify_selection_blend_stops_when_cancelled() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let old = active_surface(&session(8));
@@ -1372,6 +1440,88 @@ fn liquify_and_camera_raw_add_a_smart_filter_when_the_filter_mask_is_named() {
         let commands: Vec<String> = smart(&s).smart_filters.iter().map(|f| f.command.clone()).collect();
         assert_eq!(commands, ["filter.blur.gaussianBlur", id], "{id}: added as a smart filter, as from the menu");
     }
+}
+
+#[test]
+fn puppet_subtracts_revealed_alpha_beyond_the_mesh_only_with_feather_support() {
+    let mut raster = Surface::new(PixelFormat::RGBA8);
+    raster.fill_rect(Rect::new(0, 0, 24, 8), &[1.0, 1.0, 1.0, 1.0]);
+    let mut footprint = Surface::new(PixelFormat::GRAYA8);
+    footprint.fill_rect(Rect::new(8, 0, 16, 8), &[1.0, 0.5]);
+    let alpha = |raster: &Surface, x| raster.sample_channel(x, 4, 3);
+    let subtract = |_, _, a| a * 0.5;
+    let mut hard = raster.clone();
+    puppet_subtract(&mut hard, &footprint, None, &Interrupt::NONE, subtract).unwrap();
+    puppet_subtract(&mut raster, &footprint, Some(Rect::new(4, 0, 20, 8)), &Interrupt::NONE, subtract).unwrap();
+
+    assert_eq!(alpha(&raster, 12), alpha(&hard, 12), "the footprint still weights the correction");
+    assert!(alpha(&raster, 18) < alpha(&hard, 18), "feather support reaches the stationary pixels outside the mesh");
+    assert_eq!(alpha(&raster, 21), alpha(&hard, 21), "pixels outside feather support are unaffected");
+}
+
+#[test]
+fn puppet_feather_uses_mask_pixels_outside_the_raster() {
+    let mut s = masked_session(8, &[]);
+    s.edit("feather the mask left of the raster", |doc, active| {
+        let mask = doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap();
+        mask.surface.fill_rect(Rect::new(0, 10, 10, 40), &[0.0]);
+        mask.feather = 3.0;
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let source = layer.surface().unwrap();
+    let masked = puppet_masked_source(source, layer).unwrap();
+    let edge = masked.sample_channel(10, 25, 3);
+    let interior = masked.sample_channel(30, 25, 3);
+    assert!(edge > 0.0 && edge < interior, "the off-raster mask softens the edge but not the interior");
+}
+
+#[test]
+fn puppet_keeps_stationary_alpha_when_the_moved_mask_changes_no_coverage() {
+    let mut s = masked_session(8, &[]);
+    s.edit("two patches with the same mask coverage", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 60, 40), &[0.5]);
+        let surface = layer.surface_mut().unwrap();
+        *surface = Surface::new(surface.format());
+        surface.fill_rect(Rect::new(10, 10, 30, 40), &[1.0, 0.0, 0.0, 0.5]);
+        surface.fill_rect(Rect::new(40, 10, 60, 40), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let before_coverage = mask_at(&s, 50, 25);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 30})).unwrap();
+    s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [50, 25]}], "mode": "rigid", "expansion": 0})).unwrap();
+
+    let pixel = active_surface(&s).pixel(50, 25);
+    assert!((mask_at(&s, 50, 25) - before_coverage).abs() <= 1.0 / 255.0);
+    assert!(pixel[0] > 0.3 && pixel[2] > 0.3, "the moved red blends over the stationary blue: {pixel:?}");
+    assert!(pixel[3] > 0.99, "equal mask coverage leaves the stationary layer opaque: {pixel:?}");
+}
+
+#[test]
+fn puppet_refuses_a_feathered_mask_that_exceeds_the_coverage_budget() {
+    let mut s = masked_session(8, &[]);
+    s.edit("sparse raster and mask with wide bounds", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        let mask = layer.mask.as_mut().unwrap();
+        mask.feather = 300.0;
+        mask.surface.write_pixel(512, 512, &[0.0]);
+        mask.surface.write_pixel(5487, 5487, &[0.0]);
+        let surface = layer.surface_mut().unwrap();
+        surface.write_pixel(5999, 5999, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+
+    let error = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}]})).unwrap_err();
+    assert!(error.to_string().contains("feathered linked mask"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(s.active().unwrap().doc, before);
 }
 
 #[test]

@@ -413,6 +413,24 @@ fn hostile_path_coordinates_do_not_overflow() {
     let _ = combined_mask(&l, Rect::new(0, 0, 8, 8));
 }
 
+#[test]
+fn checked_pixel_feather_matches_display_when_the_blur_completes() {
+    let mut layer = Layer::raster("feathered edge", PixelFormat::RGBA8);
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(Rect::new(12, 8, 22, 24), &[0.0]);
+    mask.density = 0.8;
+    mask.feather = 3.0;
+    let canvas = Rect::new(0, 0, 40, 32);
+
+    let checked = checked_feathered_pixel_mask(&mask, canvas).unwrap().unwrap();
+    layer.mask = Some(mask);
+    let displayed = combined_mask(&layer, canvas).unwrap();
+
+    let edge = checked.sample_channel(12, 16, 0);
+    assert!(edge > checked.sample_channel(16, 16, 0) && edge < checked.sample_channel(0, 16, 0));
+    assert_eq!(checked.read_region(canvas), displayed.read_region(canvas));
+}
+
 /// A feathered mask whose area is over the working-set budget is built in blocks, not dropped
 /// for its default colour (#17060: a mostly black reveal-all mask on a 50 MP canvas showed the
 /// layer everywhere). A small budget stands in for the large canvas.

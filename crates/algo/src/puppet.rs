@@ -1416,13 +1416,34 @@ pub fn puppet_warp_with_mask_with(
     mask: Option<&Surface>,
     ctl: &Interrupt,
 ) -> Result<Option<(Surface, Option<Surface>)>, Cancelled> {
+    puppet_warp_with_mesh_source(src, bounds, w, interp, mask, None, ctl).map(|warp| warp.map(|warp| (warp.pixels, warp.mask)))
+}
+
+/// A raster warp, its editable mask, and optional source and destination mesh coverage.
+pub struct PuppetRasterWarp {
+    pub pixels: Surface,
+    pub mask: Option<Surface>,
+    pub footprints: Option<[Surface; 2]>,
+}
+
+/// Builds the mesh from the masked source when supplied and samples the original raster and mask on that mesh.
+pub fn puppet_warp_with_mesh_source(
+    src: &Surface,
+    bounds: Rect,
+    w: &PuppetWarp,
+    interp: Interp,
+    mask: Option<&Surface>,
+    mesh_source: Option<&Surface>,
+    ctl: &Interrupt,
+) -> Result<Option<PuppetRasterWarp>, Cancelled> {
     ctl.check()?;
-    let (solver, v, order) = deform(src, bounds, w, ITERATIONS);
+    let (mesh_src, mesh_bounds) = mesh_source.map_or((src, bounds), |source| (source, source.content_bounds()));
+    let (solver, v, order) = deform(mesh_src, mesh_bounds, w, ITERATIONS);
     ctl.check()?;
     // No triangles (an expansion that shrinks every pixel away): nothing to warp. Rendering the
     // empty mesh would drop every pixel of the layer.
     if solver.mesh.tris.is_empty() {
-        return Ok(Some((src.clone(), mask.cloned())));
+        return Ok(Some(PuppetRasterWarp { pixels: src.clone(), mask: mask.cloned(), footprints: None }));
     }
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for p in &v {
@@ -1440,7 +1461,18 @@ pub fn puppet_warp_with_mask_with(
         Some(m) => Some(render_mask_with(m, &solver.mesh, &v, &order, interp, &quiet).ok_or(Cancelled)?),
         None => None,
     };
-    Ok(Some((out, moved)))
+    let footprints = if mesh_source.is_some() {
+        let fmt = photocraft_color::PixelFormat::GRAYA8.with_sample(photocraft_color::SampleType::F32);
+        // Triangle rendering visits populated tiles. Share one solid tile across the source tiles.
+        let mut solid = Surface::with_default(fmt, &[1.0, 1.0]);
+        let tile = solid.solid_tile(&[1.0, 1.0]);
+        solid.put_tiles(src.tiles().map(|(&coord, _)| (coord, tile.clone())));
+        let render = |vertices| render_with(&solid, bounds, &solver.mesh, vertices, &order, Interp::Nearest, &quiet).ok_or(Cancelled);
+        Some([render(solver.mesh.verts.as_slice())?, render(v.as_slice())?])
+    } else {
+        None
+    };
+    Ok(Some(PuppetRasterWarp { pixels: out, mask: moved, footprints }))
 }
 
 /// Moves a one-channel layer mask with a deformed mesh: the mask under the mesh is lifted,
