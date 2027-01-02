@@ -1,4 +1,4 @@
-//! #31686: the Properties header of a pixel, type or smart object layer has a layer button and, while the layer has a
+//! #31686: the Properties header of a pixel layer has a layer button and, while the layer has a
 //! mask, a mask button. A click switches the page without changing the target; the mask page with the layer targeted
 //! says that no mask is selected. Layers panel clicks are `LayersEvent`s sent through `apply_layers_events`.
 

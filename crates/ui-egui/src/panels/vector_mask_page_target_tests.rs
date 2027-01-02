@@ -209,6 +209,18 @@ fn deleting_the_targeted_vector_mask_shows_the_layer_page() {
     assert_layer_page(&h, "after the vector mask was deleted");
 }
 
+/// The same when no mask was the target: the page of a layer whose mask is gone is the layer page.
+#[test]
+fn deleting_a_vector_mask_that_was_no_target_shows_the_layer_page() {
+    let (mut h, [_, _, both]) = panel();
+    layers_click(&mut h, both, None);
+    press(&mut h, MASKS);
+    assert_no_mask_selected(&h, "nothing targeted");
+    h.state_mut().run("layer.vectorMask.delete", json!({})).unwrap();
+    frames(&mut h, 30);
+    assert_layer_page(&h, "after the vector mask was deleted");
+}
+
 /// Pressing a page button by keyboard keeps the focus on it, so Space can be pressed again.
 #[test]
 fn a_page_button_pressed_by_keyboard_keeps_the_focus() {

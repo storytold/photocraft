@@ -260,7 +260,7 @@ fn track_pages(app: &PhotocraftApp, ctx: &egui::Context) {
     let (page, layer) = page_layer(app, &st.doc, st.active_layer, selected);
     match layer.filter(|l| page != MixedPage::Empty && page_buttons_for(&st.doc, l, selected.len())) {
         Some(l) => {
-            page_of(app, ctx, st.doc.id, l);
+            page_of(app, ctx, st.doc.id, l, false);
         }
         None => forget_pages(ctx),
     }
@@ -328,13 +328,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // The shown layer keys the inspector too: it is not the active one on a live shape's page, and a value typed there must not carry over to another shape.
     let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
     // The page the header's buttons chose does not key the inspector: the buttons sit in its header, and a new key gives them
-    // new widget ids, which drops the keyboard focus from the button just pressed. The bodies of the pages draw different
-    // widgets, so none is replayed for the other page.
-    let pages = layer.filter(|l| page_buttons_for(&doc, l, selected)).map(|l| page_of(app, ui.ctx(), doc.id, l));
+    // new widget ids, which drops the keyboard focus from the button just pressed. The pages draw different widgets.
+    let pages = layer.filter(|l| page_buttons_for(&doc, l, selected)).map(|l| page_of(app, ui.ctx(), doc.id, l, true));
     if pages.is_none() {
         forget_pages(ui.ctx());
     }
-    let target = (target, pages.map(|p| p.fresh));
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
@@ -342,7 +340,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         // no mask targeted, which edits a vector mask that never lost its target (#31385) and else selects none.
         Some(_) if pages.is_some_and(|p| p.page == Page::Layer) => Body::Layer,
         Some(l) if pages.is_some_and(|p| p.page == Page::Mask) && !crate::mask_props_ui::targeted(app, l) && !crate::mask_props_ui::vector_targeted(app, l) => {
-            if pages.is_some_and(|p| p.fresh) && l.mask.is_none() && !matches!(l.content, LayerContent::Text(_)) {
+            if pages.is_some_and(|p| p.fresh) && l.mask.is_none() {
                 Body::VectorMask
             } else {
                 Body::NoMask
@@ -371,7 +369,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     if shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))) {
         inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id));
     }
-    // A pixel, type or smart object layer's page buttons stand there too, and the header names the page shown (#31686).
+    // A pixel layer's page buttons stand there too, and the header names the page shown (#31686).
     if let (Some(l), Some(pages)) = (layer, pages) {
         let tabs = PageTabs { layer: tl!(&kind_label(l)).to_string(), icon: kind_icon(l), mask: l.mask.is_some() || l.vector_mask.is_some() };
         inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| page_tabs(ui, room, &tabs, pages.page));
@@ -646,6 +644,8 @@ struct PageMemory {
     /// A mask of the layer was the target, and which.
     pixel: bool,
     vector: bool,
+    /// The layer had a layer mask, a vector mask.
+    masks: (bool, bool),
     pages: Pages,
 }
 
@@ -664,25 +664,26 @@ fn page_buttons_for(doc: &photocraft_doc::Document, layer: &Layer, selected: usi
 /// - a mask of the layer became the target: its mask page;
 /// - the pixel mask lost the target, or the layer has no mask any more: the layer page;
 /// - the vector mask lost the target on the mask page: that page stays, with no mask selected (#31385);
-/// - another layer became active: the mask page stays open for a pixel or smart object layer with a vector mask
-///   (#31385), else the page follows the target as before.
+/// - a mask of the layer is gone (deleted or applied): the layer page;
+/// - another layer became active: the mask page stays open for a pixel layer with a vector mask (#31385), else the
+///   page follows the target as before.
 ///
 /// Running it again in the same frame changes nothing.
-fn page_of(app: &PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId, layer: &Layer) -> Pages {
+fn page_of(app: &PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId, layer: &Layer, shown: bool) -> Pages {
     let (pixel, vector) = (crate::mask_props_ui::targeted(app, layer), crate::mask_props_ui::vector_targeted(app, layer));
     let follows = if pixel || vector { Page::Mask } else { Page::Layer };
     let memory = ctx.data(|data| data.get_temp::<PageMemory>(page_memory_id())).filter(|m| m.doc == doc);
     let mut pages = match memory {
         None => Pages { page: follows, fresh: true },
         Some(m) if m.layer != layer.id => {
-            let stays = m.pages.page == Page::Mask && layer.vector_mask.is_some() && !matches!(layer.content, LayerContent::Text(_));
+            let stays = m.pages.page == Page::Mask && layer.vector_mask.is_some();
             Pages { page: if stays { Page::Mask } else { follows }, fresh: true }
         }
         Some(m) if (pixel && !m.pixel) || (vector && !m.vector) => Pages { page: Page::Mask, fresh: m.pages.fresh },
-        // The vector mask is gone (deleted or applied): the layer page, as for a pixel mask that is gone.
-        Some(m) if m.vector && !vector && !pixel && layer.vector_mask.is_none() => Pages { page: Page::Layer, fresh: m.pages.fresh },
+        // A mask that was there is gone (deleted or applied), targeted or not: the layer page.
+        Some(m) if (m.masks.0 && layer.mask.is_none()) || (m.masks.1 && layer.vector_mask.is_none()) => Pages { page: Page::Layer, fresh: m.pages.fresh },
         Some(m) if m.vector && !vector && !pixel => {
-            if m.pages.fresh && m.pages.page == Page::Mask {
+            if shown && m.pages.page == Page::Mask {
                 craft::ui::runtime::access::announce(ctx, tl!("No mask selected"), craft::ui::runtime::access::Politeness::Polite);
             }
             Pages { page: m.pages.page, fresh: false }
@@ -693,7 +694,12 @@ fn page_of(app: &PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId,
     if layer.mask.is_none() && layer.vector_mask.is_none() {
         pages.page = Page::Layer;
     }
-    ctx.data_mut(|data| data.insert_temp(page_memory_id(), PageMemory { doc, layer: layer.id, pixel, vector, pages }));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            page_memory_id(),
+            PageMemory { doc, layer: layer.id, pixel, vector, masks: (layer.mask.is_some(), layer.vector_mask.is_some()), pages },
+        )
+    });
     pages
 }
 
