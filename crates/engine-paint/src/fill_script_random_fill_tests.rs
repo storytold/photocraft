@@ -14,7 +14,7 @@ use crate::Session;
 const WIDTH: i32 = 120;
 const HEIGHT: i32 = 80;
 
-/// The probe tile: 20 x 15, left half red, right half blue, its lower 7 rows green.
+/// The probe tile: 20 x 15, left half red, right half blue, the bottom-right 10 x 7 green.
 fn define_probe(s: &mut Session, mode: &str, depth: u32) {
     s.execute("file.new", json!({"width": 20, "height": 15, "mode": mode, "depth": depth, "background": "white"})).unwrap();
     for (rect, color) in [([0, 0, 10, 15], "#ff0000"), ([10, 0, 10, 8], "#0000ff"), ([10, 8, 10, 7], "#00ff00")] {
@@ -82,11 +82,11 @@ fn coverage(s: &Session) -> f64 {
     painted_positions(s).count() as f64 / f64::from(WIDTH * HEIGHT)
 }
 
-/// How far the centre of pixel (x, y) lies from the "Line" segment.
-fn from_line((x, y): (i32, i32)) -> f64 {
+/// How far the centre of pixel (x, y) lies from the segment from (10, `line`) to (110, `line`).
+fn from_line((x, y): (i32, i32), line: f64) -> f64 {
     let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
     let nx = px.clamp(10.0, 110.0);
-    (px - nx).hypot(py - 40.0)
+    (px - nx).hypot(py - line)
 }
 
 fn undo_label(s: &Session) -> Option<String> {
@@ -124,25 +124,29 @@ fn density_sets_how_thickly_the_tiles_lie() {
 
 #[test]
 fn with_a_selected_path_every_tile_stays_within_max_distance_of_it() {
+    // A line along the top edge, so the canvas shows how far down a large distance reaches. Density 10 leaves no gap
+    // along it by chance.
+    let fill = |distance: f64, seed: u64| {
+        let mut s = session();
+        s.execute("path.set", json!({"name": "Top", "path": {"subpaths": [{"closed": false, "knots": [[10, 2], [110, 2]]}]}})).unwrap();
+        s.execute("edit.fill", random(json!({"path": "Top", "maxDistanceFromPath": distance, "density": 10, "seed": seed}))).unwrap();
+        let px = painted(&s);
+        let far = px.iter().map(|&p| from_line(p, 2.0)).fold(0.0, f64::max);
+        (px, far)
+    };
     // A tile reaches at most half its diagonal (at the largest scale) past its centre.
     let half_diagonal = 0.5 * 20f64.hypot(15.0);
-    for (distance, seed) in [(5.0, 1), (5.0, 9), (0.0, 1), (20.0, 5)] {
-        let mut s = session();
-        s.execute("edit.fill", random(json!({"path": "Line", "maxDistanceFromPath": distance, "seed": seed}))).unwrap();
-        let px = painted(&s);
+    let mut reached = Vec::new();
+    for (distance, seed) in [(0.0, 1), (5.0, 1), (5.0, 9), (50.0, 5)] {
+        let (px, far) = fill(distance, seed);
         assert!(!px.is_empty(), "d {distance}: painted");
-        let far = px.iter().map(|&p| from_line(p)).fold(0.0, f64::max);
         assert!(far <= distance + half_diagonal + 1.0, "d {distance} seed {seed}: a pixel {far:.1} px from the path");
         // Tiles along the whole path, start to end.
-        assert!(px.iter().any(|p| p.0 < 24) && px.iter().any(|p| p.0 > 96), "d {distance}: along the whole path");
+        assert!(px.iter().any(|p| p.0 < 17) && px.iter().any(|p| p.0 > 102), "d {distance}: along the whole path");
+        reached.push(far);
     }
     // A larger Max distance spreads the tiles further from the path.
-    let reach = |distance: f64| {
-        let mut s = session();
-        s.execute("edit.fill", random(json!({"path": "Line", "maxDistanceFromPath": distance}))).unwrap();
-        painted(&s).iter().map(|&p| from_line(p)).fold(0.0, f64::max)
-    };
-    assert!(reach(20.0) > reach(5.0) + 8.0);
+    assert!(reached[3] > reached[1] + 35.0, "{reached:?}");
 }
 
 #[test]
@@ -164,7 +168,7 @@ fn rotate_pattern_off_keeps_the_tiles_upright() {
         s.execute("edit.fill", random(p)).unwrap();
         painted(&s).iter().map(|&(_, y)| (f64::from(y) + 0.5 - 40.0).abs()).fold(0.0, f64::max)
     };
-    assert!(reach(false) <= 8.5, "upright: {}", reach(false));
+    assert!(reach(false) <= 8.0, "upright: {}", reach(false));
     assert!(reach(true) > 9.0, "turned: {}", reach(true));
 }
 
@@ -177,7 +181,7 @@ fn the_scale_factors_size_the_tiles_and_work_in_either_order() {
         s.execute("edit.fill", random(p)).unwrap();
         painted(&s).iter().map(|&(_, y)| (f64::from(y) + 0.5 - 40.0).abs()).fold(0.0, f64::max)
     };
-    assert!(reach(0.5, 0.5) <= 4.5, "half size: {}", reach(0.5, 0.5));
+    assert!(reach(0.5, 0.5) <= 4.0, "half size: {}", reach(0.5, 0.5));
     assert!(reach(2.0, 2.0) > 12.5, "double size: {}", reach(2.0, 2.0));
     // A minimum above the maximum is the same range the other way round.
     let fill = |min: f64, max: f64| {
@@ -226,7 +230,9 @@ fn bad_values_are_errors_and_extreme_ones_never_panic() {
         assert!(s.execute("edit.fill", random(bad.clone())).is_err(), "{bad}");
     }
     assert_eq!(undo_label(&s), before, "nothing was filled");
-    // Limits and past them: clamped, never a panic or a hang.
+    // Limits and past them: clamped, never a panic or a hang. On a small selection, as the densest fills cost the most.
+    let select = json!({"x": 10, "y": 30, "width": 30, "height": 20});
+    s.execute("select.rect", select.clone()).unwrap();
     for extreme in [
         json!({"density": 0.1}),
         json!({"density": 10, "minimumScaleFactor": 0.1, "maximumScaleFactor": 0.1}),
@@ -241,10 +247,11 @@ fn bad_values_are_errors_and_extreme_ones_never_panic() {
     // A huge density is the 10 limit.
     let fill = |density: f64| {
         let mut s = session();
+        s.execute("select.rect", select.clone()).unwrap();
         s.execute("edit.fill", random(json!({"density": density}))).unwrap();
         target_surface(&s).read_region(Rect::new(0, 0, WIDTH, HEIGHT))
     };
-    // By colour: so dense a fill may paint every pixel at any density.
+    // By colour: from Density 10 on every pixel may be painted, so the positions alone could not tell them apart.
     assert!(fill(1e12) == fill(10.0), "the same pixels");
     // A path without length (one point, or none) places no tiles but still fills without error.
     let mut s = session();
