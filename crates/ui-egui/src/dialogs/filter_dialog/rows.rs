@@ -36,6 +36,7 @@ use crate::PhotocraftApp;
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const COLOR_TABLE: &str = "image.mode.colorTable";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -71,6 +72,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
         INDEXED_COLOR => indexed_color(app, params),
+        COLOR_TABLE => color_table(params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
         photocraft_engine::lens_cmds::LENS => lens_correction(params),
@@ -94,12 +96,19 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        photocraft_engine::render_cmds::PICTURE_FRAME => picture_frame(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+fn picture_frame(params: &mut [Param]) {
+    if let Some(p) = row(params, "lines") {
+        p.label = Label::from(tl!("Number of Lines"));
     }
 }
 
@@ -346,6 +355,29 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     params.insert(at + 1, matte_color);
 }
 
+/// Color Table's menu: Custom, then the built-in tables. It leaves out `web`, which the command takes as well (#14363).
+fn color_table(params: &mut [Param]) {
+    let table = menu([
+        ("custom", Label::from(tl!("Custom"))),
+        ("blackBody", Label::from(tl!("Black Body"))),
+        ("grayscale", Label::from(tl!("Grayscale"))),
+        ("spectrum", Label::from(tl!("Spectrum"))),
+        ("systemMac", Label::from(tl!("System (Mac OS)"))),
+        ("systemWindows", Label::from(tl!("System (Windows)"))),
+    ]);
+    relist(params, "table", table, &[1]);
+}
+
+/// Adds Web to Color Table's menu for a step `recorded` with it.
+pub(crate) fn offer_web_table(command: &str, params: &mut [Param], recorded: Option<&Value>) {
+    if command == COLOR_TABLE
+        && recorded.and_then(|step| step.get("table")).and_then(Value::as_str) == Some("web")
+        && let Some(ParamKind::Choice { options, .. }) = row(params, "table").map(|table| &mut table.kind)
+    {
+        options.push(("web".to_owned(), Label::from(tl!("Web"))));
+    }
+}
+
 /// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
 pub(crate) struct MatteColors {
     foreground: Option<[f32; 3]>,
@@ -436,9 +468,11 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
     }
 }
 
-/// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
-/// and Layer Mask, as in Photoshop (#7400).
-fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+/// Groups Lens Blur rows into Depth Map, Iris, Specular Highlights and Noise, then appends Seed and any other rows.
+/// Sets the Source, Blur Focal Distance and Amount labels and reuses Add Noise's Uniform and Gaussian radio buttons
+/// for Distribution. Lists Iris shapes by side count and appends the document's alpha channels to the Source menu
+/// after None, Transparency and Layer Mask (#7400).
+fn lens_blur(app: &PhotocraftApp, params: &mut Vec<Param>) {
     // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
     relist(params, "shape", lens_blur_shapes(), &[]);
     if let Some(shape) = row(params, "shape")
@@ -466,6 +500,33 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
             }
         }
     }
+
+    add_noise(params);
+    for p in params.iter_mut() {
+        p.label = Label::from(match p.key.as_str() {
+            "depthMap" => tl!("Source"),
+            "focalDistance" => tl!("Blur Focal Distance"),
+            "noise" => tl!("Amount"),
+            _ => continue,
+        });
+    }
+
+    // Move the configured rows together, keeping Seed and any other command fields at the end.
+    let mut rows = std::mem::take(params);
+    for (heading, keys) in [
+        (tl!("Depth Map"), &["depthMap", "focalDistance", "invert"][..]),
+        (tl!("Iris"), &["shape", "radius", "bladeCurvature", "rotation"]),
+        (tl!("Specular Highlights"), &["brightness", "threshold"]),
+        (tl!("Noise"), &["noise", "distribution", "monochromatic"]),
+    ] {
+        params.push(Param::section(Label::from(heading)));
+        for &key in keys {
+            if let Some(i) = rows.iter().position(|p| p.key == key) {
+                params.push(rows.remove(i));
+            }
+        }
+    }
+    params.append(&mut rows);
 }
 
 /// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).

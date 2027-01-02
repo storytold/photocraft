@@ -157,9 +157,13 @@ impl Session {
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // Refuse a locked slice edit before dropping a floating selection and adding a History step.
+        if let Some(why) = crate::slice_cmds::layer_slice_lock_reason(self, id) {
+            return Err(EngineError::Disabled(id.into(), why.into()));
+        }
         // Refuse Flame and Tree before dispatch drops a floating selection (#30316, #32299).
         crate::render_cmds::smart_object_refusal(self, id, &run_params)?;
-        // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
+        // Box Blur, Minimum and Offset refuse empty targets before dispatch drops a floating selection (#27243, #30898, #31300).
         crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
@@ -174,6 +178,10 @@ impl Session {
         // A Color Halftone radius a smart object refuses likewise (#27337).
         if id == "filter.pixelate.colorHalftone" && crate::float_cmds::drops_for(self, id) {
             crate::filters::smart_halftone_refusal(self, id, &run_params)?;
+        }
+        // Motion Blur on an empty layer likewise (#31166).
+        if id == "filter.blur.motionBlur" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::motion_blur_refusal(self, &run_params)?;
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
@@ -197,6 +205,10 @@ impl Session {
         // Crop and Straighten Photos with several layers selected likewise (#29953).
         if id == "file.automate.cropAndStraightenPhotos" && crate::float_cmds::drops_for(self, id) {
             crate::photo_cmds::several_layers_refusal(self)?;
+        }
+        // Refuse Vibrance on empty pixels before placing a floating selection (#26733).
+        if id == crate::adjust_cmds::VIBRANCE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::vibrance_empty_refusal(self, &run_params)?;
         }
         // Threshold on an empty pixel layer likewise (#26665).
         if id == crate::adjust_cmds::THRESHOLD_ID && crate::float_cmds::drops_for(self, id) {
@@ -326,7 +338,7 @@ impl Session {
         filter_mode_refusal(self, id, params).is_some()
     }
 
-    /// Is the command currently runnable? (drives menu enablement)
+    /// Is the command currently available in the menu? Some commands explain a refusal when invoked.
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
     }
@@ -338,8 +350,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
-    /// precondition, or a background job running on the active document.
+    /// Why the command is unavailable in the menu, if it is. This includes a hidden target layer
+    /// (#10476, #27088), a failed precondition, or a background job on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }

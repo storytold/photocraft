@@ -144,9 +144,30 @@ fn canvas(s: &Session) -> Result<Rect> {
 /// The swatch Flame's custom colour starts from: RGB 255, 110, 28 (`#ff6e1c`).
 const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
 
+/// The Flame command's id.
+pub const FLAME: &str = "filter.render.flame";
+
+/// Steps recorded before #30294 name Flame's fifth type `multipleFlamesVariousLength`; the Flame Type
+/// row only lists `multipleFlamesVariousAngle`, so a dialog must be given the current name.
+pub fn current_flame_type(name: &str) -> &str {
+    if name == "multipleFlamesVariousLength" { "multipleFlamesVariousAngle" } else { name }
+}
+
+/// `values` of a Flame step with the fifth flame type under its current name; other commands' values and
+/// a Flame step without a `flameType` text stay as they are.
+pub fn current_flame_values(command: &str, values: &mut Map<String, Value>) {
+    if command != FLAME {
+        return;
+    }
+    if let Some(name) = values.get("flameType").and_then(Value::as_str).map(current_flame_type).map(str::to_owned) {
+        values.insert("flameType".into(), json!(name));
+    }
+}
+
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, "filter.render.flame", p)?;
     let mut m = normalized(p, &["color"]);
+    current_flame_values(FLAME, &mut m);
     let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
     if !custom {
         m.remove("color");
@@ -282,7 +303,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousAngle|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,
@@ -292,7 +313,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
+            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":1..100=14,"size":1..100=20,"arrangement":1..200=1,"lines":1..30=15,"thickness":1..200=5,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
             enabled: has_doc,
             run: run_frame,
             journal: true,
@@ -412,7 +433,7 @@ mod tests {
         let tree = json!({"baseTreeType": 1.0, "lightDirection": 3.0, "leavesAmount": 50.0, "leavesSize": 100.0, "branchesHeight": 100.0,
             "branchesThickness": 100.0, "defaultLeaves": true, "customBranchColor": false, "flatShading": false, "seed": 0, "x": 0.5, "y": 0.95, "size": 0.8});
         let frame =
-            json!({"frame": "vineWithFlowers", "margin": 4.0, "size": 50.0, "arrangement": 50.0, "lines": 1.0, "thickness": 30.0, "fade": 0.0, "seed": 0});
+            json!({"frame": "vineWithFlowers", "margin": 14.0, "size": 20.0, "arrangement": 1.0, "lines": 15.0, "thickness": 5.0, "fade": 0.0, "seed": 0});
         for (id, floats, ints) in [
             ("filter.render.tree", tree.clone(), json!({"baseTreeType": 1, "lightDirection": 3})),
             (
@@ -420,7 +441,7 @@ mod tests {
                 json!({"baseTreeType": 7.4, "lightDirection": 2.6, "seed": 3.0}),
                 json!({"baseTreeType": 7, "lightDirection": 3, "seed": 3}),
             ),
-            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 1})),
+            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 15})),
             ("filter.render.pictureFrame", json!({"frame": 13.0, "lines": 3.0, "seed": 2.0}), json!({"frame": 13, "lines": 3, "seed": 2})),
             ("filter.render.flame", json!({"seed": 4.0}), json!({"seed": 4})),
         ] {
@@ -530,6 +551,25 @@ mod tests {
         let st = s.active().unwrap();
         assert!(st.floating.is_some(), "the piece still floats");
         assert_eq!(st.history.past_len(), history_before, "no History step");
+    }
+
+    #[test]
+    fn flame_various_angle_accepts_legacy_name_and_angle() {
+        let mut s = session(8);
+        s.execute("filter.render.flame", json!({"flameType": "multipleFlamesVariousAngle", "angle": 0})).unwrap();
+        let modern = pixels(&s);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("filter.render.flame", json!({"flameType": "multipleFlamesVariousLength", "angle": 0})).unwrap();
+        assert_eq!(pixels(&s), modern, "legacy multipleFlamesVariousLength renders the same as multipleFlamesVariousAngle");
+
+        for kind in ["multipleFlamesVariousAngle", "multipleFlamesPathDirections"] {
+            s.execute("edit.undo", json!({})).unwrap();
+            s.execute("filter.render.flame", json!({"flameType": kind, "angle": 0})).unwrap();
+            let zero = pixels(&s);
+            s.execute("edit.undo", json!({})).unwrap();
+            s.execute("filter.render.flame", json!({"flameType": kind, "angle": 90})).unwrap();
+            assert_ne!(pixels(&s), zero, "{kind}: angle changes the result");
+        }
     }
 
     /// `cargo test --release -p photocraft-engine render_cmds::tests::bench_24mp -- --ignored --nocapture`

@@ -103,19 +103,27 @@ pub(crate) fn invoke_from_layers_panel(app: &mut PhotocraftApp, ctx: &egui::Cont
     invoke_with_origin(app, ctx, id, params, Origin::LayersPanel).map_err(|error| error.to_string())
 }
 
-fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, origin: Origin) -> EngineResult<Value> {
-    let picked = crate::delete_layer_prompt::take_pick(&mut params);
-    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
-        return Err(EngineError::Automation {
-            code: AutomationErrorCode::CommandDisabled,
-            message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
-        });
+fn perspective_crop_pending() -> String {
+    tl!("This command is unavailable while a Perspective Crop is pending.").into()
+}
+
+/// Why a mode that waits for its own end holds command `id`: a pending Perspective Crop, the comparison with the original or
+/// Remove strokes. For a control that does the work of a command without going through [`invoke`] too.
+pub(crate) fn held_by_mode(app: &PhotocraftApp, id: &str) -> Option<String> {
+    if crate::perspective_crop_ui::blocks_menu(app, id) {
+        return Some(perspective_crop_pending());
     }
     if crate::canvas::compare_split::blocks(app, id) {
-        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() });
+        return Some(crate::canvas::compare_split::refusal());
     }
-    if crate::retouch_ui::wait::blocks(app, id) {
-        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    crate::retouch_ui::wait::blocks(app, id).then(|| tl!("Apply or reset the Remove strokes first").into())
+}
+
+fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, origin: Origin) -> EngineResult<Value> {
+    let picked = crate::delete_layer_prompt::take_pick(&mut params);
+    let kept = crate::discard_ui::kept_by_perspective_crop(app, id, &params).then(perspective_crop_pending);
+    if let Some(message) = kept.or_else(|| held_by_mode(app, id)) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
@@ -152,8 +160,12 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
-    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id, &params).is_none() {
+    // Flatten Image's, Purge's and Restore All Frames' questions come first, so that their Cancel leaves the box alone.
+    if !keeps_box_drag(id)
+        && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params)
+        && crate::dialogs::purge_prompt::asks(app, id, &params).is_none()
+        && !crate::dialogs::restore_all_frames_prompt::asks(app, id, &params)
+    {
         crate::type_box_preview::end_drag(app);
     }
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
@@ -1271,6 +1283,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
             crate::dialogs::alerts::show(app, alert);
         }),
+        "layer.newLayerBasedSlice" => app.run_typed(id, params).inspect_err(|error| {
+            if matches!(error, EngineError::Disabled(_, why) if why == photocraft_engine::slice_cmds::SLICES_LOCKED) {
+                crate::slice_ui::locked_alert(app);
+            }
+        }),
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;
             // #11113: reloading a clip salvaged from a truncated GIF or WebP discloses the loss,
@@ -1855,6 +1872,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "edit.purge.clipboard" | "edit.purge.histories" | "edit.purge.all" => {
             let command = crate::dialogs::purge_prompt::asks(app, id, params)?;
             Some(crate::dialogs::purge_prompt::open(app, command).map(dialog_reply))
+        }
+        // Restore All Frames asks before it discards the paint on every frame (#30677).
+        restore if crate::dialogs::restore_all_frames_prompt::asks(app, restore, params) => {
+            crate::dialogs::restore_all_frames_prompt::open(app).map(|opened| opened.map(dialog_reply))
         }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
         "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {

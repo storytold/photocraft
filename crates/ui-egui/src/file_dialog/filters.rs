@@ -276,6 +276,20 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     {
         path.set_extension(id);
     }
+    let mut req = named_save_request(purpose, &path);
+    for (name, exts) in save_filters(&path, copy, formats) {
+        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+        req = req.filter(name, &exts);
+    }
+    req
+}
+
+/// Keep the exact extension, including compound extensions and individual Netpbm types.
+pub(super) fn embedded_save_request(path: &Path, ext: &str) -> PickRequest {
+    named_save_request("document", path).suggested_extension(ext).filter(ext.to_ascii_uppercase(), &[ext])
+}
+
+fn named_save_request(purpose: &str, path: &Path) -> PickRequest {
     let mut req = PickRequest::save(purpose);
     if let Some(name) = path.file_name() {
         req = req.file_name(name.to_string_lossy());
@@ -285,10 +299,6 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     }
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
-    }
-    for (name, exts) in save_filters(&path, copy, formats) {
-        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
-        req = req.filter(name, &exts);
     }
     req
 }
