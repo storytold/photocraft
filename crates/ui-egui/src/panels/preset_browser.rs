@@ -3343,12 +3343,38 @@ pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui
     if let Some(swatch) = closed {
         picker = picker.face_thumb(swatch.face(0.0));
     }
-    let _ = match tip {
+    let out = match tip {
         Some(tip) => picker.tooltip(tip).show(ui),
         None => picker.show(ui),
     };
     keep_picker_state(&mut app.ui.presets_ui, ID, state);
-    value.filter(|picked| before.as_ref() != Some(picked))
+    let deleted = handle_pattern_picker_events(app, out.events);
+    value.filter(|picked| before.as_ref() != Some(picked) && !deleted.contains(picked))
+}
+
+/// Applies Delete and Rename from the pattern picker dropdown's row menu, matching the Patterns panel.
+fn handle_pattern_picker_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<String>>) -> Vec<String> {
+    let mut deleted = Vec::new();
+    for event in events {
+        match event {
+            PresetEvent::Delete(id) => {
+                if run(app, "pattern.presets.edit", json!({"action": "delete", "preset": id})).is_some() {
+                    if app.ui.presets_ui.selected.get(PATTERNS.id) == Some(&id) {
+                        app.ui.presets_ui.selected.remove(PATTERNS.id);
+                    }
+                    if app.ui.tool_options.pattern_stamp_pattern.as_deref() == Some(id.as_str()) {
+                        app.ui.tool_options.pattern_stamp_pattern = None;
+                    }
+                    deleted.push(id);
+                }
+            }
+            PresetEvent::Rename { key, text, .. } => {
+                let _ = run(app, "pattern.presets.edit", json!({"action": "rename", "preset": key, "name": text}));
+            }
+            _ => {}
+        }
+    }
+    deleted
 }
 
 // ------------------------------------------------------------------ gradient picker
