@@ -1387,6 +1387,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
     // Before anything is painted: a thin stroke across a huge canvas paints few pixels but many tiles.
     select_mask_edits::check_size(&edits, d.doc.bounds())?;
     select_mask_edits::check_strokes(&strokes, d.doc.bounds())?;
+    let proxy_scale = s.preview_proxy_scale();
     let region = with_sampler(s, b(p, "sampleAllLayers", false), |smp, doc| {
         let mask_surf = active.and_then(|id| doc.layer(id)).and_then(|l| l.mask.as_ref()).map(|m| &m.surface);
         let target_mask = p.get("target").and_then(Value::as_str) == Some("mask");
@@ -1395,7 +1396,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
         let edited = if edits.is_empty() { None } else { select_mask_edits::apply(doc, active, start.cloned(), &edits) };
         let Some(sel) = (if edits.is_empty() { start } else { edited.as_ref() }) else { return Ok(None) };
         let brush = matting::EdgeBrush::new(&strokes, doc.bounds());
-        matting::refine_surface(smp, sel, doc.bounds(), &params, brush.as_ref()).map_err(|e| EngineError::Other(e.to_string()))
+        matting::refine_surface_proxy(smp, sel, doc.bounds(), &params, proxy_scale, brush.as_ref()).map_err(|e| EngineError::Other(e.to_string()))
     })??;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let active = d.active_layer.filter(|id| d.doc.layer(*id).is_some());

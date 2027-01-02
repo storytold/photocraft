@@ -426,6 +426,10 @@ pub struct Session {
     /// only these (#27747). It is no param, so the recorded step stays `{}` and follows the filter it is played under.
     /// `None` without a panel or a filter: every layer.
     pub listed_layers: Option<std::collections::HashSet<LayerId>>,
+    /// Reduction factor `k` when a UI preview runs commands against a `k`-reduced proxy document
+    /// (default `0`/`None` means full size `1`), so internal caps like Select and Mask's
+    /// guided-filter radius still apply in full-size pixels (#34851).
+    preview_proxy_scale: Option<u32>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).

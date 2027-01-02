@@ -268,6 +268,16 @@ impl Session {
         self.neighbour_close_documents = documents;
     }
 
+    /// Sets the reduction factor `k` of a proxy document preview so internal caps stay in full-size pixels.
+    pub fn set_preview_proxy_scale(&mut self, k: u32) {
+        self.preview_proxy_scale = Some(k.max(1));
+    }
+
+    /// The proxy reduction factor (`1` at full size).
+    pub fn preview_proxy_scale(&self) -> u32 {
+        self.preview_proxy_scale.unwrap_or(1).max(1)
+    }
+
     /// The active document and its active layer, for [`Self::note_layer_change`].
     pub(crate) fn active_layer_stamp(&self) -> Option<(photocraft_doc::DocId, Option<LayerId>)> {
         self.active().map(|st| (st.doc.id, st.active_layer))
