@@ -1180,12 +1180,14 @@ pub(crate) fn run_floating_screen_modes(app: &mut PhotocraftApp, ctx: &egui::Con
 /// Records each view row of [`RUNTIME_COMMANDS`] a canvas ran from the runtime since the last frame, by its chord or its
 /// menu-bar row, as PhotoCraft's view command: an action being recorded gets `view.fitOnScreen` for ⌘0 and for the menu
 /// item alike. The ones app code asked for (`run_view`) never reach the runtime and are journaled when asked.
-/// The screen-mode rows the shell ran go to the shortcut log only.
+/// Zoom In and Zoom Out from the keyboard and screen-mode rows go to the shortcut log only.
 pub(crate) fn record_view_commands(app: &mut PhotocraftApp) {
     for fired in std::mem::take(&mut app.framework.delivered) {
         match bridge_of(&fired.command) {
             Some((id, Bridged::View(_))) => {
-                crate::panels::actions::journal_view(app, id, json!({}));
+                if fired.source != FireSource::Key || !matches!(id, "view.zoomIn" | "view.zoomOut") {
+                    crate::panels::actions::journal_view(app, id, json!({}));
+                }
                 record(app.ctx(), id, Outcome::Ran);
             }
             Some((id, Bridged::ScreenMode(_))) if fired.phase == FirePhase::Press => record(app.ctx(), id, Outcome::Ran),
