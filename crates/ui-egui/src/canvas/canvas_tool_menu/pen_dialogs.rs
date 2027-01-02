@@ -96,18 +96,19 @@ fn feather_units_typed(text: &str, reader: craft::behavior::Reader) -> Option<f6
 }
 
 /// The Fill Path dialog's Opacity reader: supported locale digits, one leading minus sign and the
-/// region's decimal mark (#29246). Malformed text (`--5`, a second decimal mark) is rejected so
-/// the previous value stays; a typed -5 is held to 1 with the range alert, and a fraction is
-/// rounded by the row's whole-number rule with the alert.
+/// region's decimal mark (#29246). Any other character, the other region's decimal mark and
+/// letters included, and malformed text (`--5`, a second decimal mark) is rejected so the previous
+/// value stays, as before this row had its own reader; a typed -5 is held to 1 with the range
+/// alert, and a fraction is rounded by the row's whole-number rule with the alert.
 pub(super) fn opacity_typed_signed(text: &str, decimal: char) -> Option<f64> {
     let mut kept = String::new();
-    for c in text.chars() {
+    for c in text.trim().chars() {
         if c == '-' {
             kept.push('-');
         } else if c == decimal {
             kept.push('.');
-        } else if let Some(digit) = craft_i18n::decimal_digit(c) {
-            kept.push(digit.ascii());
+        } else {
+            kept.push(craft_i18n::decimal_digit(c)?.ascii());
         }
     }
     if !kept.chars().any(|c| c.is_ascii_digit()) {
@@ -120,10 +121,12 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
     // Opacity is a whole-number field from 1 to 100 with the range alert, as Edit › Fill's is
     // (#14649, #17483, #29246). The reader takes the app's decimal mark, so -5 gives 1 and a typed
-    // fraction rounds with the alert, which names the bounds without the unit.
+    // fraction rounds with the alert, which names the bounds without the unit. The other mark is
+    // not filtered out on insertion (no `numeric_only`): the reader rejects it, so the previous
+    // value stays as it did before this row had its own reader.
     let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
     let format = app.framework.host().i18n_shared().map(|i18n| i18n.format()).unwrap_or_else(|| crate::i18n::framework_i18n().format());
-    let decimal = format.number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
+    let decimal = format.separators().0;
     let opacity_codec = craft::behavior::NumberCodec::new(reader.clone().decimal(decimal), 0).parse_with(move |text| opacity_typed_signed(text, decimal));
     let feather_codec = {
         let r = reader.decimal(decimal);
@@ -131,11 +134,7 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     };
     vec![
         plain("color", "Color:", ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
-        plain("opacity", "Opacity:", ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
-            .whole_only()
-            .numeric_only()
-            .codec(opacity_codec)
-            .alert_without_unit(),
+        plain("opacity", "Opacity:", ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0)).whole_only().codec(opacity_codec).alert_without_unit(),
         plain("feather", "Feather Radius (pixels):", ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)).codec(feather_codec),
         plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
     ]

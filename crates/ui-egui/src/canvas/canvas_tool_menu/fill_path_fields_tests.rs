@@ -23,7 +23,7 @@ const REGIONS: [(&str, char); 2] = [("en-US", '.'), ("de-DE", ',')];
 /// The decimal symbol the app's number host writes for `0.5`.
 fn selected_decimal(app: &PhotocraftApp) -> char {
     let i18n = app.framework.host().i18n_shared().expect("the number host has a catalog");
-    i18n.format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).expect("a decimal symbol")
+    i18n.format().separators().0
 }
 
 /// A 400 x 300 document with a closed work path square, the Pen tool active, in the isolated
@@ -143,7 +143,9 @@ fn malformed_opacity_input_keeps_the_previous_value_without_an_alert() {
         let mut h = dialog_in(locale, decimal);
         type_over(&mut h, "Opacity", "60");
         assert_eq!(value(&h, "Opacity"), Some(60.0), "{locale}: the starting value");
-        for typed in ["--5".to_string(), format!("12{decimal}7{decimal}3")] {
+        // The other region's decimal mark is kept until the reader rejects it, not dropped to 15.
+        let other = if decimal == '.' { ',' } else { '.' };
+        for typed in ["--5".to_string(), format!("12{decimal}7{decimal}3"), format!("1{other}5")] {
             type_over(&mut h, "Opacity", &typed);
             assert!(alert(&h).is_none(), "{locale}: {typed} shows no alert");
             assert_eq!(value(&h, "Opacity"), Some(60.0), "{locale}: {typed} keeps the previous value");
@@ -175,6 +177,14 @@ fn opacity_reader_reads_locale_digits_and_rejects_malformed_text() {
         ("12.7.3", '.', None),
         ("12,7,3", ',', None),
         ("abc", '.', None),
+        // The other region's decimal mark and letters beside digits are rejected, not dropped.
+        ("1,5", '.', None),
+        ("1.5", ',', None),
+        ("12abc", '.', None),
+        (" 12 ", '.', Some(12.0)),
+        // A decimal symbol and digits that are not ASCII: `٥٠` is 50 and `٢٫٥` is 2.5.
+        ("\u{665}\u{660}", '\u{66b}', Some(50.0)),
+        ("\u{662}\u{66b}\u{665}", '\u{66b}', Some(2.5)),
     ] {
         assert_eq!(opacity_typed_signed(text, decimal), want, "{text:?} with decimal {decimal:?}");
     }
