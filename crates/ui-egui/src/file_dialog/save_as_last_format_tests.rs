@@ -1,5 +1,6 @@
 //! #20314: after a save writes a document's file, Save As of an untitled flat document starts on that
-//! format, unless Edit › Customize Save Dialog File Formats disables it; a layered document keeps PSD.
+//! format, unless Edit › Customize Save Dialog File Formats disables it or it can't keep the document (a
+//! transparent one and JPEG); File › Save follows the same rule. A layered document keeps PSD.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
