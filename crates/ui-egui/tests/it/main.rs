@@ -33,6 +33,7 @@ mod layout_perf;
 mod magnetic_lasso_right_click;
 mod mixer_reset_defaults;
 mod paint_bucket_all_layers;
+mod path_blur_strobe_greying;
 mod pending_remove_pointer;
 mod print_scale_range;
 mod print_size_link;
@@ -41,6 +42,7 @@ mod save_memory_gate;
 mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
+mod variables_cancel_apply;
 mod variables_data_sets;
 mod workspace_presets;
 
