@@ -189,6 +189,8 @@ fn w_then_h_keep_a_diagonal_plain_line_live() {
     let mut h = bar(app);
     assert!(near(number(&h, "W"), 223.61, 0.006), "W {}", number(&h, "W"));
     assert_eq!(number(&h, "H"), 4.0);
+    let link = h.get_by_role_and_label(Role::Button, "Maintain aspect ratio").accesskit_node().toggled();
+    assert_ne!(link, Some(Toggled::True), "the link is off while a line is active");
 
     type_into(&mut h, "W", "300");
     let (from, to, weight) = plain(&h);
