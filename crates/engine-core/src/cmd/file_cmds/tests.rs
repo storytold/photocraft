@@ -1920,6 +1920,33 @@ fn a_developed_raw_opens_at_the_raw_defaults_resolution() {
     assert_eq!(doc(&s).resolution_dpi, 72.0, "not a raw");
 }
 
+/// An interactive open of a raw says which file it decoded, read from the handle it decoded: Camera Raw's filmstrip
+/// reads a thumbnail's tone curve only from that file. Opens that have no such dialog, and opens of bytes, name none.
+#[test]
+fn an_interactive_raw_open_names_the_file_it_decoded() {
+    use crate::jobs::{OpenSource, Started};
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (24, 16);
+    let dir = tmp("raw-source-file");
+    let path = join(&dir, "IMG_0004.dng");
+    let raw = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    std::fs::write(&path, &raw).unwrap();
+    let mut s = crate::session();
+    let Started::Done(opened) = s.start_open_for_user_with_background(&path, OpenSource::Path(path.clone()), false).unwrap() else { panic!("inline") };
+    let id = opened["sourceFile"].as_u64().expect("the open names the file it decoded");
+    assert_eq!(s.take_source_file(id), photocraft_io::FileIdentity::of_path(std::path::Path::new(&path)).ok());
+    assert_eq!(s.take_source_file(id), None, "taken once");
+    let headless = match s.start_open(&path, OpenSource::Path(path.clone())).unwrap() {
+        Started::Job(id) => s.wait_job(id).unwrap(),
+        Started::Done(v) => v,
+    };
+    assert!(headless.get("sourceFile").is_none(), "{headless}");
+    let Started::Done(from_bytes) = s.start_open_for_user_with_background("IMG_0004.dng", OpenSource::Bytes(std::sync::Arc::new(raw)), false).unwrap() else {
+        panic!("inline")
+    };
+    assert!(from_bytes.get("sourceFile").is_none(), "{from_bytes}");
+}
+
 /// The other ways a raw becomes a document of its own take Raw Defaults › Resolution too:
 /// File › Revert, Batch and Load Files into Stack (all of them opened a raw at 72 ppi).
 #[test]
@@ -4118,6 +4145,18 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(losses_at(&adjusted, "a.psd").is_empty());
 }
 
+/// A document whose one layer is a smart object that embeds `contents` as a native file.
+fn smart_object_of(contents: &photocraft_doc::Document) -> photocraft_doc::Document {
+    let bytes = Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+    let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+    let mut d = photocraft_doc::Document::new("parent", contents.size, contents.mode, contents.depth);
+    d.layers.push(photocraft_doc::Layer::new(
+        "smart",
+        photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)),
+    ));
+    d
+}
+
 /// #16838: only .pcraft stores the Content Credentials setting, so with it on no other format holds the document.
 #[test]
 fn only_the_native_format_holds_content_credentials() {
@@ -4143,16 +4182,7 @@ fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
     assert!(holds_at(&adjusted, "a.pcraft"));
 
     // A PSD holds a smart object's native contents converted, so they lose the layer too.
-    let smart = |contents: &photocraft_doc::Document| {
-        let bytes = Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
-        let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
-        let mut d = photocraft_doc::Document::new("parent", contents.size, contents.mode, contents.depth);
-        d.layers.push(photocraft_doc::Layer::new(
-            "smart",
-            photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)),
-        ));
-        d
-    };
+    let smart = smart_object_of;
     let inside = smart(&adjusted);
     assert!(!holds_at(&inside, "a.psd"), "in a smart object");
     assert!(!holds_at(&smart(&inside), "a.psd"), "in a smart object's smart object");
@@ -4165,6 +4195,36 @@ fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
     let mut both = nested(9);
     both.layers.extend(adjusted.layers.iter().cloned());
     assert_eq!(losses_at(&smart(&both), "a.psd").len(), 2, "both losses are named");
+}
+
+/// A PSD layer record holds one image, so PSD, PSB and a layered TIFF keep one frame of a video
+/// layer: a save to one is a copy and the frames stay unsaved, as with OpenRaster (#23399). The
+/// timeline alone is theirs to keep.
+#[test]
+fn only_the_native_format_holds_the_frames_of_video_layers() {
+    let mut s = session(16, 16, 8);
+    s.execute("timeline.create", json!({"duration": 4})).unwrap();
+    let timed = doc(&s).clone();
+    assert!(holds_at(&timed, "a.psd") && losses_at(&timed, "a.tif").is_empty(), "a timeline alone is kept");
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let video = doc(&s).clone();
+    for p in ["a.psd", "a.psb", "a.tif"] {
+        assert!(!holds_at(&video, p) && !losses_at(&video, p).is_empty(), "{p}");
+    }
+    assert!(holds_at(&video, "a.pcraft"));
+
+    let clips: Vec<Layer> = video.walk().into_iter().filter(|(_, _, l)| l.video.is_some()).map(|(_, _, l)| l.clone()).collect();
+    let mut grouped = timed.clone();
+    grouped.layers.push(Layer::group("group", clips));
+    assert!(!holds_at(&grouped, "a.psd"), "in a group");
+    // A PSD holds a smart object's native contents converted: they keep one frame too.
+    let inside = smart_object_of(&video);
+    assert!(!holds_at(&inside, "a.psd"), "in a smart object");
+    assert!(!holds_at(&smart_object_of(&grouped), "a.psd"), "in a group in a smart object");
+    assert!(!holds_at(&smart_object_of(&inside), "a.psd"), "in a smart object's smart object");
+
+    s.execute("layer.videoLayers.rasterize", json!({})).unwrap();
+    assert!(holds_at(doc(&s), "a.psd"), "rasterized, the layer is an image a PSD holds");
 }
 
 #[test]

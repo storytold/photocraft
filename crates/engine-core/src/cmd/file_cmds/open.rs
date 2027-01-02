@@ -47,9 +47,10 @@ pub(crate) fn import(name: &str, bytes: &[u8]) -> Result<Document> {
 }
 
 /// [`import`] for a file that becomes a smart object's contents, or pixels placed as one would be: an SVG keeps one
-/// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at.
+/// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at, and a
+/// PDF page has its size at the import resolution ([`photocraft_io::ImportOptions::pdf_own_flat`] off).
 pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
-    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, ..Default::default() })
+    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, pdf_own_flat: false, ..Default::default() })
 }
 
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,
@@ -152,11 +153,12 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let mut fresh = import_opened(s, &file_name(&path), bytes)?;
-    // They are the channels that were saved, so the Channels panel and the History states know them again.
-    if let Some(st) = s.active()
-        && st.saved_channels.len() == fresh.channels.len()
-    {
-        fresh.channels.iter_mut().zip(&st.saved_channels).for_each(|(channel, saved)| channel.id = saved.clone());
+    // Under the name it was saved with, a channel is the same one, so the History states know it again.
+    let mut known = s.active().map(|st| st.saved_channels.clone()).unwrap_or_default();
+    for channel in &mut fresh.channels {
+        if let Some(i) = known.iter().position(|(name, _)| *name == channel.name) {
+            channel.id = known.remove(i).1;
+        }
     }
     // The file has the canvas it was saved with.
     fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
@@ -165,16 +167,19 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     s.coalesce_request = None;
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
+        // Not saved in the file, and a native file reloads its layers under the same ids (#32202).
+        let first_ids = std::mem::take(&mut doc.first_ids);
         *doc = fresh;
         // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
         doc.id = id;
         doc.name = name;
+        doc.first_ids = first_ids;
         *active = doc.top_layer();
         Ok(())
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
-    st.saved_channels = st.doc.channel_ids();
+    st.saved_channels = crate::doc_state::channels_by_name(&st.doc);
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 
@@ -681,6 +686,8 @@ impl PlaceInput {
         opts.ignore_rotation = false;
         // A placed SVG has one pixel to each unit, the size its smart object renders it at.
         opts.svg_unit_pixels = true;
+        // A placed PDF has its page's size at the import resolution, also one PhotoCraft saved at a lower resolution.
+        opts.pdf_own_flat = false;
         Ok(Self {
             name: name.to_string(),
             canvas,
@@ -765,12 +772,15 @@ pub fn place_refusal(doc: &Document) -> Option<&'static str> {
     }
 }
 
-/// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
-/// the bounds of a hard-edged rectangle on the canvas, the selection measured. Any other
-/// selection (feathered, not rectangular, or reaching past the canvas) leaves the place centred
-/// as before, and kept.
-fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
+/// The centre of a hard-edged rectangular selection within the canvas, for File › Place Embedded
+/// (#14102) and single-file drops (#30958). Other or unreadable selections have no placement centre.
+pub fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
     let sel = doc.selection.as_ref()?;
+    let centre = |b: photocraft_geom::Rect| (f64::from(b.x0 + b.x1) / 2.0, f64::from(b.y0 + b.y1) / 2.0);
+    // A recorded solid rectangle needs no pixel read: a drop asks on the UI thread, and a huge one would stall it.
+    if let Some(b) = sel.readable_solid_selection() {
+        return (b.intersect(&doc.bounds()) == b).then(|| centre(b));
+    }
     let b = sel.content_bounds();
     if b.is_empty() || b.intersect(&doc.bounds()) != b || sel.default_pixel().first().is_some_and(|v| *v > 0.0) {
         return None;
@@ -778,7 +788,7 @@ fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
     // Row by row, so a large selection is never read at once.
     let n = sel.channels().max(1);
     let hard = (b.y0..b.y1).all(|y| sel.read_region(photocraft_geom::Rect::new(b.x0, y, b.x1, y + 1)).chunks_exact(n).all(|px| px[0] >= 1.0));
-    hard.then(|| (f64::from(b.x0 + b.x1) / 2.0, f64::from(b.y0 + b.y1) / 2.0))
+    (hard && sel.scratch_health().is_ok()).then(|| centre(b))
 }
 
 /// A place decoded, flattened and fitted, ready to be inserted by [`apply_place`].
@@ -788,6 +798,8 @@ pub(crate) struct Prepared {
     pub(super) layer_name: String,
     /// The history step's name.
     pub(super) label: &'static str,
+    /// The step keeps that name also when the file replaces a frame's content (`"placeStep"`, #31355).
+    pub(super) place_step: bool,
     pub(super) scale: f64,
     pub(super) bounds: [f64; 4],
     pub(super) smart: bool,
@@ -803,7 +815,7 @@ pub(crate) struct Prepared {
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, artboard, deselect, origin } = p;
+    let Prepared { warnings, content, layer_name, label, place_step, scale, bounds, smart, frame, artboard, deselect, origin } = p;
     if let (Some(origin), LayerContent::Smart(object), Some(parent)) = (origin, &content, s.active().map(|d| d.doc.id))
         && let photocraft_doc::SmartSource::Embedded { bytes, .. } = &object.source
     {
@@ -813,7 +825,7 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
     let label = if let Some(frame_id) = embedded_frame {
         let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
-        if filled { "Replace Frame Content" } else { PLACE_EMBEDDED }
+        if filled && !place_step { "Replace Frame Content" } else { PLACE_EMBEDDED }
     } else {
         label
     };
