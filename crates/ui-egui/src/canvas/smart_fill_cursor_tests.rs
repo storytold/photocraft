@@ -68,12 +68,12 @@ fn the_blocked_cursor_does_not_depend_on_the_mode_or_depth() {
     }
 }
 
-/// With Create new layer when brushing on, a Brush press on a smart object paints a new layer above it, so the Brush
-/// keeps its cursor there, also when the smart object is locked (#31702). The other tools and a fill layer stay refused,
-/// and so does the locked smart object with the setting off.
+/// With Create new layer when brushing on, a Brush press on a smart object or fill layer paints a new layer above it, so
+/// the Brush keeps its cursor there, also when the smart object is locked (#31702). The other tools and a locked fill
+/// layer stay refused, and so does the locked smart object with the setting off.
 #[test]
 fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
-    for command in [None, Some("image.mode.bits16")] {
+    for (command, smart) in [(None, true), (None, false), (Some("image.mode.bits16"), true), (Some("image.mode.bits16"), false)] {
         let mut h = pixel_layer();
         if let Some(command) = command {
             h.state_mut().run(command, json!({})).unwrap();
@@ -81,17 +81,18 @@ fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
         h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
         let brush = cursor(&mut h, Tool::Brush);
         assert_ne!(brush, BLOCKED);
-        content_layer(&mut h, true);
-        assert_eq!(cursor(&mut h, Tool::Brush), brush, "after {command:?}");
-        assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil asks to rasterize, after {command:?}");
+        content_layer(&mut h, smart);
+        let shown = cursor(&mut h, Tool::Brush);
+        assert!(matches!(shown, Some(Cursor::Painted(_))), "the brush tip, smart={smart}, after {command:?}: {shown:?}");
+        // The fill covers the canvas with its own colour, which may turn the tip's outline from dark to light.
+        assert!(!smart || shown == brush, "after {command:?}");
+        assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil asks to rasterize, smart={smart}, after {command:?}");
         h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
-        assert_eq!(cursor(&mut h, Tool::Brush), brush, "a locked smart object gets a new layer too, after {command:?}");
-        assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil is refused on the locked layer, after {command:?}");
+        let locked = if smart { shown } else { BLOCKED };
+        assert_eq!(cursor(&mut h, Tool::Brush), locked, "only a locked smart object gets a new layer too, smart={smart}, after {command:?}");
+        assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil is refused on the locked layer, smart={smart}, after {command:?}");
         h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": false}})).unwrap();
-        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "locked with the setting off, after {command:?}");
-        h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
-        content_layer(&mut h, false);
-        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a fill layer, after {command:?}");
+        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "locked with the setting off, smart={smart}, after {command:?}");
     }
 }
 

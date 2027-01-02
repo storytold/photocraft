@@ -546,7 +546,7 @@ pub struct PhotocraftApp {
     /// An id taken when `last_stroke_end` was recorded: ids only grow, so a layer with a higher one was added since (#32202).
     layers_since_stroke: Option<photocraft_doc::LayerId>,
     /// The layer the last Brush press added with Create new layer when brushing, and the layer that was active at that
-    /// press (#32202).
+    /// press: a Smart Object, type, fill, shape or adjustment layer (#32202, #31693).
     brush_added_layer: Option<(photocraft_doc::LayerId, photocraft_doc::LayerId)>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).

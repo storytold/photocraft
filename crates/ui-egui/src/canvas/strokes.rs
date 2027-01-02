@@ -1002,8 +1002,8 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
 }
 
 /// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). A layer that a
-/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object or type layer that was
-/// active at that press, as the line preview before the press judged it. Layer from Background and Background from
+/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object, type, fill, shape or
+/// adjustment layer that was active at that press, as the line preview before the press judged it. Layer from Background and Background from
 /// Layer can put a layer under another id, so such a layer is judged by the id it was first made under.
 fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };

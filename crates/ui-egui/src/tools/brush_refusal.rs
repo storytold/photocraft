@@ -319,7 +319,9 @@ fn press_alert(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressCont
         _ => false,
     };
     let mixer_alt_load = tool == Tool::MixerBrush && context == PressContext::MixerAltLoad;
-    if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load {
+    // With Create new layer when brushing on, the Brush paints a new layer above it instead (#31693).
+    let new_layer = crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool);
+    if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load && !new_layer {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
     if tool == Tool::ColorReplacement
