@@ -183,9 +183,12 @@ const GRAY_COLOUR: [&str; 7] = ["vibrance", "colorBalance", "blackWhite", "photo
 pub(crate) const GRAY_REFUSED: [&str; 1] = ["hueSaturation"];
 
 /// Whether the command itself refuses `kind` in such a document: [`GRAY_REFUSED`], and Threshold (#26665) and
-/// Posterize (#25893) at 32 bits.
+/// Posterize (#25893) at 32 bits. Vibrance accepts only the 8- and 16-bit RGB cases here (#26732).
 fn command_refuses(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
     let float = depth == SampleType::F32;
+    if kind == "vibrance" {
+        return mode != ColorMode::Rgb || float;
+    }
     (mode == ColorMode::Grayscale && !float && GRAY_REFUSED.contains(&kind)) || (matches!(kind, "threshold" | "posterize") && float)
 }
 

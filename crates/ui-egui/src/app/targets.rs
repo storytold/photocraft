@@ -42,7 +42,8 @@ impl PhotocraftApp {
 
     /// A paste that made a layer targets that layer's pixels: the mask target belonged to the layer
     /// that was active, and Paste Into / Outside and a copied layer bring a mask of their own. A
-    /// paste into a mask or channel keeps its layer active, so its target stays.
+    /// paste into a mask or channel keeps its layer active, so its target stays. The engine takes the Channels panel's
+    /// target off a mask itself when whole layers are pasted.
     pub(crate) fn target_pasted_layer<E>(&mut self, before: Option<Option<photocraft_doc::LayerId>>, result: &Result<Value, E>) {
         let (Some(before), Ok(reply)) = (before, result) else { return };
         let Some(active) = self.session.active().and_then(|st| st.active_layer) else { return };
@@ -94,7 +95,7 @@ impl PhotocraftApp {
         }
         // Paste on an adjustment layer makes a new layer above it: a new adjustment layer targets its mask, and
         // ⌘V there wrote the pasted picture into that mask (#9863). A shown mask (⌥-click) or one targeted in the
-        // Channels panel still takes the paste, as the engine routes those itself (#1035).
+        // Channels panel still takes copied pixels, as the engine routes those itself (#1035).
         // A fill layer has no pixels either, and a new one targets its mask the same way.
         if PASTE_IDS.contains(&id) && self.session.active().is_some_and(|st| adjustment_layer_active(st) || fill_layer_active(st)) {
             return params;
@@ -130,6 +131,10 @@ impl PhotocraftApp {
             "vectorMask"
         } else if id == "paint.remove" && photocraft_engine::channel_cmds::remove_fills_pixels(&self.session, &params) {
             // The Remove tool leaves a pixel layer's selected mask alone (#32972).
+            return params;
+        } else if photocraft_engine::channel_cmds::whole_layers_pass_mask(&self.session, id) && self.layer_mask_targeted_with_fallbacks(true, false) {
+            // Copy and Paste of whole layers leave the targeted mask alone (#22344). A mask that is only the picture
+            // because every colour channel is off is shown, not targeted: it keeps taking the copy and the paste.
             return params;
         } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"

@@ -43,7 +43,20 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<(), String> {
     m.retain(|k, _| {
         matches!(
             k.as_str(),
-            "preset" | "format" | "palette" | "colors" | "transparency" | "matte" | "webSnap" | "convertToSrgb" | "width" | "height" | "percent" | "resample"
+            "preset"
+                | "format"
+                | "palette"
+                | "colors"
+                | "transparency"
+                | "transparencyDither"
+                | "transparencyDitherAmount"
+                | "matte"
+                | "webSnap"
+                | "convertToSrgb"
+                | "width"
+                | "height"
+                | "percent"
+                | "resample"
         )
     });
     let settings = WebSettings::from_params(&source, "preview").map_err(|e| e.to_string())?;

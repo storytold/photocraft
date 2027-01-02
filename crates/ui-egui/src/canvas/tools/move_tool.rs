@@ -389,7 +389,7 @@ pub(crate) fn drag_handed_over(app: &mut PhotocraftApp, press: [f64; 2], to: [f6
     }
     let style = ConstrainStyle::new(slop, slop);
     let press_zoom = (zoom * f64::from(app.canvas_ppp())) as f32;
-    let (_, run) = press_at(app, view, press, press_zoom, mods, style);
+    let (_, run) = press_at(app, view, press, press_zoom, mods, style, false);
     let Some(mut run) = run else { return };
     let (left_press, delta) = match run.gesture.as_mut() {
         Some(gesture) => {
@@ -465,6 +465,7 @@ fn pressed_zoom(cx: &ToolContext<'_>) -> f32 {
 }
 
 /// The press at `p` on the canvas showing `view` at `zoom`: Auto-Select's pick, the refusals, then the kind of drag it starts.
+/// `handed_inside`: a selection tool handed the press over after finding it inside the selection.
 fn press_at(
     app: &mut PhotocraftApp,
     view: &craft::behavior::CanvasView,
@@ -472,6 +473,7 @@ fn press_at(
     zoom: f32,
     mods: Mods,
     style: ConstrainStyle,
+    handed_inside: bool,
 ) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
     let standing_in = app.ui.tool != Tool::Move;
@@ -491,8 +493,10 @@ fn press_at(
     // press: it picks as without a selection, and its drag moves whole layers and takes the selection along (#27053).
     // With no active layer (after Deselect Layers) a press inside the selection has none to keep: it picks like one outside,
     // and the picked layer's selected pixels float.
-    let in_selection = inside_selection(app, p);
-    let inside = crate::move_ui::press_inside_selection(app, p);
+    // A press a selection tool handed over as inside keeps that decision: it read the selection with the 100% zoom shift,
+    // which this press's own test does not know (#29255).
+    let in_selection = handed_inside || inside_selection(app, p);
+    let inside = crate::move_ui::press_inside_selection(app, p) || (handed_inside && app.session.active().is_some_and(|st| st.active_layer.is_some()));
     let outside = !in_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some());
     let mut pixels_now = inside && crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
     let mut picked = false;
@@ -1049,9 +1053,10 @@ impl CanvasTool for MoveRun<'_> {
         }
         let zoom = pressed_zoom(cx);
         let (action, run) = self.scope.with_app(|app| {
+            let handed_inside = app.selection_inside_handoff.take() == Some([at.x, at.y]);
             // Asked before the press: Auto-Select's marquee clears the layer selection.
             let background = lone_background(app, [at.x, at.y], pointer.mods);
-            let (action, mut run) = press_at(app, &space.view, [at.x, at.y], zoom, pointer.mods, style);
+            let (action, mut run) = press_at(app, &space.view, [at.x, at.y], zoom, pointer.mods, style, handed_inside);
             // Only from the modes the copy takes: a Duotone drag stays one the lock refuses, at the first move.
             let background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
             if let Some(run) = run.as_mut().filter(|_| background.is_some()) {
@@ -1084,7 +1089,7 @@ impl CanvasTool for MoveRun<'_> {
         if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
             let zoom = pressed_zoom(cx);
-            let (_, run) = self.scope.with_app(|app| press_at(app, &space.view, at, zoom, mods, style));
+            let (_, run) = self.scope.with_app(|app| press_at(app, &space.view, at, zoom, mods, style, false));
             self.state.run = run;
             self.refresh_snap = true;
         }

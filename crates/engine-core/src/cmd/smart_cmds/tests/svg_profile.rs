@@ -111,8 +111,8 @@ fn svg_with_an_unreadable_embedded_image_still_places() {
     }
 }
 
-/// Warp setup needs only the source frame, found with the bounded parse and the exact canvas
-/// limit; Stack Mode and Edit Contents build the SVG's layers.
+/// Warp setup measures the source frame with a bounded parse and no canvas-area limit.
+/// Stack Mode and Edit Contents build the SVG's layers.
 #[test]
 fn svg_warp_frame_uses_bounded_bounds() {
     // 256 × 256 × 400 shapes = 26,214,400 pixels of layer caches, over the 24 MP budget.
@@ -134,13 +134,21 @@ fn svg_warp_frame_uses_bounded_bounds() {
     smart.warp = None;
     smart.stack_mode = Some(photocraft_doc::StackMode::Mean);
     assert_eq!(source_box(&doc, &smart), Some(bounds), "Stack Mode gets the layered import's frame");
-    // The canvas limit is exact: 24,000,000 pixels gets a frame, one more row does not.
+    // `bounded_canvas_bounds` keeps the exact 24 MP canvas-area limit. `source_box` measures
+    // the frame without rendering the drawing, including canvases over 24 MP (#29941).
     let canvas = |h: u32| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4000\" height=\"{h}\"><rect width=\"8\" height=\"8\"/></svg>");
-    let frame = |svg: String| {
-        source_box(&doc, &SmartObject::new(SmartSource::Embedded { file_name: "Big.svg".into(), bytes: Arc::new(svg.into_bytes()) }, Affine::IDENTITY, None))
+    let frame = |svg: &str| {
+        source_box(
+            &doc,
+            &SmartObject::new(SmartSource::Embedded { file_name: "Big.svg".into(), bytes: Arc::new(svg.as_bytes().to_vec()) }, Affine::IDENTITY, None),
+        )
     };
-    assert_eq!(frame(canvas(6000)), Some([0.0, 0.0, 4000.0, 6000.0]));
-    assert_eq!(frame(canvas(6001)), None);
+    let at_limit = canvas(6000);
+    let over_limit = canvas(6001);
+    assert_eq!(photocraft_io::svg::bounded_canvas_bounds(at_limit.as_bytes(), 24_000_000).unwrap(), Rect::new(0, 0, 4000, 6000));
+    assert!(photocraft_io::svg::bounded_canvas_bounds(over_limit.as_bytes(), 24_000_000).is_err());
+    assert_eq!(frame(&at_limit), Some([0.0, 0.0, 4000.0, 6000.0]));
+    assert_eq!(frame(&over_limit), Some([0.0, 0.0, 4000.0, 6001.0]));
 }
 
 #[test]
@@ -250,5 +258,91 @@ fn commands_that_open_svg_contents_say_what_is_no_longer_editable() {
         let reply = s.execute(&format!("layer.smartObjects.{id}"), params).unwrap();
         let told = reply["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains("not editable"))));
         assert!(told, "{id}: {reply}");
+    }
+}
+
+/// #29941: a placed SVG whose canvas exceeds 24 MP (5120 × 5120) and whose PSD `SoLd` record
+/// stores another size (2560 × 2560 at 12.5 %, covering 320 × 320) still gets `source_box` and
+/// `placed_box`, and redraws (move, filter, scale) keep the 320 × 320 frame rather than doubling
+/// to 640 × 640.
+#[test]
+fn huge_svg_psd_placed_layer_keeps_its_frame_and_box() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="5120" height="5120"><rect width="5120" height="5120" fill="#cc3333"/></svg>"##;
+    assert!(photocraft_io::svg::bounded_canvas_bounds(svg.as_bytes(), 24_000_000).is_err(), "canvas is over 24 MP");
+
+    let sold_transform = Affine { m: [0.125, 0.0, 0.0, 0.125, 40.0, 24.0] };
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "huge-svg-uuid",
+        placed: "huge-svg-placed",
+        transform: sold_transform,
+        perspective: None,
+        size: (2560.0, 2560.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let mut warnings = Vec::new();
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut warnings);
+    let parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 800})).unwrap();
+    let mut cache = Surface::new(s.active().unwrap().doc.pixel_format());
+    cache.fill_rect(Rect::new(40, 24, 360, 344), &[0.8, 0.2, 0.2, 1.0]);
+    let mut sm =
+        SmartObject::new(SmartSource::Embedded { file_name: "Poster.svg".into(), bytes: Arc::new(svg.as_bytes().to_vec()) }, parsed.transform, Some(cache));
+    sm.psd_raw = Some(Arc::new(sold));
+    let layer = Layer::new("Poster", LayerContent::Smart(sm));
+    let id = layer.id;
+    s.edit("psd huge svg", |doc, active| {
+        doc.layers.push(layer);
+        *active = Some(id);
+        Ok(())
+    })
+    .unwrap();
+
+    let near_quad = |got: [[f64; 2]; 4], want: [[f64; 2]; 4]| got.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
+    let near_rect = |got: Rect, want: Rect| {
+        (got.x0 - want.x0).abs() <= 2 && (got.y0 - want.y0).abs() <= 2 && (got.x1 - want.x1).abs() <= 2 && (got.y1 - want.y1).abs() <= 2
+    };
+
+    {
+        let doc = &s.active().unwrap().doc;
+        let l = doc.layer(id).unwrap();
+        let LayerContent::Smart(sm) = &l.content else { panic!("smart") };
+        assert_eq!(source_box(doc, sm), Some([0.0, 0.0, 5120.0, 5120.0]));
+        let (src, quad) = placed_box(doc, l).expect("Free Transform gets a box");
+        assert_eq!(src, [0.0, 0.0, 5120.0, 5120.0]);
+        assert!(near_quad(quad, [[40.0, 24.0], [360.0, 24.0], [360.0, 344.0], [40.0, 344.0]]), "initial box: {quad:?}");
+    }
+
+    // Move: redraws from the SVG and must keep 320 × 320 (not 640 × 640).
+    s.execute("edit.transform", json!({"dx": 16, "dy": 8})).unwrap();
+    {
+        let doc = &s.active().unwrap().doc;
+        let l = doc.layer(id).unwrap();
+        let LayerContent::Smart(sm) = &l.content else { panic!("smart") };
+        let drawn = sm.cache.as_ref().expect("rendered cache").content_bounds();
+        assert!(near_rect(drawn, Rect::new(56, 32, 376, 352)), "moved frame should be 320 × 320, got {drawn:?}");
+        let (_, quad) = placed_box(doc, l).expect("moved box");
+        assert!(near_quad(quad, [[56.0, 32.0], [376.0, 32.0], [376.0, 352.0], [56.0, 352.0]]), "moved box: {quad:?}");
+    }
+
+    // Smart filter toggle/apply: keeps the 320 × 320 frame.
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    {
+        let doc = &s.active().unwrap().doc;
+        let LayerContent::Smart(sm) = &doc.layer(id).unwrap().content else { panic!("smart") };
+        let drawn = sm.cache.as_ref().expect("filtered cache").content_bounds();
+        assert!(near_rect(drawn, Rect::new(56, 32, 376, 352)), "filtered frame should stay 320 × 320, got {drawn:?}");
+    }
+
+    // Scale to 50 %: becomes 160 × 160, not 320 × 320.
+    s.execute("edit.transform", json!({"scaleX": 50, "scaleY": 50})).unwrap();
+    {
+        let doc = &s.active().unwrap().doc;
+        let LayerContent::Smart(sm) = &doc.layer(id).unwrap().content else { panic!("smart") };
+        let drawn = sm.cache.as_ref().expect("scaled cache").content_bounds();
+        assert!((drawn.width() as i32 - 160).abs() <= 2 && (drawn.height() as i32 - 160).abs() <= 2, "scaled frame should be 160 × 160, got {drawn:?}");
     }
 }

@@ -1317,8 +1317,17 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
     key > BASE && key < BASE << 1
 }
 
+/// A selection on an adjustment or fill layer moves with the layer itself (#29255). A targeted
+/// mask or channel keeps its own drag. Ask Translate because paint tools fall back to the mask.
+pub(crate) fn layer_itself_targeted(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> bool {
+    st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
+        && !st.channel_view.quick_mask_takes_composite(&st.doc)
+        && !app.vector_mask_targeted()
+        && app.with_mask_target("layer.translate", serde_json::Value::Null).get("target").is_none()
+}
+
 /// Does a Move drag of whole layers take the selection along? With several layers selected, as
-/// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
+/// in Photoshop (#7538), or a lone layer that moves whole (including shapes and type, #21860): their
 /// selected pixels can't float, so the layers move and the marching ants follow them. So does any
 /// layer dragged from outside the selection (#27053).
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
@@ -1327,7 +1336,11 @@ pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
         st.doc.selection.is_some()
             && (app.move_mods.takes_selection()
                 || selected.len() > 1
-                || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
+                || selected.iter().filter_map(|&id| st.doc.layer(id)).any(|layer| {
+                    photocraft_engine::transform_cmds::moves_whole(layer)
+                        || matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_) | photocraft_doc::LayerContent::Fill(_))
+                            && layer_itself_targeted(app, st)
+                }))
     })
 }
 
