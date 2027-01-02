@@ -289,6 +289,25 @@ fn publishing_a_full_stored_tip_invalidates_registration_and_then_reuses_its_rin
     assert!(loaded_rings.same(&normal(&app)), "an unchanged loaded bitmap keeps its cached rings");
 }
 
+/// #28359: the Full Size ring of a bristle tip depends on the brush size (a bristle is at least a pixel wide), so the held
+/// outline is rebuilt when the size changes, not only rescaled.
+#[test]
+fn a_size_change_rebuilds_the_outline_of_a_bristle_tip() {
+    use photocraft_paint::{BristleShape, BristleTip};
+    let mut app = app(8);
+    let tip = BristleTip { shape: BristleShape::FlatBlunt, thickness: 0.01, stiffness: 1.0, ..Default::default() };
+    let mut held = Vec::new();
+    for size in [1.0, 300.0, 5.0] {
+        *app.session.tools.brush = BrushSettings { size, tip: TipShape::Bristle(tip).into(), ..Default::default() };
+        app.session.tools.brush_changed();
+        sync_tip(&mut app, None);
+        let tip = &app.brush_tip.as_ref().unwrap().1;
+        assert_eq!(*tip, build(&app.session.tools.brush, None, 0.0), "size {size}: the held outline is the one built for it");
+        held.push(tip.clone());
+    }
+    assert_ne!(held[0], held[2], "the outline follows more than the diameter");
+}
+
 #[test]
 fn a_held_stroke_keeps_the_mapping_of_the_angle_it_was_pressed_at() {
     let mut app = app(8);

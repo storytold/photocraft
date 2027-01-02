@@ -136,7 +136,10 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, dialog: DialogId, command: &str, 
         return Err(tl!("The command permissions changed. Request Record Again again.").into());
     }
     app.session.authorize = held.gate.or(saved);
+    // Its filter runs from a dialog like any other, for Last Filter (#30820).
+    app.session.begin_dialog_run(&held.command);
     let outcome = app.run(COMMAND, request);
+    app.session.end_dialog_run();
     app.session.authorize = saved;
     app.filter_preview = None;
     outcome

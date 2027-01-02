@@ -30,6 +30,7 @@ fn measured() -> Adjustment {
         space: ToneSpace::Rgb,
         black: Vec::new(),
         pencil: false,
+        gray_pick_midpoints: None,
     }
 }
 
@@ -147,6 +148,7 @@ fn a_pencil_channel_step_reaches_the_composite_at_its_exact_level() {
         space: ToneSpace::Rgb,
         black: Vec::new(),
         pencil: true,
+        gray_pick_midpoints: None,
     };
     assert_eq!(gray8(&adj, 128)[0], 0);
     assert_eq!(gray8(&adj, 4)[0], 0, "level 4 maps to 0 through the channel, then 0 through the composite");
