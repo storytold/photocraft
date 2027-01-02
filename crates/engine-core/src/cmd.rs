@@ -207,6 +207,8 @@ pub mod print_cmds;
 #[cfg(test)]
 mod rasterize_fill_content_shape_tests;
 #[cfg(test)]
+mod rasterize_locked_type_tests;
+#[cfg(test)]
 mod remove_background_locked_layer_tests;
 #[cfg(test)]
 mod remove_background_mask_target_tests;

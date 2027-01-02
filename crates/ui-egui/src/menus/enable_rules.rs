@@ -225,7 +225,8 @@ fn kind_blocks(doc: &Document, id: &str, l: &Layer) -> bool {
     }
     let c = &l.content;
     match id {
-        "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
+        // Lock All keeps a type layer (#30591).
+        "layer.rasterize.type" | "layer.rasterize.rasterizeType" => l.locks.all || !matches!(c, LayerContent::Text(_)),
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
         // Also a lone shape layer whose fill the command can take (#30586); `disabled_for_selection` keeps several to fill layers.
         "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)) && photocraft_engine::extra_cmds::shape_fill_refusal(doc, l).is_some(),
@@ -1085,6 +1086,11 @@ mod tests {
         s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
     }
 
+    fn locked_type(s: &mut photocraft_engine::Session) {
+        let text = layer_of(s.execute("type.create", json!({"text": "Hi", "size": 12, "x": 2, "y": 12})).unwrap());
+        s.execute("layer.setProps", json!({"layer": text.0, "locks": {"all": true}})).unwrap();
+    }
+
     fn background_and_raster(s: &mut photocraft_engine::Session) {
         let bg = s.active().unwrap().doc.layers[0].id;
         let raster = layer_of(s.execute("layer.new.layer", json!({})).unwrap());
@@ -1149,6 +1155,11 @@ mod tests {
                 "Rasterize follows the whole selection, not the active layer",
                 type_and_raster,
                 &[("layer.rasterize.layer", false), ("layer.rasterize.type", false), ("layer.rasterize.shape", true), ("layer.rasterize.smartObject", true)],
+            ),
+            (
+                "a type layer under Lock All keeps Rasterize › Layer only (#30591)",
+                locked_type,
+                &[("layer.rasterize.type", true), ("layer.rasterize.layer", false)],
             ),
             ("nothing selected can be rasterized", background_and_raster, &[("layer.rasterize.layer", true)]),
             (
