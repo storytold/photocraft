@@ -687,12 +687,13 @@ pub struct SmartObject {
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
     /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
-    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
-    /// reused until a sampler is chosen or the placement is drawn anew.
+    /// General › Image Interpolation. A PSD from another application has no saved sampler, so its original filter cache
+    /// can be reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
     /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
     /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
-    /// the preference leaves the pixels alone. `None` until the first of those.
+    /// the preference leaves the pixels alone. `None` until the first of those. A PSD or TIFF save keeps the method the
+    /// object is drawn with ([`Self::sampling`]) in a private layer block, which reopens as this field.
     pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
@@ -1193,6 +1194,23 @@ pub struct Document {
     /// rulers, the Info panel and other position readouts measure from it; `[0, 0]` (the
     /// image's top-left) is the default.
     pub ruler_origin: [f64; 2],
+    /// Where the artboards' zero point lies on the canvas, in document pixels (#31362): growing the canvas to show a board
+    /// or a layer past its left or top edge pushes the document right or down, and this moves along, so Properties keeps
+    /// showing the position that was typed. Scaling, turning or warping the document, or moving the canvas corner with a
+    /// crop or Canvas Size, sets it back to the corner, as does leaving the document without artboards. Not saved: a reopened
+    /// document counts from the canvas corner.
+    pub artboard_origin: [i32; 2],
+    /// Whether artboard edits (creating, moving, resizing or duplicating artboards, and moving loose
+    /// layers past the canvas edge in an artboard document) grow the canvas to fit the boards
+    /// (#30865). When off the canvas is left alone. It never shrinks the canvas, deleting an
+    /// artboard included. On in every new document; switching marks the document dirty without adding a history step.
+    /// Saved in native `.pcraft` files (defaulting to `true` for older files).
+    pub artboard_auto_size_canvas: bool,
+    /// Whether saving shrinks the canvas to the artboards (the Artboard tool's gear menu, #30865).
+    /// On in every new document; turning [`Self::artboard_auto_size_canvas`] off unticks this too,
+    /// and ticking this while Auto-size Canvas is off ticks Auto-size Canvas as well. Saving does
+    /// not honour it yet. Saved in native `.pcraft` files (defaulting to `true` for older files).
+    pub artboard_shrinkwrap_on_save: bool,
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
     pub metadata: Metadata,
@@ -1311,6 +1329,11 @@ pub struct FileEncoding {
     /// where the count must still hold. A document's own Save or Save As clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_images: Option<u32>,
+    /// PSD: whether the document's file holds the real merged image (`Some(false)`: a white
+    /// placeholder), as opened or as last saved. File › Save keeps it that way, whatever the
+    /// preference says (#28449). `None` follows the preference, as a PSB does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psd_merged_image: Option<bool>,
 }
 
 impl FileEncoding {
@@ -1337,6 +1360,9 @@ impl Document {
             channels: Vec::new(),
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
+            artboard_origin: [0, 0],
+            artboard_auto_size_canvas: true,
+            artboard_shrinkwrap_on_save: true,
             selection: None,
             metadata: Metadata::default(),
             global_light: GlobalLight::default(),
