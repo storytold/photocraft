@@ -76,6 +76,19 @@ fn a_menu_call_by_automation_gets_the_flag_and_no_dialog() {
     }
 }
 
+/// The control channel's own `ui.menu.invoke` sets the flag the menu route reads: its call gets the reply and no dialog.
+#[test]
+fn a_control_clients_ui_menu_invoke_opens_no_dialog() {
+    let mut app = app();
+    app.run("select.all", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "select.inverse"}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("expected an immediate reply") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!warned(&app), "no dialog for a control client: {reply}");
+    assert!(app.session.active().unwrap().doc.selection.is_none(), "the inverse ran");
+}
+
 #[test]
 fn dont_show_again_silences_it_until_reset_all_warning_dialogs() {
     assert!(WARNING_DIALOG_KEYS.contains(&INVERSE_NO_PIXELS_PREF), "the reset finds the key");
