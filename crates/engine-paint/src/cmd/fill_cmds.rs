@@ -327,6 +327,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // The native Boolean enables quarter-turn candidates, within the existing mosaic cap.
             let rotations = if rotate { photocraft_algo::content_aware::rotation_level("full") } else { Vec::new() };
             let options = FillOptions { rotations, scale, mirror, ..content_aware_options(adapt, seed) };
+            let opaque_samples = st.doc.mode == ColorMode::Rgb
+                && st.doc.depth == SampleType::U8
+                && adapt
+                && !scale
+                && !mirror
+                && !rotate
+                && mode == BlendMode::Normal
+                && alpha_paint.is_none()
+                && opacity == 1.0
+                && !preserve;
             let (sel, p) = (sel.clone(), p.clone());
             // `apply` writes the result with the document's CMYK profile, so its inks are read with it too; the job may
             // run on its own thread, so the profile is entered there.
@@ -340,7 +350,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 true,
                 move |ctx| {
                     ctx.progress(0.0, "Fill");
-                    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || content_aware(&surf, &sel, doc_bounds, &options))
+                    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || content_aware(&surf, &sel, doc_bounds, &options, opaque_samples))
                 },
                 move |s, source| {
                     if !area.is_empty() {

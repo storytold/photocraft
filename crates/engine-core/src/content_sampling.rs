@@ -14,15 +14,61 @@ use crate::{EngineError, Result};
 
 /// The selection filled from its surroundings (`photocraft_algo::content_aware`), as straight
 /// RGBA over the sampling window. Only the selected pixels are used.
-pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &FillOptions) -> Result<Source<'static>> {
+pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &FillOptions, opaque_samples: bool) -> Result<Source<'static>> {
     let hole_bounds = sel.content_bounds().intersect(&canvas);
     if hole_bounds.is_empty() {
         return Err(EngineError::Other("the selection is outside the canvas".into()));
     }
     let is_hole = |x: i32, y: i32| sel.sample_channel(x, y, 0) > 0.0;
-    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, options, is_hole, |_, _| true)?;
     let fmt = surf.format();
-    let px = filled.chunks_exact(fmt.channels().max(1)).map(|c| to_rgba(&fmt, c)).collect();
+    let alpha = fmt.alpha.then_some(fmt.channels() - 1);
+    let window = sampling_window(hole_bounds, canvas);
+    window_size(window)?;
+    let has_visible = alpha.is_none_or(|channel| {
+        (window.y0..window.y1).any(|y| {
+            (window.x0..window.x1).any(|x| {
+                let value = surf.sample_channel(x, y, channel);
+                !is_hole(x, y) && value.is_finite() && value > 0.0
+            })
+        })
+    });
+    if !has_visible {
+        return Err(EngineError::Other("Content-Aware fill needs pixels outside the area to fill to sample from".into()));
+    }
+    let binary_selection = opaque_samples
+        && (hole_bounds.y0..hole_bounds.y1).all(|y| {
+            (hole_bounds.x0..hole_bounds.x1).all(|x| {
+                let coverage = sel.sample_channel(x, y, 0);
+                coverage == 0.0 || coverage == 1.0
+            })
+        });
+    let has_opaque = binary_selection
+        && alpha
+            .is_some_and(|channel| (window.y0..window.y1).any(|y| (window.x0..window.x1).any(|x| !is_hole(x, y) && surf.sample_channel(x, y, channel) >= 1.0)));
+    let usable = |x: i32, y: i32| {
+        alpha.is_none_or(|channel| {
+            let value = surf.sample_channel(x, y, channel);
+            !has_opaque || (value.is_finite() && value >= 1.0)
+        })
+    };
+    let mut options = options.clone();
+    if has_opaque {
+        options.alpha_channel = alpha;
+    }
+    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, &options, is_hole, usable)?;
+    let px = filled
+        .chunks_exact(fmt.channels().max(1))
+        .enumerate()
+        .map(|(i, c)| {
+            let x = window.x0 + (i % window.width() as usize) as i32;
+            let y = window.y0 + (i / window.width() as usize) as i32;
+            let mut rgba = to_rgba(&fmt, c);
+            if has_opaque && is_hole(x, y) && alpha.is_some_and(|channel| surf.sample_channel(x, y, channel) >= 1.0) {
+                rgba[3] = 0.0;
+            }
+            rgba
+        })
+        .collect();
     Ok(Source::Pixels(window, px))
 }
 

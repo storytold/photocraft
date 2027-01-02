@@ -182,6 +182,80 @@ fn history_pattern_and_content_aware() {
     assert!(close(px(&s, 17, 12), [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0, 1.0]), "{:?}", px(&s, 17, 12));
 }
 
+#[test]
+fn content_aware_fill_rejects_an_all_transparent_sampling_area() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 15, "y": 10, "width": 6, "height": 6})).unwrap();
+
+    let error = s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": false})).unwrap_err().to_string();
+    assert!(error.contains("needs pixels outside the area to fill to sample from"), "{error}");
+}
+
+#[test]
+fn content_aware_fill_with_one_opaque_sample_uses_it_in_the_fallback() {
+    let mut s = session();
+    s.edit("seed", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.write_pixel(14, 12, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 15, "y": 10, "width": 6, "height": 6})).unwrap();
+    s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": true})).unwrap();
+    assert_eq!(px(&s, 17, 12), [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn content_aware_fill_keeps_unmeasured_sixteen_bit_fallback() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 3, "height": 3, "depth": 16, "background": "transparent"})).unwrap();
+    s.edit("seed", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 1, "height": 1})).unwrap();
+    s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": true})).unwrap();
+    assert_eq!(px(&s, 1, 1), [0.0; 4]);
+}
+
+#[test]
+fn content_aware_fill_on_mixed_transparency_uses_opaque_surroundings() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    s.edit("seed", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(0, 0, 200, 150), &[1.0, 0.0, 0.0, 1.0]);
+        surf.fill_rect(Rect::new(200, 0, 400, 150), &[0.0, 128.0 / 255.0, 1.0, 128.0 / 255.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 120, "y": 60, "width": 160, "height": 180})).unwrap();
+    s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": true})).unwrap();
+    let mut min_red = 1.0_f32;
+    let mut max_other = 0.0_f32;
+    let mut min_alpha = 1.0_f32;
+    for y in 60..240 {
+        for x in 120..280 {
+            let got = px(&s, x, y);
+            min_red = min_red.min(got[0]);
+            max_other = max_other.max(got[1]).max(got[2]);
+            min_alpha = min_alpha.min(got[3]);
+        }
+    }
+    assert!(min_red >= 245.0 / 255.0 && max_other <= 10.0 / 255.0 && min_alpha > 0.99, "min red {min_red}, max other {max_other}, min alpha {min_alpha}");
+    for y in 60..150 {
+        for x in 120..200 {
+            let got = px(&s, x, y);
+            assert_eq!(got, [1.0, 0.0, 0.0, 1.0], "({x},{y})");
+        }
+    }
+    assert_eq!(px(&s, 100, 100), [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(px(&s, 300, 100), [0.0, 128.0 / 255.0, 1.0, 128.0 / 255.0]);
+    assert_eq!(px(&s, 300, 200), [0.0; 4]);
+}
+
 /// Whether the active layer has its pixels locked.
 fn pixel_lock(s: &Session) -> bool {
     let st = s.active().unwrap();
