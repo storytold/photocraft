@@ -29,15 +29,13 @@ pub(crate) fn ask(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         return false;
     }
     let Some(st) = app.session.active().filter(|st| cuts(&st.doc, params)) else { return false };
-    let prompt = StandardPrompt::custom(
-        tl!("The new canvas is smaller than the current one, so part of the image will be cut off. Resize the canvas anyway?").to_owned(),
-    )
-    .title(tl!("Canvas Size").to_owned())
-    .icon(IconId::new("warning"))
-    .button(PromptChoice::Proceed, tl!("Proceed").to_owned())
-    .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-    .dont_show_again()
-    .tag(CanvasClipAsk { document: st.doc.id, revision: st.revision, size: params.clone() });
+    let prompt = StandardPrompt::custom(tl!("Part of the image lies outside the new canvas and will be cut off. Resize the canvas anyway?").to_owned())
+        .title(tl!("Canvas Size").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("Proceed").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .dont_show_again()
+        .tag(CanvasClipAsk { document: st.doc.id, revision: st.revision, size: params.clone() });
     // With another question open the canvas keeps its size: that one is answered first.
     let _ = alerts::open_prompt(app, prompt);
     true
@@ -55,7 +53,7 @@ pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, V
     Some((COMMAND.to_owned(), asked.size.clone()))
 }
 
-/// The `PROMPTS` entry: Proceed keeps a ticked "Don't show again" and sets the size asked for; Cancel changes nothing.
+/// The `PROMPTS` entry: Proceed sets the size asked for and then keeps a ticked "Don't show again"; Cancel changes nothing.
 /// `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(asked) = answer.take_tag::<CanvasClipAsk>() else { return false };
@@ -65,9 +63,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
     let same = app.session.active().is_some_and(|st| (st.doc.id, st.revision) == (asked.document, asked.revision));
     let resized =
         if same { crate::menus::invoke(app, ctx, COMMAND, asked.size) } else { Err(tl!("The document changed before its canvas could be resized.").into()) };
-    // After the resize, which clears an error from the status bar when it works, and before a refusal is reported, which
-    // must not be hidden by a failed save.
-    if answer.skip {
+    // Only a resize that worked keeps the box. After the resize, which clears an error from the status bar.
+    if answer.skip && resized.is_ok() {
         alerts::remember_skip(app, PREF);
     }
     alerts::report(app, resized);
