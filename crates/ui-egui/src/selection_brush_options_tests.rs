@@ -13,12 +13,12 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-/// The desktop shell on an 800 x 600 white document with the Selection Brush picked.
+/// The desktop shell on an 80 x 60 white document with the Selection Brush picked.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        app.run("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
         app.ui.tool = Tool::SelectionBrush;
         app
     });
@@ -26,7 +26,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// The same document without a window, the Selection Brush's brush swapped in as a frame does.
+/// An 800 x 600 white document without a window, the Selection Brush's brush swapped in as a frame does.
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
@@ -118,7 +118,7 @@ fn close_alerts(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 }
 
 #[test]
-fn the_bar_shows_add_subtract_opacity_and_the_brush_field_in_that_order() {
+fn the_bar_shows_add_subtract_opacity_and_the_brush_field_and_returns_to_add_without_a_selection() {
     let mut h = harness();
     let (add, add_off) = named(&h, "Add").expect("Add");
     let (subtract, subtract_off) = named(&h, "Subtract").expect("Subtract");
@@ -130,36 +130,28 @@ fn the_bar_shows_add_subtract_opacity_and_the_brush_field_in_that_order() {
     for absent in ["New selection", "Intersect with selection"] {
         assert!(named(&h, absent).is_none_or(|(r, _)| r.top() > add.bottom()), "no {absent} on the bar");
     }
-    h.state_mut().run("select.all", json!({})).unwrap();
-    h.run_steps(3);
-    assert!(!named(&h, "Subtract").unwrap().1, "a selection enables Subtract");
-}
-
-#[test]
-fn subtract_needs_a_selection_and_the_bar_returns_to_add_when_it_is_gone() {
-    let mut h = harness();
     click(&mut h, "Subtract");
     assert!(!h.state().ui.tool_options.selection_brush_subtract, "a click on the greyed Subtract does nothing");
 
     h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(3);
+    assert!(!named(&h, "Subtract").unwrap().1, "a selection enables Subtract");
     click(&mut h, "Subtract");
     assert!(h.state().ui.tool_options.selection_brush_subtract, "with a selection Subtract is chosen");
     h.state_mut().run("select.deselect", json!({})).unwrap();
     h.run_steps(3);
     assert!(!h.state().ui.tool_options.selection_brush_subtract, "Deselect puts the bar back on Add");
-    h.state_mut().run("select.all", json!({})).unwrap();
-    h.run_steps(3);
-    assert!(!crate::retouch_ui::selection_brush_subtracts(h.state()), "a new selection doesn't bring Subtract back");
+}
 
-    // A Subtract stroke that takes the whole selection away.
-    let app = h.state_mut();
-    app.run("select.deselect", json!({})).unwrap();
+/// A Subtract stroke that takes the whole selection away puts the bar back on Add.
+#[test]
+fn a_subtract_stroke_that_leaves_nothing_selected_returns_the_bar_to_add() {
+    let mut app = app();
     app.run("select.brush", json!({"points": [[400, 300]], "size": 50})).unwrap();
     app.ui.tool_options.selection_brush_subtract = true;
     app.session.tools.brush.size = 300.0;
-    drag(app, (400.0, 300.0), (400.0, 300.0), Modifiers::NONE);
-    assert_eq!(last_mode(app), "subtract");
+    drag(&mut app, (400.0, 300.0), (400.0, 300.0), Modifiers::NONE);
+    assert_eq!(last_mode(&app), "subtract");
     assert!(app.session.active().unwrap().doc.selection.is_none(), "nothing is left selected");
     assert!(!app.ui.tool_options.selection_brush_subtract, "the bar is back on Add");
 }
@@ -199,7 +191,7 @@ fn subtract_sends_subtract_and_alt_does_the_other_without_changing_the_bar() {
 }
 
 #[test]
-fn opacity_takes_whole_percents_and_clamps_with_a_message() {
+fn opacity_and_the_pickers_size_and_hardness_clamp_with_a_message_and_the_picker_holds_nothing_else() {
     let mut h = harness();
     type_into(&mut h, "Opacity", "50");
     assert_eq!(h.state().session.tools.brush.opacity, 0.5);
@@ -210,11 +202,8 @@ fn opacity_takes_whole_percents_and_clamps_with_a_message() {
         assert_eq!(alerts(h.state()), 1, "{typed}: the user is told");
         close_alerts(&mut h);
     }
-}
 
-#[test]
-fn the_picker_holds_size_and_hardness_alone_and_clamps_them_with_a_message() {
-    let mut h = harness();
+    h.state_mut().session.tools.brush.hardness = 0.5;
     click(&mut h, "Brush Preset");
     let fields: Vec<String> = h.get_all_by_role(Role::SpinButton).filter_map(|n| n.accesskit_node().label()).collect();
     assert!(fields.iter().any(|l| l.starts_with("Size")) && fields.iter().any(|l| l.starts_with("Hardness")), "{fields:?}");

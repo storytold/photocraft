@@ -5,8 +5,8 @@ use egui::{Event, Modifiers, PointerButton};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 
+use super::feather_label_drag_tests::bar;
 use crate::PhotocraftApp;
-use crate::options_bar_mode_wheel_tests::harness;
 use crate::state::Tool;
 
 fn control<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>, role: Role, label: &str) -> Result<Node<'a>, String> {
@@ -18,7 +18,7 @@ fn control<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>, role: Role, label: &str) 
 
 #[test]
 fn single_line_marquees_show_blank_disabled_sizes_and_keep_saved_options() -> Result<(), String> {
-    let mut h = harness(Tool::RectMarquee);
+    let mut h = bar(Tool::RectMarquee, 0.0);
     let options = &mut h.state_mut().ui.tool_options;
     options.rect_marquee.style = "fixedSize".into();
     options.rect_marquee.unit = "pixels".into();

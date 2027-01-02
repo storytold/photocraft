@@ -47,8 +47,9 @@ fn canvas(h: &H) -> Pos2 {
     h.state().last_canvas_rect.center()
 }
 
+/// One app for every case; the bar shows the other mode before each one, so it has to change for it.
 #[test]
-fn shift_over_the_canvas_shows_add_and_its_release_shows_new_again() {
+fn shift_alone_over_the_canvas_shows_add_for_the_marquees_and_nothing_else_does() {
     let mut h = harness(Tool::RectMarquee);
     assert!(chosen(&h, NEW) && !chosen(&h, ADD), "New is the stored mode");
     let focus = h.ctx.memory(|m| m.focused());
@@ -60,39 +61,28 @@ fn shift_over_the_canvas_shows_add_and_its_release_shows_new_again() {
     assert_eq!(h.ctx.memory(|m| m.focused()), focus, "the keyboard focus stays where it was");
     hold(&mut h, at, Modifiers::NONE);
     assert!(chosen(&h, NEW) && !chosen(&h, ADD), "the release shows the stored mode again");
-    assert_eq!(h.state().ui.selection_mode(), 0);
-}
-
-#[test]
-fn every_marquee_shows_add_while_shift_is_held() {
-    for tool in [Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        let mut h = harness(tool);
-        let at = canvas(&h);
-        hold(&mut h, at, Modifiers::SHIFT);
-        assert!(chosen(&h, ADD) && !chosen(&h, NEW), "{tool:?}");
-    }
-}
-
-#[test]
-fn alt_shift_alt_and_other_tools_keep_the_stored_mode() {
-    let mut h = harness(Tool::RectMarquee);
-    let at = canvas(&h);
     for m in [Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
-        hold(&mut h, at, m);
-        assert!(chosen(&h, NEW) && !chosen(&h, ADD), "{m:?} keeps today's bar");
-    }
-    for tool in [Tool::Lasso, Tool::MagicWand] {
-        let mut h = harness(tool);
-        let at = canvas(&h);
         hold(&mut h, at, Modifiers::SHIFT);
-        assert!(chosen(&h, NEW) && !chosen(&h, ADD), "{tool:?} keeps today's bar");
+        assert!(chosen(&h, ADD), "before {m:?}");
+        hold(&mut h, at, m);
+        assert!(chosen(&h, NEW) && !chosen(&h, ADD), "{m:?} keeps the stored mode");
     }
-}
 
-#[test]
-fn shift_with_the_pointer_off_the_canvas_keeps_the_stored_mode() {
-    let mut h = harness(Tool::RectMarquee);
+    hold(&mut h, at, Modifiers::SHIFT);
+    for (tool, adds) in [
+        (Tool::Lasso, false),
+        (Tool::EllipseMarquee, true),
+        (Tool::MagicWand, false),
+        (Tool::SingleRowMarquee, true),
+        (Tool::Lasso, false),
+        (Tool::SingleColumnMarquee, true),
+    ] {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(2);
+        assert_eq!((chosen(&h, ADD), chosen(&h, NEW)), (adds, !adds), "{tool:?}");
+    }
     let off = h.get_by_role_and_label(Role::RadioButton, NEW).rect().center();
     hold(&mut h, off, Modifiers::SHIFT);
     assert!(chosen(&h, NEW) && !chosen(&h, ADD), "the pointer over the options bar");
+    assert_eq!(h.state().ui.selection_mode(), 0);
 }
