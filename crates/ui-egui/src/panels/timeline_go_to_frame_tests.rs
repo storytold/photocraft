@@ -107,13 +107,16 @@ fn going_to_a_frame_stops_playback() {
 }
 
 #[test]
-fn an_emptied_field_moves_nothing() {
+fn an_emptied_field_closes_and_moves_nothing() {
     let mut h = app();
     click_readout(&mut h, 2);
     h.key_press(egui::Key::Backspace);
     h.run_steps(2);
+    let field = |h: &App| h.get_by_role_and_label(Role::SpinButton, "Frame").accesskit_node().value().unwrap_or_default();
+    assert_eq!(field(&h), "");
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
+    assert!(!h.state().dialog_open(), "closes, as in the reference application (#29433)");
     assert_eq!(current(&h), 10);
 }
 
@@ -148,6 +151,7 @@ fn a_running_job_keeps_the_playhead() {
     h.state_mut().framework.dialogs.close_by_id(id);
     h.run_steps(4);
     assert!(!available(h.state()));
+    h.state_mut().ui.status_error = false;
     open(h.state_mut());
     assert!(!h.state().dialog_open());
     assert!(h.state().ui.status_error, "the refusal is said");
@@ -165,6 +169,18 @@ fn a_timeline_of_another_length_refuses_the_number_typed_for_the_old_one() {
     answer(&mut h, "250", egui::Key::Enter);
     assert!(h.state().dialog_open());
     assert_eq!(current(&h), 10);
+}
+
+#[test]
+fn the_dialog_closes_with_its_document() {
+    let mut h = app();
+    open(h.state_mut());
+    h.run_steps(4);
+    assert!(h.state().dialog_open());
+    h.state_mut().run("file.close", json!({"save": false})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().session.active().is_none());
+    assert!(!h.state().dialog_open());
 }
 
 /// Automation confirms the dialog as the command its OK runs, whose frames count from 0.

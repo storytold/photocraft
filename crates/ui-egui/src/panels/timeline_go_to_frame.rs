@@ -30,21 +30,18 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
     refusal(app).is_none() && !app.dialog_open()
 }
 
-/// Opens the dialog on the playhead's frame, selected to be typed over, or says why it cannot. Another open dialog keeps
-/// the screen.
+/// Opens the dialog on the playhead's frame, selected to be typed over, or says why it cannot.
 pub(crate) fn open(app: &mut PhotocraftApp) {
-    if let Some(reason) = refusal(app) {
+    let dialog = || app.dialog_open().then(|| tl!("Close the open dialog first.").to_owned());
+    if let Some(reason) = refusal(app).or_else(dialog) {
         crate::notices::error(app, reason);
-        return;
-    }
-    if !available(app) {
         return;
     }
     let Some((document, timeline)) = app.session.active().and_then(|state| Some((state.doc.id.0, state.doc.timeline.as_ref()?))) else { return };
     let (current, last) = ((timeline.current + 1) as f64, timeline.duration.max(1) as f64);
     // `frameDocument`: OK is refused when another document became the active one (`check_frame_document`).
     let captured = json!({ "frameDocument": document, "duration": timeline.duration });
-    let rows = vec![Param::new(FRAME, tl!("Frame"), ParamKind::number(Some(1.0), Some(last), current, 1.0, 0)).numeric_only().clamp_quietly()];
+    let rows = vec![Param::new(FRAME, tl!("Frame"), ParamKind::number(Some(1.0), Some(last), current, 1.0, 0)).numeric_only().whole_only().clamp_quietly()];
     let fields = DialogFields::from_pairs([(FRAME, FieldValue::Number(current))]);
     params::open_param_unsaved(app, KEY, fields, captured, move |fields| {
         ParamDialog::new(KEY, tl!("Go to Frame"), rows.clone()).values(Bind::bound(fields)).shaped(|dialog| dialog.initial_focus(Initial::Field))
@@ -84,14 +81,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     let (id, params) = command(frame);
     let here = timeline(app).is_some_and(|timeline| params["frame"] == timeline.current);
     // On the same frame only playback has something to stop.
-    if here && !app.ui.timeline.playing() {
-        return;
+    if !here || app.ui.timeline.playing() {
+        if let Err(error) = app.run(id, params) {
+            crate::notices::error(app, error.to_string());
+            return;
+        }
+        super::timeline_ui::stop(app);
     }
-    if let Err(error) = app.run(id, params) {
-        crate::notices::error(app, error.to_string());
-        return;
-    }
-    super::timeline_ui::stop(app);
     if let Some(timeline) = timeline(app) {
         announce(ctx, super::timeline_ui::frame_readout(timeline.current, timeline.duration), Politeness::Polite);
     }
